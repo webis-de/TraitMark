@@ -1,8 +1,8 @@
 import math
 import random
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from itertools import batched
+from itertools import batched, chain
 from pathlib import Path
 from statistics import fmean, stdev
 
@@ -12,8 +12,8 @@ from openai import OpenAI, OpenAIError
 from pysbd.utils import TextSpan
 from scipy.stats import f, ncf
 from statsmodels.stats.power import TTestPower
-from tqdm import tqdm
 
+from .batches import BatchRequest, run_batches
 from .paraphrasing import generate_paraphrases
 
 
@@ -50,19 +50,26 @@ def contrast_null_variance(embedding_difference: Vector, dimensions: int) -> flo
     return 2 * math.sumprod(embedding_difference, embedding_difference) / dimensions
 
 
-def embed_vectors(client: OpenAI, texts: Sequence[str], model: str, dimensions: int) -> list[Vector]:
-    vectors = []
-    for batch in batched(texts, EMBEDDING_BATCH_SIZE):
-        response = client.embeddings.create(
-            model=model, input=list(batch), dimensions=dimensions, encoding_format="float"
+def embed_vectors(client: OpenAI, texts: Iterable[str], model: str, dimensions: int) -> list[Vector]:
+    requests = (
+        BatchRequest(
+            f"embeddings-{index}",
+            {"model": model, "input": inputs, "dimensions": dimensions, "encoding_format": "float"},
+            input_count=len(inputs),
         )
-        items = sorted(response.data, key=lambda item: item.index)
-        if [item.index for item in items] != list(range(len(batch))):
+        for index, inputs in enumerate(batched(texts, EMBEDDING_BATCH_SIZE), start=1)
+    )
+
+    def parse_embeddings(body: dict, input_count: int) -> list[Vector]:
+        items = sorted(body["data"], key=lambda item: item["index"])
+        if [item["index"] for item in items] != list(range(input_count)):
             raise ValueError("Embedding response did not contain one vector per input.")
-        if any(len(item.embedding) != dimensions for item in items):
+        if any(len(item["embedding"]) != dimensions for item in items):
             raise ValueError(f"Expected embeddings with {dimensions} dimensions.")
-        vectors.extend(unit(item.embedding) for item in items)
-    return vectors
+        return [unit(item["embedding"]) for item in items]
+
+    results = run_batches(client, "/v1/embeddings", "Embedding", requests, parse_embeddings)
+    return list(chain.from_iterable(results))
 
 
 def report_row(
@@ -261,7 +268,7 @@ def text_options(command):
         ),
         click.option(
             "--embedding-model", default=DEFAULT_EMBEDDING_MODEL, show_default=True,
-            help="Embedding model that supports the dimensions parameter.",
+            help="Embedding model with Batch API and dimensions parameter support.",
         ),
         click.option(
             "--dimensions", type=click.IntRange(min=1), default=128, show_default=True,
@@ -343,19 +350,14 @@ def embed(
         if sentences:
             with OpenAI(api_key=api_key) as client:
                 paraphrases = generate_paraphrases(client, sentences, model, candidates)
-                with tqdm(total=len(sentences), desc="Embedding", unit="sentence") as progress:
-                    for index, (sentence, rewrites) in enumerate(
-                        zip(sentences, paraphrases, strict=True), start=1
-                    ):
-                        direction = random_direction(rng, dimensions)
-                        try:
-                            original, *alternatives = embed_vectors(
-                                client, [sentence, *rewrites], embedding_model, dimensions
-                            )
-                        except (OpenAIError, ValueError) as exc:
-                            raise click.ClickException(f"Sentence {index}: {exc}") from exc
-                        embedded.append(Sentence(original, alternatives, direction))
-                        progress.update()
+                texts = (
+                    text
+                    for sentence, rewrites in zip(sentences, paraphrases, strict=True)
+                    for text in (sentence, *rewrites)
+                )
+                vectors = embed_vectors(client, texts, embedding_model, dimensions)
+                for original, *alternatives in batched(vectors, candidates + 1):
+                    embedded.append(Sentence(original, alternatives, random_direction(rng, dimensions)))
     except (OpenAIError, OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -399,16 +401,10 @@ def detect(
 
     sentences = [span.sent.strip() for span in spans]
     api_key = read_api_key(api_key_file)
-    vectors = []
     try:
-        with (
-            OpenAI(api_key=api_key) as client,
-            tqdm(total=len(sentences), desc="Embedding", unit="sentence") as progress,
-        ):
-            for batch in batched(sentences, EMBEDDING_BATCH_SIZE):
-                vectors.extend(embed_vectors(client, batch, embedding_model, dimensions))
-                progress.update(len(batch))
-    except (OpenAIError, ValueError) as exc:
+        with OpenAI(api_key=api_key) as client:
+            vectors = embed_vectors(client, sentences, embedding_model, dimensions)
+    except (OpenAIError, OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
 
     rng = random.Random(seed)
