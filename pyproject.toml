@@ -1,0 +1,24 @@
+[project]
+name = "posthoc-watermarking"
+version = "0.1.0"
+description = "Compare sentence and pairwise posthoc watermark scores"
+readme = "README.md"
+authors = [
+    { name = "Janek Bevendorff", email = "janek@jbev.net" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "click>=8.1",
+    "openai>=2.0",
+    "pysbd>=0.3.4",
+    "scipy>=1.11",
+    "statsmodels>=0.14",
+    "tqdm>=4",
+]
+
+[project.scripts]
+posthoc-watermarking = "posthoc_watermarking.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
