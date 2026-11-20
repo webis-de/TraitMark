@@ -33,11 +33,15 @@ Use `--endpoint` and select suitable models to work with an OpenAI-compatible se
 ```sh
 uv run posthoc-watermarking embed input.txt --no-batch \
   --endpoint http://localhost:8000/v1/ \
-  --paraphrase-model gpt-oss-20b --embedding-model embeddinggemma-300m
+  --paraphrase-model qwen-3.5-9b --embedding-model embeddinggemma-300m \
+  --thinking-effort none
 ```
 
 The server must support the Responses API with structured outputs and the embeddings API. Custom endpoints can be
 used without a key when authentication is not required.
+
+*Note:* For Qwen models, specifically, `--thinking-effort` usually needs to be set to `none`, as the model tends to
+overthink the task. Other models may tolerate the default of `low` or even benefit from higher effort.
 
 For all available options and defaults:
 
