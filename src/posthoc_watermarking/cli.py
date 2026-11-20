@@ -272,33 +272,33 @@ def text_options(command):
     options = (
         click.argument("text_file", type=click.Path(exists=True, dir_okay=False, path_type=Path)),
         click.option(
-            "--method", type=click.Choice(["ordinary", "contrastive"]),
+            "-m", "--method", type=click.Choice(["ordinary", "contrastive"]),
             default="contrastive", show_default=True, help="Watermark scoring method.",
         ),
         click.option(
-            "--api-key", "api_key_file",
+            "-k", "--api-key", "api_key_file",
             type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
             metavar="FILE",
             help="Read the OpenAI API key from FILE. Defaults to OPENAI_API_KEY.",
         ),
         click.option(
-            "--embedding-model", default=DEFAULT_EMBEDDING_MODEL, show_default=True,
+            "-e", "--embedding-model", default=DEFAULT_EMBEDDING_MODEL, show_default=True,
             help="Embedding model that supports the dimensions parameter.",
         ),
         click.option("--no-batch", is_flag=True, help="Use immediate requests instead of the Batch API."),
         click.option(
-            "--dimensions", type=click.IntRange(min=1), default=128, show_default=True,
+            "-d", "--dimensions", type=click.IntRange(min=1), default=128, show_default=True,
             help="Dimension of the embeddings and random vectors.",
         ),
         click.option(
-            "--language", default="en", show_default=True,
+            "-l", "--language", default="en", show_default=True,
             help="PySBD sentence segmentation language code.",
         ),
         click.option(
-            "--seed", type=int, default=42, show_default=True, help="Seed for the random vectors.",
+            "-s", "--seed", type=int, default=42, show_default=True, help="Seed for the random vectors.",
         ),
         click.option(
-            "--alpha", type=float, default=0.05, show_default=True, callback=validate_alpha,
+            "-a", "--alpha", type=float, default=0.05, show_default=True, callback=validate_alpha,
             help="Significance level for power analysis or detection.",
         ),
     )
@@ -315,16 +315,17 @@ def main() -> None:
 @main.command()
 @text_options
 @click.option(
-    "--output-file", type=click.Path(dir_okay=False, writable=True, path_type=Path),
+    "-o", "--output-file", type=click.Path(dir_okay=False, writable=True, path_type=Path),
     default="watermarked.txt", show_default=True, help="Write the selected paraphrases to FILE.",
     metavar="FILE",
 )
 @click.option(
-    "--model", default=DEFAULT_MODEL, show_default=True,
+    "-p", "--paraphrase-model",
+    default=DEFAULT_MODEL, show_default=True,
     help="Paraphrase model with Structured Outputs support.",
 )
 @click.option(
-    "--candidates", type=click.IntRange(min=1), default=10, show_default=True,
+    "-c", "--candidates", type=click.IntRange(min=1), default=10, show_default=True,
     help="Number of paraphrases per sentence.",
 )
 def embed(
@@ -332,7 +333,7 @@ def embed(
     method: str,
     output_file: Path,
     api_key_file: Path | None,
-    model: str,
+    paraphrase_model: str,
     embedding_model: str,
     candidates: int,
     dimensions: int,
@@ -367,7 +368,7 @@ def embed(
         if sentences:
             with OpenAI(api_key=api_key) as client:
                 paraphrases = generate_paraphrases(
-                    client, sentences, model, candidates, no_batch=no_batch
+                    client, sentences, paraphrase_model, candidates, no_batch=no_batch
                 )
                 texts = [
                     text
