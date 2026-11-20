@@ -7,7 +7,6 @@ from contextlib import redirect_stdout
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
-import click
 import pysbd
 from scipy.stats import norm, ttest_1samp
 from statsmodels.stats.power import TTestPower
@@ -76,9 +75,31 @@ class ScoringTests(unittest.TestCase):
                 embedded = [c.Sentence((0, 1), vectors, (1, 0))]
                 rendered, _ = c.choose_rewrites(text, spans, embedded, [candidates.copy()], 'ordinary', 2, 'en')
                 self.assertEqual(rendered, expected)
-        with patch.object(c, 'sentence_spans', return_value=[]), self.assertRaises(click.ClickException):
-            c.choose_rewrites(text, spans, [c.Sentence((1, 0), [(1, 0)], (1, 0))],
-                              [['Original.']], 'ordinary', 2, 'en')
+        with patch.object(c, 'sentence_spans', return_value=[]):
+            rendered, _ = c.choose_rewrites(text, spans, [c.Sentence((1, 0), [(1, 0)], (1, 0))],
+                                            [['Original.']], 'ordinary', 2, 'en')
+        self.assertEqual(rendered, text)
+
+    def test_neighboring_rewrite_can_change_an_untouched_boundary(self):
+        text = 'Original. Another here.'
+        spans = c.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
+        embedded = [c.Sentence((0, 1), [(1, 0), (.5, .5)], (1, 0)),
+                    c.Sentence((0, 1), [(0, 1)], (1, 0))]
+        real_spans = c.sentence_spans
+
+        def contextual_split(segmenter, rendered):
+            if rendered == 'Replacement. Another here.':
+                return [c.TextSpan('Replacement. ', 0, 13), c.TextSpan('Another ', 13, 21),
+                        c.TextSpan('here.', 21, 26)]
+            return real_spans(segmenter, rendered)
+
+        with patch.object(c, 'sentence_spans', side_effect=contextual_split):
+            rendered, result = c.choose_rewrites(
+                text, spans, embedded, [['Replacement.', 'Recovery.'], ['Another here.']],
+                'ordinary', 2, 'en', two_sided=False,
+            )
+        self.assertEqual(rendered, 'Recovery. Another here.')
+        self.assertEqual(result.rewritten_scores, [.5, 0])
 
     def test_detection_and_paired_tests_match_reference_statistics(self):
         scores = [.1, .4, .7]

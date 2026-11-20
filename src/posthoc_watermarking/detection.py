@@ -40,7 +40,11 @@ def detection_statistics(scores: list[float], null_sd: float, method: str, seed:
 
 
 def render_detection(statistics: dict) -> str:
+    skipped = statistics.get('unavailable_score_count', 0)
+    unavailable = f'Unavailable embeddings left {skipped} {statistics['score_unit']} score(s) uncounted.'
     if not statistics['count']:
+        if skipped:
+            return f'{unavailable}\n'
         return 'No complete sentence pairs to score.\n'
     sample_sd = f'{statistics['score_sd']:.6f}' if statistics['score_sd'] is not None else 'n/a'
     null_sd = f'{statistics['null_mean_sd']:.6f}' if statistics['null_mean_sd'] is not None else 'n/a'
@@ -65,6 +69,8 @@ def render_detection(statistics: dict) -> str:
         lines.append('Z-score and p-value are unavailable with zero null variance.')
     if statistics['unpaired_sentence_excluded']:
         lines.append('The final unpaired sentence was excluded from detection.')
+    if skipped:
+        lines.append(unavailable)
     return '\n'.join(lines) + '\n'
 
 

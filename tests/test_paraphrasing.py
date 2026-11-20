@@ -4,14 +4,14 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
 
-from openai import OpenAIError
+from openai import BadRequestError, OpenAIError
 from posthoc_watermarking import paraphrasing as p
 
 
 def response(candidates, status='completed'):
     return {'status': status, 'output': [
         {'type': 'reasoning'},
-        {'type': 'message', 'content': [{'type': 'refusal'},
+        {'type': 'message', 'content': [
             {'type': 'output_text', 'text': json.dumps({'paraphrases': candidates})}]}]}
 
 
@@ -77,7 +77,7 @@ class ParaphrasingTests(unittest.TestCase):
             self.assertEqual(client.responses.create.call_count, 1)
 
     def test_provider_batch_schema_requests_and_parser(self):
-        def run(client, endpoint, stage, requests, parse):
+        def run(client, endpoint, stage, requests, parse, *, recover):
             requests = list(requests)
             self.assertEqual(endpoint, '/v1/responses')
             self.assertEqual([r.custom_id for r in requests], ['sentence-1', 'sentence-2'])
@@ -120,7 +120,7 @@ class ParaphrasingTests(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 p.parse_paraphrases(body, 2)
         body = response([])
-        body['output'][1]['content'][1]['text'] = '[]'
+        body['output'][1]['content'][0]['text'] = '[]'
         with self.assertRaisesRegex(ValueError, 'Expected a JSON object'):
             p.parse_paraphrases(body, 2)
 
@@ -148,10 +148,32 @@ class ParaphrasingTests(unittest.TestCase):
                 self.assertEqual(client.responses.create.call_count, 2)
                 for call in client.responses.create.call_args_list:
                     self.assertEqual(call.kwargs['reasoning'], {'effort': effort})
-                def run(client, endpoint, stage, requests, parse):
+                def run(client, endpoint, stage, requests, parse, *, recover):
                     requests = list(requests)
                     self.assertEqual(requests[0].body['reasoning'], {'effort': effort})
                     return [parse(response(['Valid.']), 1)]
                 with patch.object(p, 'run_batches', side_effect=run):
                     result = p.generate_paraphrases(None, ['Original.'], 'model', 1, thinking_effort=effort)
                 self.assertEqual(result, [['Valid.']])
+
+    def test_content_rejections_retry_without_prompt_changes_and_continue(self):
+        client = MagicMock()
+        error = BadRequestError('Blocked', response=NS(request=None, status_code=400, headers={}),
+                                body={'code': 'content_policy_violation'})
+        refusal = {'status': 'completed', 'output': [{'type': 'message', 'content': [
+            {'type': 'refusal', 'refusal': 'Refused'},
+        ]}]}
+        filtered = {'status': 'incomplete', 'incomplete_details': {'reason': 'content_filter'}, 'output': None}
+        good = NS(model_dump=lambda: response(['Valid.']))
+        client.responses.create.side_effect = [
+            NS(model_dump=lambda: refusal), good,
+            error, NS(model_dump=lambda: filtered), error,
+            good,
+        ]
+        result = p.generate_paraphrases(client, ['First.', 'Second.', 'Third.'], 'model', 1,
+                                        no_batch=True, n_jobs=1)
+        self.assertEqual(result, [['Valid.'], ['Second.'], ['Valid.']])
+        calls = client.responses.create.call_args_list
+        self.assertEqual(calls[0], calls[1])
+        self.assertEqual(calls[2], calls[3])
+        self.assertEqual(calls[3], calls[4])

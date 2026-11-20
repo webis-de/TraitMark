@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import click
 from click.testing import CliRunner
-from openai import DefaultHttpxClient, OpenAIError
+from openai import BadRequestError, DefaultHttpxClient, OpenAIError
 try:
     import httpx2 as httpx
 except ImportError:
@@ -105,7 +105,7 @@ class CliTests(unittest.TestCase):
             c.embed_vectors(client, ['text'], 'model', 2, no_batch=True)
 
     def test_embedding_provider_batch_parses_and_flattens(self):
-        def run(client, endpoint, stage, requests, parse):
+        def run(client, endpoint, stage, requests, parse, *, recover):
             requests = list(requests)
             self.assertEqual(endpoint, '/v1/embeddings')
             self.assertEqual(requests[0].input_count, 2)
@@ -113,6 +113,47 @@ class CliTests(unittest.TestCase):
                                     {'index': 0, 'embedding': [3, 0]}]}, 2)]
         with patch.object(c, 'run_batches', side_effect=run):
             self.assertEqual(c.embed_vectors(None, ['a', 'b'], 'model', 2), [(1, 0), (0, 1)])
+
+    def test_embedding_content_rejection_leaves_a_placeholder_in_input_order(self):
+        client = MagicMock()
+        error = BadRequestError('Filtered', response=NS(request=None, status_code=400, headers={}),
+                                body={'code': 'content_filter'})
+
+        def create(**body):
+            if 'filtered' in body['input']:
+                raise error
+            return NS(model_dump=lambda: {'data': [{'index': 0, 'embedding': [1, 0]}]})
+
+        client.embeddings.create.side_effect = create
+        result = c.embed_vectors(client, ['first', 'filtered', 'last'], 'model', 2, no_batch=True)
+        self.assertEqual(result, [(1, 0), None, (1, 0)])
+        calls = [list(call.kwargs['input']) for call in client.embeddings.create.call_args_list]
+        self.assertEqual(calls, [['first', 'filtered', 'last'], ['first'], ['filtered'], ['filtered'], ['last']])
+
+    def test_embed_and_detect_skip_the_same_unavailable_pair(self):
+        self.source.write_text('The cat sleeps. The dog runs. A bird flies. A fox stops.')
+        originals = ['The cat sleeps.', 'The dog runs.', 'A bird flies.', 'A fox stops.']
+        candidates = ['A cat rests.', 'The dog races.', 'A bird soars.', 'A fox pauses.']
+        table = dict(zip([*originals, *candidates], [None, (1, 0), (0, 1), (0, -1),
+                                                     (1, 0), (0, -1), (-1, 0), (0, 1)], strict=True))
+
+        def embeddings(client, texts, *args, **kwargs):
+            return [table[text] for text in texts]
+
+        with patch.object(c, 'api_client', return_value=nullcontext(None)), \
+             patch.object(c, 'generate_paraphrases', return_value=[[text] for text in candidates]), \
+             patch.object(c, 'embed_vectors', side_effect=embeddings):
+            embedded = self.invoke('embed', '-m', 'contrastive', '--one-sided', '-c', '1')
+            detected = self.runner.invoke(c.main, ['detect', str(self.output), '-m', 'contrastive', '-d', '2',
+                                                  '--one-sided'])
+        self.assertEqual(embedded.exit_code, 0, embedded.output)
+        self.assertEqual(detected.exit_code, 0, detected.output)
+        self.assertEqual(self.output.read_text(), ' '.join(originals[:2] + candidates[2:]))
+        for result in (embedded, detected):
+            self.assertIn('Scored pair count = 1', result.output)
+            self.assertIn('Unavailable embeddings left 1 pair', result.output)
+        embed_z = next(line for line in embedded.output.splitlines() if line.startswith('Z-score ='))
+        self.assertIn(embed_z, detected.output)
 
     def test_cli_option_validation(self):
         for option, value in (('--alpha', '0'), ('--alpha', '1'), ('--alpha', 'nan'),

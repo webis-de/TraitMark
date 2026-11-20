@@ -18,12 +18,12 @@ from concurrent.futures import CancelledError
 from queue import Empty, Queue
 from threading import Event, Thread
 
-from openai import OpenAI, OpenAIError
+from openai import APIStatusError, OpenAI, OpenAIError
 from tqdm import tqdm
 
-from .batches import BatchRequest, run_batches
+from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, is_content_rejection, run_batches
 
-MAX_PARAPHRASE_ATTEMPTS = 3
+MAX_PARAPHRASE_ATTEMPTS = MAX_CONTENT_ATTEMPTS
 
 
 def paraphrase_body(sentence: str, model: str, count: int, *, thinking_effort: str = 'low') -> dict:
@@ -66,13 +66,17 @@ def paraphrase_body(sentence: str, model: str, count: int, *, thinking_effort: s
 
 
 def parse_paraphrases(body: dict, count: int) -> list[str]:
-    text = ''.join(
-        content['text']
+    if is_content_rejection(body):
+        raise ContentRejected()
+    content = [
+        part
         for item in body.get('output', [])
         if item['type'] == 'message'
-        for content in item['content']
-        if content['type'] == 'output_text'
-    )
+        for part in item['content']
+    ]
+    if any(part['type'] == 'refusal' for part in content):
+        raise ContentRejected()
+    text = ''.join(part['text'] for part in content if part['type'] == 'output_text')
     if body.get('status') != 'completed' or not text:
         raise ValueError(f'Response returned no completed paraphrases (status: {body.get('status')}).')
     payload = json.loads(text)
@@ -97,38 +101,48 @@ def generate_paraphrases(
 ) -> list[list[str]]:
     if n_jobs < 1:
         raise ValueError('Number of jobs must be at least 1.')
-    if no_batch:
-        stopped = Event()
+    stopped = Event()
 
-        def generate(index: int, sentence: str) -> list[str]:
-            body = paraphrase_body(sentence, model, count, thinking_effort=thinking_effort)
+    def generate(index: int, body: dict, failure: Exception | None = None) -> list[str]:
+        first_attempt = 2 if failure is not None else 1
+        for attempt in range(first_attempt, MAX_PARAPHRASE_ATTEMPTS + 1):
+            if stopped.is_set():
+                raise CancelledError()
+            request_body = body
+            if failure is not None:
+                tqdm.write(
+                    f'Paraphrasing sentence {index}: {failure} '
+                    f'Retrying ({attempt}/{MAX_PARAPHRASE_ATTEMPTS}).', file=sys.stderr,
+                )
+                if not isinstance(failure, ContentRejected):
+                    request_body = {
+                        **body, 'instructions': body['instructions'] + (
+                            f' The previous response was invalid. Return exactly {count} nonempty '
+                            'strings in the paraphrases array.'
+                        ),
+                    }
             try:
-                for attempt in range(1, MAX_PARAPHRASE_ATTEMPTS + 1):
-                    if stopped.is_set():
-                        raise CancelledError()
-                    response = client.responses.create(**body)
-                    if stopped.is_set():
-                        raise CancelledError()
-                    try:
-                        return parse_paraphrases(response.model_dump(), count)
-                    except (KeyError, TypeError, ValueError) as exc:
-                        if attempt == MAX_PARAPHRASE_ATTEMPTS:
-                            tqdm.write(
-                                f'Paraphrasing sentence {index + 1}: invalid output after {attempt} attempts '
-                                f'({exc}). Using the original sentence.', file=sys.stderr,
-                            )
-                            return [sentence]
-                        tqdm.write(
-                            f'Paraphrasing sentence {index + 1}: {exc} '
-                            f'Retrying ({attempt + 1}/{MAX_PARAPHRASE_ATTEMPTS}).', file=sys.stderr,
-                        )
-                        body['instructions'] += (
-                            f' The previous response was invalid: {exc} '
-                            f'Return exactly {count} nonempty strings in the paraphrases array.'
-                        )
+                response = client.responses.create(**request_body)
+            except APIStatusError as exc:
+                if not is_content_rejection(exc):
+                    raise ValueError(f'Paraphrasing sentence {index}: {exc}') from exc
+                failure = ContentRejected()
             except (OpenAIError, KeyError, TypeError, ValueError) as exc:
-                raise ValueError(f'Paraphrasing sentence {index + 1}: {exc}') from exc
+                raise ValueError(f'Paraphrasing sentence {index}: {exc}') from exc
+            else:
+                if stopped.is_set():
+                    raise CancelledError()
+                try:
+                    return parse_paraphrases(response.model_dump(), count)
+                except (KeyError, TypeError, ValueError) as exc:
+                    failure = exc
+        tqdm.write(
+            f'Paraphrasing sentence {index}: no usable output after {MAX_PARAPHRASE_ATTEMPTS} attempts '
+            f'({failure}). Using the original sentence.', file=sys.stderr,
+        )
+        return [body['input']]
 
+    if no_batch:
         paraphrases = [[] for _ in sentences]
         jobs = Queue(maxsize=n_jobs)
         results = Queue()
@@ -142,7 +156,8 @@ def generate_paraphrases(
                 if stopped.is_set():
                     return
                 try:
-                    result = generate(index, sentence)
+                    body = paraphrase_body(sentence, model, count, thinking_effort=thinking_effort)
+                    result = generate(index + 1, body)
                 except BaseException as exc:
                     results.put((index, None, exc))
                 else:
@@ -178,4 +193,7 @@ def generate_paraphrases(
     return run_batches(
         client, '/v1/responses', 'Paraphrasing', requests,
         lambda body, _: parse_paraphrases(body, count),
+        recover=lambda request, failure: generate(
+            int(request.custom_id.removeprefix('sentence-')), request.body, failure,
+        ),
     )

@@ -14,14 +14,14 @@
 
 import json
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from tempfile import TemporaryFile
 from time import sleep
 from typing import BinaryIO, Literal
 
 import click
-from openai import OpenAI
+from openai import APIStatusError, OpenAI
 from openai.types import Batch
 from tqdm import tqdm
 
@@ -29,6 +29,15 @@ MAX_BATCH_INPUTS = 50_000
 MAX_BATCH_BYTES = 200_000_000
 POLL_SECONDS = 10
 TERMINAL_STATUSES = {'completed', 'failed', 'expired', 'cancelled'}
+MAX_CONTENT_ATTEMPTS = 3
+CONTENT_REJECTION_CODES = {
+    'content_filter', 'content_policy_violation', 'content_policy', 'content_rejected',
+    'moderation_blocked', 'responsibleaipolicyviolation', 'safety_violation', 'safety_system',
+}
+CONTENT_REJECTION_MESSAGES = (
+    'content policy', 'content filter', 'safety policy', 'safety system', 'blocked by moderation',
+    'usage policies', 'blocked by a guardrail', 'triggered a guardrail',
+)
 
 type Endpoint = Literal['/v1/responses', '/v1/embeddings']
 
@@ -38,6 +47,27 @@ class BatchRequest:
     custom_id: str
     body: dict
     input_count: int = 1
+
+
+class ContentRejected(ValueError):
+    def __init__(self):
+        super().__init__('Provider declined the content.')
+
+
+def is_content_rejection(details: APIStatusError | dict | None) -> bool:
+    if isinstance(details, APIStatusError):
+        return details.status_code in (400, 403, 422) and (
+            is_content_rejection(details.body)
+            or is_content_rejection({'code': details.code, 'type': details.type, 'message': str(details)})
+        )
+    if not isinstance(details, dict):
+        return False
+    return (
+        any(str(details.get(key, '')).casefold() in CONTENT_REJECTION_CODES for key in ('code', 'type', 'reason'))
+        or any(phrase in str(details.get('message', '')).casefold() for phrase in CONTENT_REJECTION_MESSAGES)
+        or is_content_rejection(details.get('error'))
+        or is_content_rejection(details.get('incomplete_details'))
+    )
 
 
 def submit_batch(
@@ -88,16 +118,41 @@ def output_file_id(batch: Batch, stage: str) -> str:
     return batch.output_file_id
 
 
+def read_batch_records(client: OpenAI, files: Iterable[str | None]) -> Iterator[dict]:
+    for file_id in filter(None, files):
+        with client.files.with_streaming_response.content(file_id) as output:
+            for line in output.iter_lines():
+                if line.strip():
+                    yield json.loads(line)
+
+
 def run_batches[T](
         client: OpenAI,
         endpoint: Endpoint,
         stage: str,
         requests: Iterable[BatchRequest],
         parse_result: Callable[[dict, int], T],
+        *,
+        recover: Callable[[BatchRequest, ValueError], T] | None = None,
 ) -> list[T]:
-    expected = {}
+    expected: dict[str, BatchRequest] = {}
     batches = []
-    request_count = input_count = 0
+    batch_ids = {}
+    pending = []
+    failures: dict[str, ValueError] = {}
+    input_count = 0
+
+    def submit(file: BinaryIO) -> None:
+        try:
+            batch = submit_batch(client, file, endpoint, stage, len(pending))
+        except APIStatusError as exc:
+            if recover is None or not is_content_rejection(exc):
+                raise
+            failures.update((key, ContentRejected()) for key in pending)
+        else:
+            batches.append(batch)
+            batch_ids[batch.id] = pending.copy()
+
     with TemporaryFile() as file:
         for request in requests:
             line = (json.dumps({
@@ -110,36 +165,54 @@ def run_batches[T](
                 raise ValueError(f'Request {request.custom_id} exceeds the Batch API file limits.')
             # Each request has at least one input, so this also caps the number of requests.
             if input_count + request.input_count > MAX_BATCH_INPUTS or file.tell() + len(line) > MAX_BATCH_BYTES:
-                batches.append(submit_batch(client, file, endpoint, stage, request_count))
+                submit(file)
                 file.seek(0)
                 file.truncate()
-                request_count = input_count = 0
+                pending.clear()
+                input_count = 0
             file.write(line)
-            expected[request.custom_id] = request.input_count
-            request_count += 1
+            expected[request.custom_id] = request
+            pending.append(request.custom_id)
             input_count += request.input_count
-        if request_count:
-            batches.append(submit_batch(client, file, endpoint, stage, request_count))
-    if not batches:
-        return []
+        if pending:
+            submit(file)
 
     results = {}
-    for batch in wait_for_batches(client, batches, stage, len(expected)):
-        with client.files.with_streaming_response.content(output_file_id(batch, stage)) as output:
-            for line in output.iter_lines():
-                if not line.strip():
+    completed = wait_for_batches(client, batches, stage, len(expected) - len(failures)) if batches else []
+    for batch in completed:
+        errors = batch.errors.data if batch.errors and batch.errors.data else []
+        if recover is not None and batch.status == 'failed' and errors and all(
+                is_content_rejection({'code': error.code, 'message': error.message}) for error in errors
+        ):
+            failures.update((key, ContentRejected()) for key in batch_ids[batch.id])
+            continue
+        if recover is None or batch.status != 'completed' or not (batch.output_file_id or batch.error_file_id):
+            files = (output_file_id(batch, stage),)
+        else:
+            files = (batch.output_file_id, batch.error_file_id)
+        for record in read_batch_records(client, files):
+            custom_id = record['custom_id']
+            if custom_id not in expected or custom_id in results or custom_id in failures:
+                raise ValueError(f'Batch {batch.id} returned an unexpected or duplicate ID {custom_id}.')
+            response = record.get('response') or {}
+            body = response.get('body')
+            status = response.get('status_code')
+            if status != 200 or not isinstance(body, dict):
+                if (recover is not None and status in (None, 400, 403, 422)
+                        and (is_content_rejection(record.get('error')) or is_content_rejection(body))):
+                    failures[custom_id] = ContentRejected()
                     continue
-                record = json.loads(line)
-                custom_id = record['custom_id']
-                if custom_id not in expected or custom_id in results:
-                    raise ValueError(f'Batch {batch.id} returned an unexpected or duplicate ID {custom_id}.')
-                response = record.get('response') or {}
-                if response.get('status_code') != 200 or not isinstance(response.get('body'), dict):
-                    raise ValueError(f'Batch {batch.id} returned an unsuccessful response for {custom_id}.')
-                try:
-                    results[custom_id] = parse_result(response['body'], expected[custom_id])
-                except (KeyError, TypeError, ValueError) as exc:
-                    raise ValueError(f'Batch {batch.id}, request {custom_id}: {exc}') from exc
+                raise ValueError(f'Batch {batch.id} returned an unsuccessful response for {custom_id}.')
+            try:
+                results[custom_id] = parse_result(body, expected[custom_id].input_count)
+            except (KeyError, TypeError, ValueError) as exc:
+                message = f'Batch {batch.id}, request {custom_id}: {exc}'
+                if recover is None:
+                    raise ValueError(message) from exc
+                failures[custom_id] = exc if isinstance(exc, ContentRejected) else ValueError(message)
+    if recover is not None:
+        for key, error in failures.items():
+            results[key] = recover(expected[key], error)
     if len(results) != len(expected):
         missing = next(custom_id for custom_id in expected if custom_id not in results)
         raise ValueError(f'The {stage.lower()} batches returned no result for {missing}.')

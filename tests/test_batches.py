@@ -74,6 +74,29 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(result, [(1, 2), (2, 1)])
         self.assertEqual(self.run_records([], requests=[]), [])
 
+    def test_partial_batch_keeps_successes_and_recovers_rejected_items(self):
+        client = MagicMock()
+        records = {
+            'output-1': [record('three', {'value': 3}), record('one')],
+            'errors-1': [
+                {'custom_id': 'two', 'response': None, 'error': {'code': 'content_policy_violation'}},
+            ],
+        }
+        client.files.with_streaming_response.content.side_effect = lambda file_id: nullcontext(
+            NS(iter_lines=lambda: (json.dumps(row) for row in records[file_id])))
+        job = batch(error_file_id='errors-1', request_counts=NS(completed=2, failed=1))
+        requests = [b.BatchRequest(key, {}) for key in ('one', 'two', 'three')]
+        recover = MagicMock(return_value=2)
+        with patch.object(b, 'submit_batch', return_value=job), \
+             patch.object(b, 'wait_for_batches', return_value=[job]):
+            result = b.run_batches(client, '/v1/responses', 'Paraphrasing', requests,
+                                   lambda body, count: body['value'], recover=recover)
+        self.assertEqual(result, [1, 2, 3])
+        request, failure = recover.call_args.args
+        self.assertEqual(request.custom_id, 'two')
+        self.assertIsInstance(failure, b.ContentRejected)
+        self.assertEqual(recover.call_count, 1)
+
     def test_bad_output_records_fail_with_context(self):
         for records, message in (
             ([record('unknown')], 'unexpected or duplicate ID unknown'),

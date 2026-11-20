@@ -15,6 +15,7 @@
 import math
 import os
 import random
+from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from heapq import nlargest
@@ -24,13 +25,13 @@ from statistics import fmean, stdev
 
 import click
 import pysbd
-from openai import DefaultHttpxClient, OpenAI, OpenAIError
+from openai import APIStatusError, DefaultHttpxClient, OpenAI, OpenAIError
 from pysbd.utils import TextSpan
 from scipy.stats import f, ncf, t
 from statsmodels.stats.power import TTestPower, normal_sample_size_one_tail
 from tqdm import tqdm
 
-from .batches import BatchRequest, run_batches
+from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, is_content_rejection, run_batches
 from .detection import detection_statistics, render_detection
 from .document_batches import confirm_overwrite, register_many_commands
 from .paraphrasing import generate_paraphrases
@@ -70,7 +71,7 @@ def contrast_null_variance(embedding_difference: Vector, dimensions: int) -> flo
 
 def embed_vectors(
         client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, no_batch: bool = False
-) -> list[Vector]:
+) -> list[Vector | None]:
     requests = (
         BatchRequest(
             f'embeddings-{index}',
@@ -80,7 +81,9 @@ def embed_vectors(
         for index, inputs in enumerate(batched(texts, EMBEDDING_BATCH_SIZE), start=1)
     )
 
-    def parse_embeddings(body: dict, input_count: int) -> list[Vector]:
+    def parse_embeddings(body: dict, input_count: int) -> list[Vector | None]:
+        if is_content_rejection(body):
+            raise ContentRejected()
         items = sorted(body['data'], key=lambda item: item['index'])
         if [item['index'] for item in items] != list(range(input_count)):
             raise ValueError('Embedding response did not contain one vector per input.')
@@ -88,18 +91,44 @@ def embed_vectors(
             raise ValueError(f'Expected embeddings with {dimensions} dimensions.')
         return [unit(item['embedding']) for item in items]
 
+    def immediate(request: BatchRequest, attempted: int = 0) -> list[Vector | None]:
+        if attempted and request.input_count > 1:
+            # Isolate inputs from a rejected request while keeping their original positions.
+            return [
+                immediate(BatchRequest(f'{request.custom_id}/{index}', {**request.body, 'input': (text,)}),
+                          attempted)[0]
+                for index, text in enumerate(request.body['input'], start=1)
+            ]
+        for attempt in range(attempted + 1, MAX_CONTENT_ATTEMPTS + 1):
+            try:
+                response = client.embeddings.create(**request.body)
+                return parse_embeddings(response.model_dump(), request.input_count)
+            except ContentRejected:
+                pass
+            except APIStatusError as exc:
+                if not is_content_rejection(exc):
+                    raise ValueError(f'Embedding request {request.custom_id}: {exc}') from exc
+            except (OpenAIError, KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f'Embedding request {request.custom_id}: {exc}') from exc
+            if request.input_count > 1:
+                return immediate(request, attempt)
+        click.echo(f'Embedding request {request.custom_id}: provider declined the content. '
+                   f'Skipping after {MAX_CONTENT_ATTEMPTS} attempts.', err=True)
+        return [None]
+
+    def recover(request: BatchRequest, failure: ValueError) -> list[Vector | None]:
+        if not isinstance(failure, ContentRejected):
+            raise failure
+        return immediate(request, attempted=1)
+
     if not no_batch:
-        results = run_batches(client, '/v1/embeddings', 'Embedding', requests, parse_embeddings)
+        results = run_batches(client, '/v1/embeddings', 'Embedding', requests, parse_embeddings, recover=recover)
         return list(chain.from_iterable(results))
 
     vectors = []
     with tqdm(total=len(texts), desc='Embedding', unit='text') as progress:
         for request in requests:
-            try:
-                response = client.embeddings.create(**request.body)
-                vectors.extend(parse_embeddings(response.model_dump(), request.input_count))
-            except (OpenAIError, KeyError, TypeError, ValueError) as exc:
-                raise ValueError(f'Embedding request {request.custom_id}: {exc}') from exc
+            vectors.extend(immediate(request))
             progress.update(request.input_count)
     return vectors
 
@@ -376,7 +405,7 @@ def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> 
 
 
 def report_embedding(selection: Selection, unpaired: bool, method: str, seed: int, alpha: float,
-                     two_sided: bool = True, contrastive_weight: float = .5) -> dict:
+                     two_sided: bool = True, contrastive_weight: float = .5, skipped: int = 0) -> dict:
     statistics = {
         'blind_detection': detection_statistics([], 0., method, seed, alpha, two_sided=two_sided,
                                                 contrastive_weight=contrastive_weight),
@@ -415,8 +444,12 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
             selection.rewritten_scores, selection.rewrite_null_sd, sentences_per_observation, alpha,
             two_sided=two_sided,
         )
-    else:
+    elif not skipped:
         click.echo('No complete sentence pairs to score.')
+    if skipped:
+        unit_label = 'sentence' if method == 'ordinary' else 'pair'
+        statistics['blind_detection']['unavailable_score_count'] = skipped
+        click.echo(f'Unavailable embeddings left {skipped} {unit_label} score(s) uncounted.')
     if unpaired:
         click.echo('The final unpaired sentence was copied unchanged.')
     return statistics
@@ -449,7 +482,7 @@ def render_rewrites(
 
 
 def choose_rewrites(
-        text: str, spans: list[TextSpan], embedded: list[Sentence], paraphrases: list[list[str]],
+        text: str, spans: list[TextSpan], embedded: list[Sentence | None], paraphrases: list[list[str]],
         method: str, dimensions: int, language: str, two_sided: bool = True,
         beams: int = 16, contrastive_weight: float = .5,
 ) -> tuple[str, Selection]:
@@ -457,8 +490,8 @@ def choose_rewrites(
         choices = []
         for sign in (1, -1):
             # One sign for the whole document: each branch filters its own candidate copies.
-            branch = [Sentence(item.original, list(item.candidates),
-                               tuple(sign * value for value in item.direction)) for item in embedded]
+            branch = [Sentence(item.original, list(item.candidates), tuple(sign * value for value in item.direction))
+                      if item is not None else None for item in embedded]
             rendered, selection = choose_rewrites(
                 text, spans, branch, [list(items) for items in paraphrases], method, dimensions, language,
                 two_sided=False, beams=beams, contrastive_weight=contrastive_weight,
@@ -476,40 +509,62 @@ def choose_rewrites(
         return max(choices, key=strength)
     segmenter = pysbd.Segmenter(language=language, char_span=True)
     originals = [span.sent.strip() for span in spans]
+    available = {index: sentence for index, sentence in enumerate(embedded) if sentence is not None}
+    if method != 'ordinary':
+        # Skip each incomplete pair in place, keeping the original pairing for later sentences.
+        available = {index: sentence for index, sentence in available.items() if (index ^ 1) in available}
+    for index in range(len(embedded)):
+        if index not in available:
+            paraphrases[index] = [originals[index]]
+    scored = list(available.values())
     discarded = 0
     while True:
         if method == 'ordinary':
-            selection = select_ordinary(embedded, dimensions)
+            selection = select_ordinary(scored, dimensions)
         elif method == 'hybrid':
-            selection = select_hybrid(embedded, dimensions, contrastive_weight=contrastive_weight, beams=beams)
+            selection = select_hybrid(scored, dimensions, contrastive_weight=contrastive_weight, beams=beams)
         else:
-            selection = select_contrastive(embedded, dimensions, beams=beams)
+            selection = select_contrastive(scored, dimensions, beams=beams)
+        selected = dict(zip(available, selection.indexes, strict=True))
+        selection.indexes = [selected.get(index, 0) for index in range(len(embedded))]
         rewrites = [
             candidates[index]
             for candidates, index in zip(paraphrases, selection.indexes, strict=True)
         ]
-        rendered, expected = render_rewrites(text, spans, rewrites + originals[len(rewrites):])
-        actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
+        changed = [index for index, rewrite in enumerate(rewrites) if rewrite != originals[index]]
+        if changed:
+            rendered, expected = render_rewrites(text, spans, rewrites + originals[len(rewrites):])
+            actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
+        else:
+            # Reuse the source verbatim, even if its segmentation spans overlap.
+            rendered, expected, actual = text, [], []
         if actual == expected:
             if discarded:
                 click.echo(f'Skipped {discarded} candidates to preserve sentence boundaries.', err=True)
             return rendered, selection
 
         mismatched = set(expected) - set(actual)
-        affected = [
-            index for index, rewrite in enumerate(rewrites)
-            if expected[index] in mismatched and rewrite != originals[index]
-        ]
-        if not affected:
-            raise click.ClickException('Could not preserve sentence boundaries in the rewritten text.')
-        for index in affected:
-            selected = selection.indexes[index]
-            paraphrases[index].pop(selected)
-            embedded[index].candidates.pop(selected)
+        rewrite_indexes_to_reselect = {index for index in changed if expected[index] in mismatched}
+        if not rewrite_indexes_to_reselect:
+            # If only unchanged sentences lost their boundaries, try the closest rewrites on either side.
+            for index, bounds in enumerate(expected):
+                if bounds in mismatched:
+                    neighbor = bisect_left(changed, index)
+                    rewrite_indexes_to_reselect.update(changed[max(0, neighbor - 1):neighbor + 1])
+        for index in rewrite_indexes_to_reselect:
+            choice = selection.indexes[index]
+            paraphrases[index].pop(choice)
+            available[index].candidates.pop(choice)
             discarded += 1
             if not paraphrases[index]:
                 paraphrases[index].append(originals[index])
-                embedded[index].candidates.append(embedded[index].original)
+                available[index].candidates.append(available[index].original)
+        if not rewrite_indexes_to_reselect:
+            # Even an extra span can leave every expected boundary present.
+            for index in changed:
+                paraphrases[index] = [originals[index]]
+                available[index].candidates = [available[index].original]
+            discarded += len(changed)
 
 
 def read_sentences(text_file: Path, language: str) -> tuple[str, list[TextSpan]]:
@@ -680,10 +735,19 @@ def embed(
                 ]
                 vectors = embed_vectors(client, texts, embedding_model, dimensions, no_batch=no_batch)
                 remaining_vectors = iter(vectors)
-                for alternatives in paraphrases:
+                for index, alternatives in enumerate(paraphrases):
                     original = next(remaining_vectors)
-                    candidate_vectors = list(islice(remaining_vectors, len(alternatives)))
-                    embedded.append(Sentence(original, candidate_vectors, random_direction(rng, dimensions)))
+                    direction = random_direction(rng, dimensions)
+                    valid = [(text, vector) for text, vector in zip(
+                        alternatives, islice(remaining_vectors, len(alternatives)), strict=True
+                    ) if vector is not None]
+                    if original is None:
+                        embedded.append(None)
+                    else:
+                        if not valid:
+                            valid = [(sentences[index], original)]
+                        paraphrases[index] = [text for text, _ in valid]
+                        embedded.append(Sentence(original, [vector for _, vector in valid], direction))
     except (OpenAIError, OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -697,8 +761,10 @@ def embed(
     except OSError as exc:
         raise click.ClickException(f'Could not write {output_file}: {exc}') from exc
 
+    observations = len(sentences) // (1 if method == 'ordinary' else 2)
     return report_embedding(selection, unpaired, method, seed, alpha, two_sided=two_sided,
-                            contrastive_weight=contrastive_weight)
+                            contrastive_weight=contrastive_weight,
+                            skipped=observations - len(selection.original_scores))
 
 
 @main.command()
@@ -746,6 +812,7 @@ def detect(
         scores = [
             math.sumprod(vector, direction)
             for vector, direction in zip(vectors, directions, strict=True)
+            if vector is not None
         ]
         null_sd = 1 / math.sqrt(dimensions)
     else:
@@ -754,15 +821,20 @@ def detect(
         for (first, second), (r_first, r_second) in zip(
                 batched(vectors, 2), batched(directions, 2), strict=True
         ):
+            if first is None or second is None:
+                continue
             score, variance = hybrid_pair_score(first, second, r_first, r_second, dimensions,
                                                 contrastive_weight if method == 'hybrid' else 1.)
             scores.append(score)
             null_variances.append(variance)
-        null_sd = math.sqrt(fmean(null_variances))
+        null_sd = math.sqrt(fmean(null_variances)) if null_variances else 0.
 
     statistics = detection_statistics(scores, null_sd, method, seed, alpha, unpaired, two_sided=two_sided,
                                       contrastive_weight=contrastive_weight)
     statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
+    observations = len(sentences) // (1 if method == 'ordinary' else 2)
+    if len(scores) != observations:
+        statistics['unavailable_score_count'] = observations - len(scores)
     if render:
         click.echo(render_detection(statistics), nl=False)
     return statistics
