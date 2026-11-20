@@ -100,16 +100,16 @@ low-dimensional embeddings.
 
 ## Processing document collections
 
-`embed-many` and `detect-many` take an input directory or a JSONL file and require `-o` / `--output`. They accept the
+`embed-many` and `detect-many` take an input directory or a JSONL file followed by an output path. They accept the
 same API and scoring options as `embed` and `detect`; `embed-many` also accepts paraphrasing options such as `-j` /
 `--n-jobs`. These document batches are separate from the provider's Batch API: use `--no-batch` for immediate requests
 on endpoints such as KubeAI.
 
 ```sh
-uv run posthoc-watermarking embed-many texts/ -o watermarked/ --no-batch
-uv run posthoc-watermarking detect-many watermarked/ -o reports/ --no-batch
-uv run posthoc-watermarking embed-many texts.jsonl -o watermarked.jsonl --no-batch
-uv run posthoc-watermarking detect-many watermarked.jsonl -o reports.jsonl --no-batch
+uv run posthoc-watermarking embed-many texts/ watermarked/ --no-batch
+uv run posthoc-watermarking detect-many watermarked/ reports/ --no-batch
+uv run posthoc-watermarking embed-many texts.jsonl watermarked.jsonl --no-batch
+uv run posthoc-watermarking detect-many watermarked.jsonl reports.jsonl --no-batch
 ```
 
 Directory inputs include `.txt` files recursively, in sorted order. Output directories preserve the relative file paths.
@@ -123,10 +123,6 @@ unique; blank lines are ignored. Outputs preserve input order and ID types. Embe
 ```
 {"id": "document-1", "text": "The text to watermark."}
 ```
-
-Detection JSONL output contains `id` and `report` instead. Each report also begins with the input ID. Each document is
-embedded and scored independently, resetting the random seed for that document; use the same scoring settings during
-detection.
 
 Progress is committed after each complete document to a SQLite checkpoint inside the output directory
 (`.~embed-batch.sqlite3` or `.~detect-batch.sqlite3`) or beside the output JSONL (`.~OUTPUT.embed-batch.sqlite3` or

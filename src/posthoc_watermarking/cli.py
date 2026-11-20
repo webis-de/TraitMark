@@ -30,6 +30,7 @@ from statsmodels.stats.power import TTestPower, normal_sample_size_one_tail
 from tqdm import tqdm
 
 from .batches import BatchRequest, run_batches
+from .detection import detection_statistics, render_detection
 from .document_batches import confirm_overwrite, register_many_commands
 from .paraphrasing import generate_paraphrases
 
@@ -265,49 +266,49 @@ def select_contrastive(sentences: list[Sentence], dimensions: int) -> Selection:
 
 def report_detection(
         scores: list[float], null_sd: float, method: str, seed: int, alpha: float
-) -> None:
-    mean = fmean(scores)
-    sample_sd = f'{stdev(scores):.6f}' if len(scores) > 1 else 'n/a'
-    null_mean_sd = null_sd / math.sqrt(len(scores))
-    unit_label = 'sentence' if method == 'ordinary' else 'pair'
-    click.echo(f'Method = {method}, seed = {seed}')
-    click.echo(f'Scored {unit_label} count = {len(scores)}')
-    click.echo(f'Mean score = {mean:.6f}')
-    click.echo(f'Sample score SD = {sample_sd}')
-    click.echo('Null mean score = 0')
-    click.echo(f'Null SD of the mean = {null_mean_sd:.6f}')
-    click.echo(f'Alpha = {alpha}')
-    if null_mean_sd:
-        z_score = mean / null_mean_sd
-        p_value = 0.5 * math.erfc(z_score / math.sqrt(2))
-        click.echo(f'Z-score = {z_score:+.6f}')
-        click.echo(f'One-sided p-value (normal approximation) = {p_value:.6g}')
-        click.echo(f'Reject the null hypothesis = {'yes' if p_value <= alpha else 'no'}')
-    else:
-        click.echo('Z-score and p-value are unavailable with zero null variance.')
+) -> dict:
+    statistics = detection_statistics(scores, null_sd, method, seed, alpha)
+    click.echo(render_detection(statistics), nl=False)
+    return statistics
 
 
-def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> None:
+def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> dict:
+    statistics = {
+        'count': len(deltas), 'mean_delta': mean_delta if deltas else None,
+        'delta_sd': stdev(deltas) if len(deltas) > 1 else None,
+        'd_z': None, 't_statistic': None, 'p_value': None, 'rejected': None,
+    }
     if len(deltas) < 2:
         click.echo('Paired t-test requires at least two score differences.')
-        return
+        return statistics
     delta_sd = stdev(deltas)
     if not delta_sd:
         click.echo('Paired t-test is unavailable with zero variance in paired differences.')
-        return
+        return statistics
 
     degrees_of_freedom = len(deltas) - 1
     statistic = mean_delta / (delta_sd / math.sqrt(len(deltas)))
     p_value = 2 * t.sf(abs(statistic), degrees_of_freedom)
+    statistics.update(d_z=mean_delta / delta_sd, t_statistic=statistic,
+                      p_value=float(p_value), rejected=bool(p_value <= alpha))
     click.echo(f'T-statistic = {statistic:+.6f} (df = {degrees_of_freedom})')
     click.echo(f'Two-sided p-value = {p_value:.6g}')
     click.echo(f'Reject equal mean scores = {'yes' if p_value <= alpha else 'no'}')
+    return statistics
 
 
-def report_embedding(selection: Selection, unpaired: bool, method: str, seed: int, alpha: float) -> None:
+def report_embedding(selection: Selection, unpaired: bool, method: str, seed: int, alpha: float) -> dict:
+    statistics = {
+        'blind_detection': detection_statistics([], 0., method, seed, alpha),
+        'paired_comparison': None, 'original_mean': None, 'rewritten_mean': None,
+        'unpaired_sentence_copied': unpaired,
+    }
     if selection.original_scores:
         click.echo('Blind detection (rewrite vs. theoretical null, one-sided one-sample z-test)')
-        report_detection(selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha)
+        statistics['blind_detection'] = report_detection(
+            selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha,
+        )
+        statistics.update(original_mean=fmean(selection.original_scores), rewritten_mean=fmean(selection.rewritten_scores))
         sentences_per_observation = 1 if method == 'ordinary' else 2
         report_detection_power(
             selection.rewritten_scores, selection.rewrite_null_sd, sentences_per_observation, alpha
@@ -328,12 +329,13 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
             selection.label, selection.original_scores, selection.rewritten_scores,
             selection.null_sd, mean_delta,
         )
-        report_paired_test(deltas, mean_delta, alpha)
+        statistics['paired_comparison'] = report_paired_test(deltas, mean_delta, alpha)
         report_paired_power(deltas, mean_delta, sentences_per_observation, alpha)
     else:
         click.echo('No complete sentence pairs to score.')
     if unpaired:
         click.echo('The final unpaired sentence was copied unchanged.')
+    return statistics
 
 
 def sentence_spans(segmenter: pysbd.Segmenter, text: str) -> list[TextSpan]:
@@ -526,7 +528,7 @@ def embed(
         alpha: float,
         no_batch: bool,
         yes: bool = False,
-) -> None:
+) -> dict:
     '''Watermark TEXT_FILE and report the change in scores.'''
     text, spans = read_sentences(text_file, language)
     unpaired = method == 'contrastive' and len(spans) % 2 == 1
@@ -581,7 +583,7 @@ def embed(
     except OSError as exc:
         raise click.ClickException(f'Could not write {output_file}: {exc}') from exc
 
-    report_embedding(selection, unpaired, method, seed, alpha)
+    return report_embedding(selection, unpaired, method, seed, alpha)
 
 
 @main.command()
@@ -598,15 +600,19 @@ def detect(
         alpha: float,
         no_batch: bool,
         yes: bool = False,
-) -> None:
+        render: bool = True,
+) -> dict:
     '''Measure watermark alignment in TEXT_FILE.'''
     _, spans = read_sentences(text_file, language)
     unpaired = method == 'contrastive' and len(spans) % 2 == 1
     if unpaired:
         spans.pop()
     if not spans:
-        click.echo('No complete sentence pairs to score.')
-        return
+        statistics = detection_statistics([], 0., method, seed, alpha, unpaired)
+        statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
+        if render:
+            click.echo(render_detection(statistics), nl=False)
+        return statistics
 
     sentences = [span.sent.strip() for span in spans]
     api_key = read_api_key(api_key_file)
@@ -635,9 +641,11 @@ def detect(
             null_variances.append(contrast_null_variance(embedding_difference, dimensions))
         null_sd = math.sqrt(fmean(null_variances))
 
-    report_detection(scores, null_sd, method, seed, alpha)
-    if unpaired:
-        click.echo('The final unpaired sentence was excluded from detection.')
+    statistics = detection_statistics(scores, null_sd, method, seed, alpha, unpaired)
+    statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
+    if render:
+        click.echo(render_detection(statistics), nl=False)
+    return statistics
 
 
 register_many_commands(main, embed, detect)

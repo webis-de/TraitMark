@@ -20,9 +20,15 @@ import os
 import sqlite3
 from contextlib import closing, redirect_stdout
 from pathlib import Path
+from statistics import fmean, median, stdev
 from tempfile import TemporaryDirectory
 
 import click
+
+from .detection import (
+    complete_detection_statistics, detection_statistics_from_report, render_detection,
+    restore_detection_statistics,
+)
 
 type DocumentId = str | int
 
@@ -71,14 +77,94 @@ def atomic_text(path: Path, text: str) -> None:
         stream.write(text)
 
 
-def result_line(key: DocumentId, text: str, report: str, operation: str) -> str:
-    record = {'id': key, 'text': text} if operation == 'embed' else {'id': key, 'report': report}
-    return json.dumps(record, ensure_ascii=False) + '\n'
+def result_line(key: DocumentId, text: str, statistics: dict | None, operation: str) -> str:
+    record = {'id': key, 'text': text} if operation == 'embed' else {'id': key, **statistics}
+    return json.dumps(record, ensure_ascii=False, allow_nan=False) + '\n'
 
 
 def remove_checkpoint(state: Path) -> None:
     for suffix in ('-journal', '-wal', '-shm', ''):
         Path(str(state) + suffix).unlink(missing_ok=True)
+
+
+def report_statistic_table(rows: list[dict], fields: tuple[tuple[str, str], ...]) -> None:
+    click.echo('Per-document statistics (each document has equal weight)')
+    click.echo(f'{'Statistic':<16} {'Mean':>12} {'SD':>12} {'Median':>12} {'Min':>12} {'Max':>12}')
+    for field, label in fields:
+        values = [row[field] for row in rows if row.get(field) is not None]
+        if not values:
+            continue
+        sd = f'{stdev(values):.6g}' if len(values) > 1 else 'n/a'
+        click.echo(f'{label:<16} {fmean(values):>12.6g} {sd:>12} {median(values):>12.6g} '
+                   f'{min(values):>12.6g} {max(values):>12.6g}')
+
+
+def report_detection_summary(statistics: list[dict | None], method: str, alpha: float,
+                             title: str = 'Detection summary') -> None:
+    scored = [item for item in statistics if item is not None and item['count'] > 0]
+    tested = [item for item in scored if item['p_value'] is not None]
+    rejected = sum(item['rejected'] for item in tested)
+    click.echo(f'\n{title}')
+    click.echo(f'Method = {method}, alpha = {alpha}')
+    click.echo(f'Documents processed = {len(statistics)}')
+    click.echo(f'Documents with scores = {len(scored)}')
+    click.echo(f'Documents with estimable tests = {len(tested)}')
+    click.echo(f'Documents without an estimable test = {len(statistics) - len(tested)}')
+    unit = 'sentence' if method == 'ordinary' else 'pair'
+    click.echo(f'Total scored {unit} count = {sum(item['count'] for item in scored)}')
+    rate = f'{rejected / len(tested):.1%}' if tested else 'n/a'
+    click.echo(f'Null hypotheses rejected = {rejected}/{len(tested)} ({rate})')
+    click.echo(f'Null hypotheses not rejected = {len(tested) - rejected}')
+    if scored:
+        report_statistic_table(scored, (('mean_score', 'Mean score'), ('z_score', 'Z-score'), ('p_value', 'P-value')))
+
+
+def restore_embedding_statistics(saved: str | None, report: str, options: dict) -> dict:
+    if saved is not None:
+        return json.loads(saved)
+    # Older interrupted runs saved only the rendered embedding report.
+    fields = dict(line.split(' = ', 1) for line in report.splitlines() if ' = ' in line)
+    p_value = float(fields['Two-sided p-value']) if 'Two-sided p-value' in fields else None
+    paired = {
+        'mean_delta': None, 'd_z': float(fields['Standardized paired effect (d_z)'])
+        if 'Standardized paired effect (d_z)' in fields else None,
+        'p_value': p_value, 'rejected': fields.get('Reject equal mean scores') == 'yes'
+        if p_value is not None else None,
+    }
+    statistics = {
+        'blind_detection': restore_detection_statistics(None, report, options),
+        'paired_comparison': paired, 'original_mean': None, 'rewritten_mean': None,
+        'unpaired_sentence_copied': 'The final unpaired sentence was copied unchanged.' in report,
+    }
+    for line in report.splitlines():
+        if line.startswith(('Sentence / ordinary', 'Contrast pair / contrastive')):
+            values = line.split()[-8:]
+            statistics['original_mean'] = float(values[1])
+            statistics['rewritten_mean'] = float(values[3])
+            paired['mean_delta'] = float(values[5])
+    return statistics
+
+
+def report_embedding_summary(statistics: list[dict], method: str, alpha: float) -> None:
+    click.echo('\nEmbedding summary')
+    click.echo(f'Documents processed = {len(statistics)}')
+    click.echo(f'Documents with an unpaired sentence copied = '
+               f'{sum(item['unpaired_sentence_copied'] for item in statistics)}')
+    report_detection_summary([item['blind_detection'] for item in statistics], method, alpha,
+                             title='Blind detection summary')
+    paired = [item['paired_comparison'] for item in statistics if item['paired_comparison'] is not None]
+    tested = [item for item in paired if item['p_value'] is not None]
+    rejected = sum(item['rejected'] for item in tested)
+    click.echo(f'\nPaired improvement summary (two-sided t-test, alpha = {alpha})')
+    click.echo(f'Documents with estimable tests = {len(tested)}')
+    click.echo(f'Documents without an estimable test = {len(statistics) - len(tested)}')
+    rate = f'{rejected / len(tested):.1%}' if tested else 'n/a'
+    click.echo(f'Null hypotheses rejected = {rejected}/{len(tested)} ({rate})')
+    click.echo(f'Null hypotheses not rejected = {len(tested) - rejected}')
+    rows = [{**item, **(item['paired_comparison'] or {})} for item in statistics]
+    if any(row.get('original_mean') is not None for row in rows):
+        report_statistic_table(rows, (('original_mean', 'Original mean'), ('rewritten_mean', 'Rewrite mean'),
+                                     ('mean_delta', 'Mean delta'), ('d_z', 'Paired effect'), ('p_value', 'Paired p-value')))
 
 
 def run_collection(command: click.Command, source: Path, output: Path, options: dict) -> None:
@@ -127,6 +213,8 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
         db.execute('PRAGMA locking_mode=EXCLUSIVE')
         db.execute('CREATE TABLE IF NOT EXISTS metadata (signature TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, text TEXT NOT NULL, report TEXT NOT NULL)')
+        if 'statistics' not in {row[1] for row in db.execute('PRAGMA table_info(results)')}:
+            db.execute('ALTER TABLE results ADD COLUMN statistics TEXT')
         saved = db.execute('SELECT signature FROM metadata').fetchone()
         if saved and saved[0] != signature:
             confirm_overwrite('Input or settings changed. Restart this batch and overwrite its outputs?', yes)
@@ -151,14 +239,18 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
 
         # Recover a crash between committing a document and exporting its result.
         if directory:
-            for token, text, report in db.execute('SELECT id, text, report FROM results'):
+            for token, text, report, saved in db.execute('SELECT id, text, report, statistics FROM results'):
+                if operation == 'detect':
+                    statistics = restore_detection_statistics(saved, report, options)
+                    report = f'ID = {json.dumps(json.loads(token), ensure_ascii=False)}\n{render_detection(statistics)}'
                 atomic_text(target_for(json.loads(token)), text if operation == 'embed' else report)
         else:
             with click.open_file(output.absolute(), 'w', encoding='utf-8', atomic=True) as stream:
                 for key, _ in documents:
-                    row = db.execute('SELECT text, report FROM results WHERE id = ?', (json.dumps(key),)).fetchone()
+                    row = db.execute('SELECT text, report, statistics FROM results WHERE id = ?', (json.dumps(key),)).fetchone()
                     if row:
-                        stream.write(result_line(key, row[0], row[1], operation))
+                        statistics = restore_detection_statistics(row[2], row[1], options) if operation == 'detect' else None
+                        stream.write(result_line(key, row[0], statistics, operation))
 
         done = {row[0] for row in db.execute('SELECT id FROM results')}
         click.echo(f'{len(done)}/{len(documents)} documents already completed. Checkpoint: {state}', err=True)
@@ -174,23 +266,44 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
                 kwargs = {**options, 'text_file': input_file, 'yes': True}
                 if operation == 'embed':
                     kwargs['output_file'] = rewritten
+                else:
+                    kwargs['render'] = False
                 try:
-                    with redirect_stdout(report):
-                        command.callback(**kwargs)
+                    if operation == 'embed':
+                        with redirect_stdout(report):
+                            statistics = command.callback(**kwargs)
+                    else:
+                        statistics = command.callback(**kwargs)
                 except click.ClickException as exc:
                     raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
                 result = rewritten.read_bytes().decode('utf-8') if operation == 'embed' else text
-                report_text = f'ID = {json.dumps(key, ensure_ascii=False)}\n{report.getvalue()}'
-                db.execute('INSERT INTO results VALUES (?, ?, ?)', (json.dumps(key), result, report_text))
+                if operation == 'detect':
+                    statistics = complete_detection_statistics(statistics, options)
+                report_text = f'ID = {json.dumps(key, ensure_ascii=False)}\n{report.getvalue()}' if operation == 'embed' else ''
+                db.execute('INSERT INTO results (id, text, report, statistics) VALUES (?, ?, ?, ?)',
+                           (json.dumps(key), result, report_text,
+                            json.dumps(statistics) if statistics is not None else None))
                 db.commit()
                 if directory:
+                    if operation == 'detect':
+                        report_text = f'ID = {json.dumps(key, ensure_ascii=False)}\n{render_detection(statistics)}'
                     atomic_text(target_for(key), result if operation == 'embed' else report_text)
                 else:
                     with output.open('a', encoding='utf-8', newline='') as stream:
-                        stream.write(result_line(key, result, report_text, operation))
+                        stream.write(result_line(key, result, statistics, operation))
                         stream.flush()
                         os.fsync(stream.fileno())
+                if operation == 'detect':
+                    report_text = f'ID = {json.dumps(key, ensure_ascii=False)}\n{render_detection(statistics)}'
                 click.echo(f'\n{report_text}')
+        if operation == 'detect':
+            statistics = [restore_detection_statistics(saved, report, options)
+                          for saved, report in db.execute('SELECT statistics, report FROM results')]
+            report_detection_summary(statistics, options['method'], options['alpha'])
+        else:
+            statistics = [restore_embedding_statistics(saved, report, options)
+                          for saved, report in db.execute('SELECT statistics, report FROM results')]
+            report_embedding_summary(statistics, options['method'], options['alpha'])
     remove_checkpoint(state)
     click.echo(f'Completed {len(documents)} documents. Output: {output}', err=True)
 

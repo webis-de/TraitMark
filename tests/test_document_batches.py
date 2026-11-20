@@ -10,6 +10,11 @@ import click
 from click.testing import CliRunner
 
 from posthoc_watermarking.cli import detect, embed, main
+from posthoc_watermarking.detection import detection_statistics, render_detection
+
+
+def detection_result():
+    return detection_statistics([.5, .5], 1., 'contrastive', 42, .01)
 
 
 class DocumentBatchTests(unittest.TestCase):
@@ -28,7 +33,7 @@ class DocumentBatchTests(unittest.TestCase):
         return source
 
     def invoke(self, operation, source, output, *extra, input=None):
-        return self.runner.invoke(main, [operation, str(source), '-o', str(output), '--no-batch', *extra], input=input)
+        return self.runner.invoke(main, [operation, str(source), str(output), '--no-batch', *extra], input=input)
 
     def test_jsonl_resume_and_recover_export(self):
         source = self.write_jsonl([{'id': 1, 'text': 'first\ntext'}, {'id': '1', 'text': 'second café'}])
@@ -68,7 +73,7 @@ class DocumentBatchTests(unittest.TestCase):
         (source / 'two.TXT').write_text('Two.')
         (source / 'ignored.md').write_text('Ignored')
         output = self.root / 'reports'
-        with patch.object(detect, 'callback', lambda **options: click.echo('p-value = 0.01')) as callback:
+        with patch.object(detect, 'callback', lambda **options: (click.echo('p-value = 0.01') or detection_result())) as callback:
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
         report = (output / 'nested' / 'one.txt').read_text()
@@ -80,12 +85,14 @@ class DocumentBatchTests(unittest.TestCase):
     def test_detect_jsonl_preserves_input_id(self):
         source = self.write_jsonl([{'id': 'my-document', 'text': 'Some text.'}])
         output = self.root / 'report.jsonl'
-        with patch.object(detect, 'callback', lambda **options: click.echo('Detection report')):
+        with patch.object(detect, 'callback', lambda **options: (click.echo('Detection report') or detection_result())):
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
         row = self.records(output)[0]
         self.assertEqual(row['id'], 'my-document')
-        self.assertIn('ID = "my-document"', row['report'])
+        self.assertNotIn('report', row)
+        self.assertEqual(row['mean_score'], .5)
+        self.assertIn('ID = "my-document"', result.output)
 
     def test_invalid_jsonl_rejected_before_processing(self):
         for records in ([{'id':'x','text':'a'}, {'id':'x','text':'b'}],
@@ -99,7 +106,7 @@ class DocumentBatchTests(unittest.TestCase):
     def test_changed_input_and_settings_rejected(self):
         source = self.write_jsonl([{'id': 'x', 'text': 'Text.'}])
         output = self.root / 'results.jsonl'
-        with patch.object(detect, 'callback', lambda **options: click.echo('Report')):
+        with patch.object(detect, 'callback', lambda **options: (click.echo('Report') or detection_result())):
             with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
                 self.assertNotEqual(self.invoke('detect-many', source, output).exit_code, 0)
             result = self.invoke('detect-many', source, output, '--seed', '99')
@@ -196,7 +203,7 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(seen, ['café\ntext'])
         self.assertEqual(self.records(output)[0]['id'], -4)
-        self.assertIn('résultat', self.records(output)[0]['report'])
+        self.assertNotIn('report', self.records(output)[0])
 
     def test_output_type_mismatches_and_same_input(self):
         source = self.write_jsonl([{'id': 'x', 'text': 'Text.'}])
@@ -254,7 +261,7 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 1)
         self.assertIn('Document bad: provider rejected input', result.output)
         self.assertEqual([row['id'] for row in self.records(output)], ['good'])
-        with patch.object(detect, 'callback', side_effect=lambda **kw: click.echo('Recovered')) as callback:
+        with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Recovered') or detection_result())) as callback:
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
         callback.assert_called_once()
@@ -265,7 +272,7 @@ class DocumentBatchTests(unittest.TestCase):
         source.mkdir()
         (source / 'one.txt').write_text('Text.')
         output = self.root / 'reports'
-        with patch.object(detect, 'callback', side_effect=lambda **kw: click.echo('Report')) as callback:
+        with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Report') or detection_result())) as callback:
             with patch('posthoc_watermarking.document_batches.atomic_text', side_effect=OSError('disk full')):
                 result = self.invoke('detect-many', source, output)
             self.assertIn('disk full', result.output)
@@ -273,7 +280,7 @@ class DocumentBatchTests(unittest.TestCase):
             result = self.invoke('detect-many', source, output)
             self.assertEqual(result.exit_code, 0, result.output)
             callback.assert_called_once()
-        self.assertIn('Report', (output / 'one.txt').read_text())
+        self.assertIn('Mean score = 0.500000', (output / 'one.txt').read_text())
 
     def test_unreadable_input_and_corrupt_checkpoint(self):
         source = self.root / 'bad.jsonl'
@@ -294,7 +301,7 @@ class DocumentBatchTests(unittest.TestCase):
         (source / 'nested').mkdir(parents=True)
         (source / 'nested' / 'one.txt').write_text('Text.')
         output = self.root / 'reports'
-        with patch.object(detect, 'callback', side_effect=lambda **kw: click.echo('Report')) as callback:
+        with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Report') or detection_result())) as callback:
             with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
                 result = self.invoke('detect-many', source, output)
             self.assertNotEqual(result.exit_code, 0)
@@ -340,7 +347,7 @@ class DocumentBatchTests(unittest.TestCase):
             result = self.invoke('detect-many', source, output)
         self.assertNotEqual(result.exit_code, 0)
         self.assertTrue(state.exists())
-        with patch.object(detect, 'callback', side_effect=lambda **kw: click.echo('Report')):
+        with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Report') or detection_result())):
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertFalse(state.exists())
@@ -401,16 +408,16 @@ class DocumentBatchTests(unittest.TestCase):
         source = self.write_jsonl([{'id': 'one', 'text': 'Text.'}])
         output = self.root / 'results.jsonl'
         for extra, reply in ((['-y'], None), ([], 'y\n')):
-            with patch.object(detect, 'callback', side_effect=lambda **kw: click.echo('Old report')):
+            with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Old report') or detection_result())):
                 with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
                     result = self.invoke('detect-many', source, output, '-y')
                 self.assertNotEqual(result.exit_code, 0)
-            with patch.object(detect, 'callback', side_effect=lambda **kw: click.echo('New report')) as callback:
+            with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('New report') or detection_result())) as callback:
                 result = self.invoke('detect-many', source, output, '--seed', '99', *extra, input=reply)
                 self.assertEqual(result.exit_code, 0, result.output)
                 callback.assert_called_once()
-                self.assertIn('New report', self.records(output)[0]['report'])
-        with patch.object(detect, 'callback', side_effect=lambda **kw: click.echo('Finished report')):
+                self.assertEqual(self.records(output)[0]['mean_score'], .5)
+        with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Finished report') or detection_result())):
             with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
                 self.invoke('detect-many', source, output, '-y')
         with patch.object(detect, 'callback') as callback:
@@ -426,6 +433,260 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 1)
         self.assertIn('distinct from input and API key', result.output)
         self.assertEqual(output.read_text(), 'credential')
+
+    def test_detection_summary_counts_rejections_and_unavailable_tests(self):
+        from posthoc_watermarking.cli import report_detection
+        source = self.write_jsonl([{'id': key, 'text': key} for key in ('positive', 'negative', 'zero', 'unscored')])
+        output = self.root / 'results.jsonl'
+        def callback(text_file, method, seed, alpha, **options):
+            text = text_file.read_text()
+            if text == 'unscored':
+                click.echo('No complete sentence pairs to score.')
+                return None
+            scores, null_sd = {'positive': ([1, 1], .1), 'negative': ([-1, -1], .1),
+                               'zero': ([0, 0], 0)}[text]
+            return report_detection(scores, null_sd, method, seed, alpha)
+        with patch.object(detect, 'callback', callback):
+            result = self.invoke('detect-many', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        summary = result.output.split('Detection summary')[1]
+        for line in ('Documents processed = 4', 'Documents with scores = 3',
+                     'Documents with estimable tests = 2', 'Documents without an estimable test = 2',
+                     'Total scored pair count = 6', 'Null hypotheses rejected = 1/2 (50.0%)',
+                     'Null hypotheses not rejected = 1'):
+            self.assertIn(line, summary)
+        # These are per-document means [-1, 0, 1], rather than concatenated scores.
+        score_row = next(line for line in summary.splitlines() if line.startswith('Mean score'))
+        self.assertEqual([float(value) for value in score_row.split()[2:]], [0, 1, 0, -1, 1])
+        self.assertEqual(len(self.records(output)), 4)
+        self.assertTrue(all('report' not in row and 'p_value' in row for row in self.records(output)))
+
+    def test_resumed_detection_summary_includes_previously_completed_documents(self):
+        from posthoc_watermarking.cli import report_detection
+        source = self.write_jsonl([{'id': 'first', 'text': 'first'}, {'id': 'second', 'text': 'second'}])
+        output = self.root / 'results.jsonl'
+        def first_run(text_file, method, seed, alpha, **options):
+            if text_file.read_text() == 'second':
+                raise KeyboardInterrupt()
+            return report_detection([1, 1], .1, method, seed, alpha)
+        with patch.object(detect, 'callback', first_run):
+            result = self.invoke('detect-many', source, output)
+        self.assertNotEqual(result.exit_code, 0)
+        def second_run(method, seed, alpha, **options):
+            return report_detection([-1, -1], .1, method, seed, alpha)
+        with patch.object(detect, 'callback', side_effect=second_run) as callback:
+            result = self.invoke('detect-many', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        callback.assert_called_once()
+        self.assertIn('Null hypotheses rejected = 1/2 (50.0%)', result.output)
+        self.assertIn('Documents processed = 2', result.output)
+
+    def test_detection_summary_resumes_legacy_checkpoint(self):
+        from posthoc_watermarking.cli import report_detection
+        source = self.write_jsonl([{'id': 'one', 'text': 'Text.'}])
+        output = self.root / 'results.jsonl'
+        def callback(method, seed, alpha, **options):
+            return report_detection([1, 1], .1, method, seed, alpha)
+        with patch.object(detect, 'callback', callback), \
+             patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
+            self.invoke('detect-many', source, output)
+        state = output.with_name('.~results.jsonl.detect-batch.sqlite3')
+        # Recreate the pre-statistics schema without changing the saved report or signature.
+        with sqlite3.connect(state) as db:
+            saved = json.loads(db.execute('SELECT statistics FROM results').fetchone()[0])
+            db.execute('UPDATE results SET report = ?', (render_detection(saved),))
+            db.execute('ALTER TABLE results RENAME TO previous_results')
+            db.execute('CREATE TABLE results (id TEXT PRIMARY KEY, text TEXT NOT NULL, report TEXT NOT NULL)')
+            db.execute('INSERT INTO results SELECT id, text, report FROM previous_results')
+            db.execute('DROP TABLE previous_results')
+        with patch.object(detect, 'callback') as callback:
+            result = self.invoke('detect-many', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        callback.assert_not_called()
+        self.assertIn('Null hypotheses rejected = 1/1 (100.0%)', result.output)
+        self.assertFalse(state.exists())
+
+    def test_summary_without_estimable_tests_and_legacy_zero_variance(self):
+        import io
+        from contextlib import redirect_stdout
+        from posthoc_watermarking.document_batches import report_detection_summary, detection_statistics_from_report
+        stream = io.StringIO()
+        with redirect_stdout(stream):
+            report_detection_summary([None, None], 'ordinary', .05)
+        self.assertIn('Null hypotheses rejected = 0/0 (n/a)', stream.getvalue())
+        self.assertIn('Documents without an estimable test = 2', stream.getvalue())
+        self.assertNotIn('Per-document statistics', stream.getvalue())
+        statistics = detection_statistics_from_report('Scored sentence count = 2\nMean score = 0\n')
+        self.assertEqual(statistics['count'], 2)
+        self.assertEqual(statistics['mean_score'], 0.)
+        self.assertIsNone(statistics['p_value'])
+        stream = io.StringIO()
+        with redirect_stdout(stream):
+            report_detection_summary([statistics], 'ordinary', .05)
+        self.assertIn('Total scored sentence count = 2', stream.getvalue())
+        self.assertNotIn('P-value', stream.getvalue())
+
+    def test_summary_rejection_uses_unrounded_p_values(self):
+        source = self.write_jsonl([{'id': key, 'text': key} for key in ('below', 'above')])
+        output = self.root / 'results.jsonl'
+        def callback(text_file, alpha, **options):
+            p_value = alpha - 1e-10 if text_file.read_text() == 'below' else alpha + 1e-10
+            click.echo('A deliberately incomplete human-readable report')
+            return {'count': 1, 'mean_score': .1, 'z_score': 2.326347874,
+                    'p_value': p_value, 'rejected': p_value <= alpha}
+        with patch.object(detect, 'callback', callback):
+            result = self.invoke('detect-many', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn('Null hypotheses rejected = 1/2 (50.0%)', result.output)
+
+    def test_jsonl_is_structured_and_written_before_rendering(self):
+        source = self.write_jsonl([{'id': 'document-é', 'text': 'Text.'}])
+        output = self.root / 'result.jsonl'
+        statistics = detection_statistics([.123456789012345, .3], .5, 'contrastive', 42, .01, True)
+        def render_after_write(result):
+            saved = self.records(output)[0]
+            self.assertEqual(saved['id'], 'document-é')
+            self.assertEqual(saved['mean_score'], statistics['mean_score'])
+            self.assertEqual(saved['p_value'], statistics['p_value'])
+            self.assertIs(saved['rejected'], statistics['rejected'])
+            self.assertIs(saved['unpaired_sentence_excluded'], True)
+            self.assertNotIn('report', saved)
+            return render_detection(result)
+        with patch.object(detect, 'callback', return_value=statistics) as callback, \
+             patch('posthoc_watermarking.document_batches.render_detection', side_effect=render_after_write):
+            result = self.invoke('detect-many', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIs(callback.call_args.kwargs['render'], False)
+        self.assertIn('ID = "document-é"\n' + render_detection(statistics), result.output)
+
+    def test_real_detection_jsonl_handles_no_pairs_and_zero_variance(self):
+        from posthoc_watermarking import cli
+        source = self.write_jsonl([
+            {'id': 'short', 'text': 'Only one sentence.'},
+            {'id': 'zero', 'text': 'The cat sleeps. The dog runs.'},
+        ])
+        output = self.root / 'result.jsonl'
+        with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
+             patch.object(cli, 'embed_vectors', return_value=[(1., 0.), (1., 0.)]):
+            result = self.invoke('detect-many', source, output, '-d', '2')
+        self.assertEqual(result.exit_code, 0, result.output)
+        short, zero = self.records(output)
+        self.assertEqual(short['count'], 0)
+        self.assertIsNone(short['mean_score'])
+        self.assertIs(short['unpaired_sentence_excluded'], True)
+        self.assertEqual(zero['count'], 1)
+        self.assertEqual(zero['null_mean_sd'], 0.)
+        self.assertIsNone(zero['p_value'])
+        self.assertIsNone(zero['rejected'])
+        self.assertEqual(zero['dimensions'], 2)
+        self.assertEqual(zero['language'], 'en')
+        self.assertIn('zero null variance', result.output)
+        self.assertIn('Documents without an estimable test = 2', result.output)
+
+    def test_detection_checkpoint_contains_structured_data_and_restores_jsonl(self):
+        source = self.write_jsonl([{'id': 5, 'text': 'Text.'}])
+        output = self.root / 'result.jsonl'
+        statistics = detection_statistics([.123456789, .4], .5, 'contrastive', 42, .01)
+        with patch.object(detect, 'callback', return_value=statistics), \
+             patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
+            result = self.invoke('detect-many', source, output)
+        self.assertNotEqual(result.exit_code, 0)
+        expected = self.records(output)
+        state = output.with_name('.~result.jsonl.detect-batch.sqlite3')
+        with sqlite3.connect(state) as db:
+            report, saved = db.execute('SELECT report, statistics FROM results').fetchone()
+            self.assertEqual(report, '')
+            self.assertEqual(json.loads(saved)['p_value'], statistics['p_value'])
+        output.write_text('broken JSON')
+        with patch.object(detect, 'callback') as callback:
+            result = self.invoke('detect-many', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        callback.assert_not_called()
+        self.assertEqual(self.records(output), expected)
+
+    def test_embedding_summary_covers_both_tests_and_unscored_documents(self):
+        from posthoc_watermarking.cli import Selection, report_embedding
+        source = self.write_jsonl([{'id': key, 'text': key} for key in ('strong', 'weak', 'short')])
+        output = self.root / 'watermarked.jsonl'
+        def callback(text_file, output_file, method, seed, alpha, **options):
+            key = text_file.read_text()
+            output_file.write_text('Rewritten ' + key)
+            original, rewritten = {'strong': ([-.1, -.2, -.3], [1., 1.1, 1.2]),
+                                   'weak': ([.1], [.1]), 'short': ([], [])}[key]
+            selection = Selection('Contrast pair / contrastive', [], original, rewritten, .1, .1)
+            return report_embedding(selection, key == 'short', method, seed, alpha)
+        with patch.object(embed, 'callback', callback):
+            result = self.invoke('embed-many', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        summary = result.output.split('Embedding summary')[1]
+        blind, paired = summary.split('Paired improvement summary')
+        self.assertIn('Documents processed = 3', summary)
+        self.assertIn('Documents with an unpaired sentence copied = 1', summary)
+        self.assertIn('Total scored pair count = 4', blind)
+        self.assertIn('Null hypotheses rejected = 1/2 (50.0%)', blind)
+        self.assertIn('Null hypotheses rejected = 1/1 (100.0%)', paired)
+        self.assertIn('Documents without an estimable test = 2', paired)
+        for label in ('Original mean', 'Rewrite mean', 'Mean delta', 'Paired effect', 'Paired p-value'):
+            self.assertIn(label, paired)
+        self.assertTrue(all(set(row) == {'id', 'text'} for row in self.records(output)))
+
+    def test_embedding_summary_includes_resumed_results(self):
+        from posthoc_watermarking.cli import Selection, report_embedding
+        source = self.write_jsonl([{'id': key, 'text': key} for key in ('first', 'second')])
+        output = self.root / 'watermarked.jsonl'
+        fail = True
+        def callback(text_file, output_file, method, seed, alpha, **options):
+            if fail and text_file.read_text() == 'second':
+                raise KeyboardInterrupt()
+            output_file.write_text('Rewritten.')
+            selection = Selection('Contrast pair / contrastive', [], [-.1, -.2, -.3], [1., 1.1, 1.2], .1, .1)
+            return report_embedding(selection, False, method, seed, alpha)
+        with patch.object(embed, 'callback', callback):
+            result = self.invoke('embed-many', source, output)
+        self.assertNotEqual(result.exit_code, 0)
+        fail = False
+        with patch.object(embed, 'callback', side_effect=callback) as processor:
+            result = self.invoke('embed-many', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        processor.assert_called_once()
+        summary = result.output.split('Embedding summary')[1]
+        self.assertEqual(summary.count('Null hypotheses rejected = 2/2 (100.0%)'), 2)
+        self.assertIn('Total scored pair count = 6', summary)
+
+    def test_embedding_summary_restores_legacy_report_statistics(self):
+        from posthoc_watermarking.cli import Selection, report_embedding
+        source = self.write_jsonl([{'id': 'first', 'text': 'Text.'}])
+        output = self.root / 'watermarked.jsonl'
+        def callback(output_file, method, seed, alpha, **options):
+            output_file.write_text('Rewritten.')
+            selection = Selection('Contrast pair / contrastive', [], [-.1, -.2, -.3], [1., 1.1, 1.2], .1, .1)
+            return report_embedding(selection, False, method, seed, alpha)
+        with patch.object(embed, 'callback', callback), \
+             patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
+            self.invoke('embed-many', source, output)
+        state = output.with_name('.~watermarked.jsonl.embed-batch.sqlite3')
+        with sqlite3.connect(state) as db:
+            db.execute('UPDATE results SET statistics = NULL')
+        with patch.object(embed, 'callback') as processor:
+            result = self.invoke('embed-many', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        processor.assert_not_called()
+        summary = result.output.split('Embedding summary')[1]
+        self.assertEqual(summary.count('Null hypotheses rejected = 1/1 (100.0%)'), 2)
+        delta_row = next(line for line in summary.splitlines() if line.startswith('Mean delta'))
+        self.assertEqual(float(delta_row.split()[2]), 1.3)
+
+    def test_embedding_summary_with_no_complete_pairs(self):
+        source = self.root / 'texts'
+        source.mkdir()
+        (source / 'one.txt').write_text('Only one sentence.')
+        output = self.root / 'watermarked'
+        result = self.invoke('embed-many', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        summary = result.output.split('Embedding summary')[1]
+        self.assertIn('Documents with an unpaired sentence copied = 1', summary)
+        self.assertEqual(summary.count('Null hypotheses rejected = 0/0 (n/a)'), 2)
+        self.assertEqual((output / 'one.txt').read_text(), 'Only one sentence.')
 
 
 if __name__ == '__main__':
