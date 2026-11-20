@@ -304,15 +304,8 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
         'unpaired_sentence_copied': unpaired,
     }
     if selection.original_scores:
-        click.echo('Blind detection (rewrite vs. theoretical null, one-sided one-sample z-test)')
-        statistics['blind_detection'] = report_detection(
-            selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha,
-        )
         statistics.update(original_mean=fmean(selection.original_scores), rewritten_mean=fmean(selection.rewritten_scores))
         sentences_per_observation = 1 if method == 'ordinary' else 2
-        report_detection_power(
-            selection.rewritten_scores, selection.rewrite_null_sd, sentences_per_observation, alpha
-        )
 
         deltas = [
             new - old
@@ -331,6 +324,13 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
         )
         statistics['paired_comparison'] = report_paired_test(deltas, mean_delta, alpha)
         report_paired_power(deltas, mean_delta, sentences_per_observation, alpha)
+        click.echo('\nBlind detection (rewrite vs. theoretical null, one-sided one-sample z-test)')
+        statistics['blind_detection'] = report_detection(
+            selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha,
+        )
+        report_detection_power(
+            selection.rewritten_scores, selection.rewrite_null_sd, sentences_per_observation, alpha
+        )
     else:
         click.echo('No complete sentence pairs to score.')
     if unpaired:

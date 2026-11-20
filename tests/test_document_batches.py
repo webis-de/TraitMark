@@ -619,7 +619,8 @@ class DocumentBatchTests(unittest.TestCase):
             result = self.invoke('embed-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
         summary = result.output.split('Embedding summary')[1]
-        blind, paired = summary.split('Paired improvement summary')
+        paired, blind = summary.split('Blind detection summary')
+        self.assertIn('Paired improvement summary', paired)
         self.assertIn('Documents processed = 3', summary)
         self.assertIn('Documents with an unpaired sentence copied = 1', summary)
         self.assertIn('Total scored pair count = 4', blind)

@@ -150,8 +150,6 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float) 
     click.echo(f'Documents processed = {len(statistics)}')
     click.echo(f'Documents with an unpaired sentence copied = '
                f'{sum(item['unpaired_sentence_copied'] for item in statistics)}')
-    report_detection_summary([item['blind_detection'] for item in statistics], method, alpha,
-                             title='Blind detection summary')
     paired = [item['paired_comparison'] for item in statistics if item['paired_comparison'] is not None]
     tested = [item for item in paired if item['p_value'] is not None]
     rejected = sum(item['rejected'] for item in tested)
@@ -165,6 +163,8 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float) 
     if any(row.get('original_mean') is not None for row in rows):
         report_statistic_table(rows, (('original_mean', 'Original mean'), ('rewritten_mean', 'Rewrite mean'),
                                      ('mean_delta', 'Mean delta'), ('d_z', 'Paired effect'), ('p_value', 'Paired p-value')))
+    report_detection_summary([item['blind_detection'] for item in statistics], method, alpha,
+                             title='Blind detection summary')
 
 
 def run_collection(command: click.Command, source: Path, output: Path, options: dict) -> None:
