@@ -224,10 +224,10 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
             restarting = True
         else:
             restarting = False
+        existing = sum(target.exists() for target in targets)
+        if existing and not restarting:
+            confirm_overwrite(f'Overwrite {existing} existing output file(s) at {output}?', yes)
         if not saved:
-            existing = sum(target.exists() for target in targets)
-            if existing and not restarting:
-                confirm_overwrite(f'Overwrite {existing} existing output file(s) at {output}?', yes)
             db.execute('INSERT INTO metadata VALUES (?)', (signature,))
             db.commit()
 

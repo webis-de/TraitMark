@@ -32,7 +32,7 @@ class DocumentBatchTests(unittest.TestCase):
         source.write_text(''.join(json.dumps(row) + '\n' for row in records))
         return source
 
-    def invoke(self, operation, source, output, *extra, input=None):
+    def invoke(self, operation, source, output, *extra, input='y\n'):
         return self.runner.invoke(main, [operation, str(source), str(output), '--no-batch', *extra], input=input)
 
     def test_jsonl_resume_and_recover_export(self):
@@ -109,17 +109,17 @@ class DocumentBatchTests(unittest.TestCase):
         with patch.object(detect, 'callback', lambda **options: (click.echo('Report') or detection_result())):
             with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
                 self.assertNotEqual(self.invoke('detect-many', source, output).exit_code, 0)
-            result = self.invoke('detect-many', source, output, '--seed', '99')
+            result = self.invoke('detect-many', source, output, '--seed', '99', input='n\n')
             self.assertIn('Input or settings changed', result.output)
             source.write_text('{"id":"x","text":"Changed."}\n')
-            result = self.invoke('detect-many', source, output)
+            result = self.invoke('detect-many', source, output, input='n\n')
             self.assertIn('Input or settings changed', result.output)
 
     def test_existing_outputs_and_nested_output_rejected(self):
         source = self.write_jsonl([{'id': 'x', 'text': 'Text.'}])
         output = self.root / 'results.jsonl'
         output.write_text('keep this')
-        result = self.invoke('detect-many', source, output)
+        result = self.invoke('detect-many', source, output, input='n\n')
         self.assertNotEqual(result.exit_code, 0)
         self.assertEqual(output.read_text(), 'keep this')
         source = self.root / 'directory'
@@ -688,6 +688,57 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertIn('Documents with an unpaired sentence copied = 1', summary)
         self.assertEqual(summary.count('Null hypotheses rejected = 0/0 (n/a)'), 2)
         self.assertEqual((output / 'one.txt').read_text(), 'Only one sentence.')
+
+    def test_resume_confirms_before_overwriting_existing_outputs(self):
+        for operation, command in (('embed', embed), ('detect', detect)):
+            for directory in (False, True):
+                with self.subTest(operation=operation, directory=directory):
+                    root = self.root / f'{operation}-{directory}'
+                    root.mkdir()
+                    if directory:
+                        source = root / 'input'
+                        source.mkdir()
+                        (source / 'first.txt').write_text('first')
+                        (source / 'second.txt').write_text('second')
+                        output = root / 'output'
+                        existing_output = output / 'first.txt'
+                    else:
+                        source = root / 'input.jsonl'
+                        source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n'
+                                                  for key in ('first', 'second')))
+                        output = root / 'output.jsonl'
+                        existing_output = output
+                    def first_run(text_file, output_file=None, **options):
+                        if text_file.read_text() == 'second':
+                            raise KeyboardInterrupt()
+                        if output_file:
+                            output_file.write_text('Rewritten first')
+                        return detection_result() if operation == 'detect' else None
+                    with patch.object(command, 'callback', first_run):
+                        result = self.invoke(operation + '-many', source, output)
+                    self.assertNotEqual(result.exit_code, 0)
+                    contents = existing_output.read_bytes()
+                    state = (output / f'.~{operation}-batch.sqlite3' if directory
+                             else output.with_name(f'.~output.jsonl.{operation}-batch.sqlite3'))
+                    for reply in ('n\n', None):
+                        with patch.object(command, 'callback') as callback:
+                            result = self.invoke(operation + '-many', source, output, input=reply)
+                        self.assertNotEqual(result.exit_code, 0)
+                        self.assertIn('Overwrite', result.output)
+                        callback.assert_not_called()
+                        self.assertEqual(existing_output.read_bytes(), contents)
+                        self.assertTrue(state.exists())
+                    def complete(text_file, output_file=None, **options):
+                        self.assertEqual(text_file.read_text(), 'second')
+                        if output_file:
+                            output_file.write_text('Rewritten second')
+                        return detection_result() if operation == 'detect' else None
+                    with patch.object(command, 'callback', side_effect=complete) as callback:
+                        result = self.invoke(operation + '-many', source, output, input='y\n')
+                    self.assertEqual(result.exit_code, 0, result.output)
+                    self.assertEqual(result.output.count('Overwrite'), 1)
+                    callback.assert_called_once()
+                    self.assertFalse(state.exists())
 
 
 if __name__ == '__main__':
