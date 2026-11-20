@@ -23,8 +23,12 @@ uv run posthoc-watermarking detect watermarked.txt --no-batch
 `embed` writes `watermarked.txt` by default. Use the same seed, scoring method, embedding model, dimensions, and
 segmentation language when detecting. Changes to sentence order or boundaries can disrupt the watermark.
 
-Use `--two-sided` for bidirectional watermarking: embedding selects a positive or negative direction for the whole
-document, and detection tests either tail. Pass it to both embedding and detection, including the `-many` commands.
+By default, embedding selects a positive or negative direction for the whole document, and detection tests
+both tails. Use `--one-sided` on both embedding and detection to select positive-direction watermarking and
+one-sided detection, including the `-many` commands.
+
+Contrastive embedding uses beam search to optimize the document's detection score (`--beams`, default 16).
+Use `--beams 1` for greedy selection.
 
 By default, requests use the hosted OpenAI Batch API. The examples use `--no-batch` for immediate requests instead.
 
@@ -77,7 +81,7 @@ independently of whether the provider's Batch API is used.
 
 ## Understanding the results
 
-Detection reports an alignment score, a one-sided p-value, and whether the null hypothesis is rejected at the chosen
+Detection reports an alignment score, a two-sided p-value by default, and whether the null hypothesis is rejected at the chosen
 significance threshold. Embedding additionally reports:
 
 - **Blind detection:** whether the rewritten text is detectable without its original.

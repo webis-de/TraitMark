@@ -76,7 +76,7 @@ class TwoSidedTests(unittest.TestCase):
                     }
                     def embeddings(client, texts, *args, **kwargs):
                         return [vectors[item] for item in texts]
-                    arguments = ['--no-batch', '--two-sided', '--method', method, '-d', '2']
+                    arguments = ['--no-batch', '--method', method, '-d', '2']
                     embed_args = (['embed-many', str(source), str(output)] if many
                                   else ['embed', str(source), '-o', str(output)])
                     with patch.object(c, 'api_client', side_effect=lambda *args: nullcontext(None)), \
@@ -122,7 +122,8 @@ class TwoSidedTests(unittest.TestCase):
         for command in ('embed', 'detect', 'embed-many', 'detect-many'):
             result = CliRunner().invoke(c.main, [command, '--help'])
             self.assertEqual(result.exit_code, 0)
-            self.assertIn('--two-sided', result.output)
+            self.assertIn('--one-sided', result.output)
+            self.assertNotIn('--two-sided', result.output)
 
     def test_resume_preserves_mode_and_rejects_mixing_test_alternatives(self):
         with TemporaryDirectory() as temporary:
@@ -136,11 +137,11 @@ class TwoSidedTests(unittest.TestCase):
                     raise KeyboardInterrupt()
                 return detection_statistics([-1.], .1, method, seed, alpha, two_sided=two_sided)
             with patch.object(c.detect, 'callback', side_effect=interrupted):
-                result = CliRunner().invoke(c.main, args + ['--two-sided'])
+                result = CliRunner().invoke(c.main, args)
             self.assertNotEqual(result.exit_code, 0)
             saved = output.read_bytes()
             with patch.object(c.detect, 'callback') as callback:
-                result = CliRunner().invoke(c.main, args, input='n\n')
+                result = CliRunner().invoke(c.main, args + ['--one-sided'], input='n\n')
             self.assertNotEqual(result.exit_code, 0)
             self.assertIn('Input or settings changed', result.output)
             callback.assert_not_called()
@@ -148,7 +149,7 @@ class TwoSidedTests(unittest.TestCase):
             def complete(method, seed, alpha, two_sided, **options):
                 return detection_statistics([-1.], .1, method, seed, alpha, two_sided=two_sided)
             with patch.object(c.detect, 'callback', side_effect=complete) as callback:
-                result = CliRunner().invoke(c.main, args + ['--two-sided', '-y'])
+                result = CliRunner().invoke(c.main, args + ['-y'])
             self.assertEqual(result.exit_code, 0, result.output)
             callback.assert_called_once()
             self.assertTrue(all(json.loads(line)['two_sided'] for line in output.read_text().splitlines()))

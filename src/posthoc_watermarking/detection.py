@@ -18,7 +18,7 @@ from statistics import fmean, stdev
 
 
 def detection_statistics(scores: list[float], null_sd: float, method: str, seed: int, alpha: float,
-                         unpaired: bool = False, two_sided: bool = False) -> dict:
+                         unpaired: bool = False, two_sided: bool = True) -> dict:
     count = len(scores)
     null_mean_sd = null_sd / math.sqrt(count) if count else None
     z_score = fmean(scores) / null_mean_sd if null_mean_sd else None
@@ -49,7 +49,7 @@ def render_detection(statistics: dict) -> str:
         'Null mean score = 0', f'Null SD of the mean = {null_sd}',
         f'Alpha = {statistics['alpha']}',
     ]
-    alternative = 'Two-sided' if statistics.get('two_sided', False) else 'One-sided'
+    alternative = 'Two-sided' if statistics.get('two_sided', True) else 'One-sided'
     if statistics['p_value'] is not None:
         lines.extend([
             f'Z-score = {statistics['z_score']:+.6f}',
@@ -91,7 +91,7 @@ def detection_statistics_from_report(report: str) -> dict | None:
 
 def complete_detection_statistics(values: dict | None, options: dict) -> dict:
     statistics = detection_statistics([], 0., options['method'], options['seed'], options['alpha'],
-                                      two_sided=options.get('two_sided', False))
+                                      two_sided=options.get('two_sided', True))
     statistics.update(values or {})
     statistics['score_unit'] = 'sentence' if statistics['method'] == 'ordinary' else 'pair'
     if statistics['null_sd'] is None and statistics['null_mean_sd'] is not None and statistics['count']:
