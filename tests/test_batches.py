@@ -1,0 +1,113 @@
+import json
+import unittest
+from contextlib import nullcontext
+from io import BytesIO
+from types import SimpleNamespace as NS
+from unittest.mock import MagicMock, patch
+
+from posthoc_watermarking import batches as b
+
+
+def batch(**overrides):
+    values = dict(id='batch-1', status='completed', request_counts=NS(completed=1, failed=0),
+                  error_file_id=None, output_file_id='output-1', errors=None)
+    return NS(**(values | overrides))
+
+
+def record(key='one', body=None, status=200):
+    return {'custom_id': key, 'response': {'status_code': status, 'body': body or {'value': 1}}}
+
+
+class BatchTests(unittest.TestCase):
+    def test_submission_uploads_jsonl_and_creates_job(self):
+        client = MagicMock()
+        client.files.create.return_value = NS(id='input-1')
+        client.batches.create.return_value = batch()
+        stream = BytesIO(b'{}\n')
+        stream.seek(3)
+        def upload(**kwargs):
+            self.assertEqual(kwargs['purpose'], 'batch')
+            self.assertEqual(kwargs['file'][0], 'embedding.jsonl')
+            self.assertEqual(kwargs['file'][1].read(), b'{}\n')
+            return NS(id='input-1')
+        client.files.create.side_effect = upload
+        self.assertEqual(b.submit_batch(client, stream, '/v1/embeddings', 'Embedding', 1).id, 'batch-1')
+        client.batches.create.assert_called_once_with(input_file_id='input-1', endpoint='/v1/embeddings', completion_window='24h')
+
+    def test_polling_keeps_terminal_jobs_and_refreshes_pending_jobs(self):
+        client = MagicMock()
+        finished = batch(id='done')
+        running = batch(id='pending', status='in_progress', request_counts=None)
+        client.batches.retrieve.return_value = batch(id='pending')
+        with patch.object(b, 'sleep') as sleep:
+            result = b.wait_for_batches(client, [finished, running], 'Stage', 2)
+        self.assertIs(result[0], finished)
+        self.assertEqual(result[1].status, 'completed')
+        sleep.assert_called_once_with(b.POLL_SECONDS)
+        client.batches.retrieve.assert_called_once_with('pending')
+
+    def test_output_file_validation(self):
+        self.assertEqual(b.output_file_id(batch(request_counts=None), 'Stage'), 'output-1')
+        for overrides, message in (
+            ({'status': 'failed'}, 'status failed'),
+            ({'request_counts': NS(completed=0, failed=1)}, '1 failed requests'),
+            ({'error_file_id': 'errors', 'errors': NS(data=[NS(message='bad input')])}, 'bad input'),
+            ({'error_file_id': 'errors', 'output_file_id': None}, 'Error file ID is errors'),
+            ({'output_file_id': None}, 'without an output file'),
+        ):
+            with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, message):
+                b.output_file_id(batch(**overrides), 'Stage')
+
+    def run_records(self, records, requests=None, parse=None):
+        client = MagicMock()
+        client.files.with_streaming_response.content.return_value = nullcontext(
+            NS(iter_lines=lambda: iter(['', *[json.dumps(row) for row in records]])))
+        with patch.object(b, 'submit_batch', return_value=batch()), \
+             patch.object(b, 'wait_for_batches', side_effect=lambda client, jobs, *args: jobs):
+            return b.run_batches(client, '/v1/embeddings', 'Embedding',
+                                 requests if requests is not None else [b.BatchRequest('one', {})],
+                                 parse or (lambda body, count: (body['value'], count)))
+
+    def test_outputs_are_reordered_and_input_counts_reach_parser(self):
+        result = self.run_records([record('two', {'value': 2}), record('one')],
+                                  [b.BatchRequest('one', {}, 2), b.BatchRequest('two', {})])
+        self.assertEqual(result, [(1, 2), (2, 1)])
+        self.assertEqual(self.run_records([], requests=[]), [])
+
+    def test_bad_output_records_fail_with_context(self):
+        for records, message in (
+            ([record('unknown')], 'unexpected or duplicate ID unknown'),
+            ([record(), record()], 'unexpected or duplicate ID one'),
+            ([record(status=500)], 'unsuccessful response'),
+            ([{'custom_id': 'one'}], 'unsuccessful response'),
+            ([{'custom_id': 'one', 'response': {'status_code': 200, 'body': []}}], 'unsuccessful response'),
+            ([], 'no result for one'),
+        ):
+            with self.subTest(records=records), self.assertRaisesRegex(ValueError, message):
+                self.run_records(records)
+        for error in (KeyError('missing'), TypeError('bad type'), ValueError('bad value')):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, 'batch-1, request one'):
+                self.run_records([record()], parse=MagicMock(side_effect=error))
+
+    def test_request_limits_and_split_files(self):
+        for limit, request in (({'MAX_BATCH_BYTES': 1}, b.BatchRequest('one', {})),
+                               ({'MAX_BATCH_INPUTS': 1}, b.BatchRequest('one', {}, 2))):
+            with patch.multiple(b, **limit), self.assertRaisesRegex(ValueError, 'exceeds'):
+                self.run_records([], requests=[request])
+        for limits in ({'MAX_BATCH_INPUTS': 1}, {'MAX_BATCH_BYTES': 110}):
+            uploaded = []
+            def submit(client, stream, endpoint, stage, size):
+                stream.seek(0)
+                uploaded.append([json.loads(line) for line in stream])
+                return batch(id=f'batch-{len(uploaded)}', output_file_id=str(len(uploaded)))
+            client = MagicMock()
+            client.files.with_streaming_response.content.side_effect = lambda file_id: nullcontext(
+                NS(iter_lines=lambda: iter([json.dumps(record('one' if file_id == '1' else 'two'))])))
+            with self.subTest(limits=limits), patch.multiple(b, **limits), \
+                 patch.object(b, 'submit_batch', side_effect=submit), \
+                 patch.object(b, 'wait_for_batches', side_effect=lambda client, jobs, *args: jobs):
+                result = b.run_batches(client, '/v1/embeddings', 'Embedding',
+                                       [b.BatchRequest('one', {}), b.BatchRequest('two', {})],
+                                       lambda body, count: body['value'])
+            self.assertEqual(result, [1, 1])
+            self.assertEqual([[row['custom_id'] for row in rows] for rows in uploaded], [['one'], ['two']])

@@ -134,3 +134,20 @@ remotely and are not reattached on resume. Changes to input content, IDs, order,
 require a new output destination; credentials, `--n-jobs`, and `--no-batch` can change when resuming. Existing output
 files without a matching checkpoint are not overwritten. Invalid or empty documents stop the run, retaining completed
 progress.
+
+## Running tests
+
+From the repository root, run the full suite with Python's built-in `unittest` runner:
+
+```sh
+uv run python -m unittest discover -s tests -v
+```
+
+To run one test module:
+
+```sh
+uv run python -m unittest discover -s tests -p 'test_document_batches.py' -v
+```
+
+`uv run` installs the project dependencies as needed. No additional test framework, API keys, or running model
+servers are required. API calls are mocked; filesystem tests use temporary directories.

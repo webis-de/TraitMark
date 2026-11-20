@@ -1,0 +1,173 @@
+import os
+import unittest
+from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
+from unittest.mock import MagicMock, patch
+
+import click
+from click.testing import CliRunner
+from openai import DefaultHttpxClient, OpenAIError
+try:
+    import httpx2 as httpx
+except ImportError:
+    import httpx
+
+from posthoc_watermarking import cli as c
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.source = self.root / 'input.txt'
+        self.source.write_text('The cat sleeps. The dog runs. A bird flies.')
+        self.output = self.root / 'output.txt'
+        self.runner = CliRunner()
+
+    def invoke(self, operation, *options):
+        args = [operation, str(self.source), '--no-batch', '-d', '2']
+        if operation == 'embed':
+            args += ['-o', str(self.output)]
+        return self.runner.invoke(c.main, [*args, *options])
+
+    def test_reading_sentence_and_key_files(self):
+        self.source.write_bytes(b'\xef\xbb\xbfFirst.\r\nSecond.')
+        text, spans = c.read_sentences(self.source, 'en')
+        self.assertEqual(text, 'First.\r\nSecond.')
+        self.assertEqual(len(spans), 2)
+        with self.assertRaises(click.BadParameter):
+            c.read_sentences(self.source, 'not-a-language')
+        for data in (b'', b'  \r\n', b'\xff'):
+            self.source.write_bytes(data)
+            with self.subTest(data=data), self.assertRaises(click.ClickException):
+                c.read_sentences(self.source, 'en')
+        self.source.unlink()
+        with self.assertRaisesRegex(click.ClickException, 'Could not read'):
+            c.read_sentences(self.source, 'en')
+        self.assertIsNone(c.read_api_key(None))
+        key = self.root / 'test.key'
+        key.write_bytes(b'\xef\xbb\xbf test-key \n')
+        self.assertEqual(c.read_api_key(key), 'test-key')
+        for data in (b'', b' \n', b'\xff'):
+            key.write_bytes(data)
+            with self.subTest(data=data), self.assertRaises(click.BadParameter):
+                c.read_api_key(key)
+        key.unlink()
+        with self.assertRaises(click.BadParameter):
+            c.read_api_key(key)
+
+    def test_authentication_headers_and_key_precedence(self):
+        seen = []
+        def transport(request):
+            seen.append((str(request.url), request.headers.get('Authorization')))
+            return httpx.Response(200, json={'data': [], 'object': 'list'})
+        factory = lambda **options: DefaultHttpxClient(transport=httpx.MockTransport(transport), **options)
+        with patch.dict(os.environ, {}, clear=True), patch.object(c, 'DefaultHttpxClient', side_effect=factory):
+            with c.api_client(None, 'http://example.test/v1') as client:
+                client.models.list()
+        self.assertEqual(seen, [('http://example.test/v1/models', None)])
+        for environment, supplied, expected in (({}, 'file-key', 'file-key'),
+                                                ({'OPENAI_API_KEY': 'env-key'}, None, 'env-key'),
+                                                ({'OPENAI_API_KEY': 'env-key'}, 'file-key', 'file-key')):
+            with self.subTest(environment=environment, supplied=supplied), \
+                 patch.dict(os.environ, environment, clear=True):
+                with c.api_client(supplied, 'http://example.test/v1') as client:
+                    self.assertEqual(client.auth_headers['Authorization'], 'Bearer ' + expected)
+        with patch.dict(os.environ, {}, clear=True), self.assertRaises(OpenAIError):
+            c.api_client(None, None)
+
+    def test_embedding_requests_chunk_reorder_and_normalize(self):
+        client = MagicMock()
+        def create(**body):
+            return NS(model_dump=lambda: {'data': [
+                {'index': i, 'embedding': [3, 4]} for i in reversed(range(len(body['input'])))]})
+        client.embeddings.create.side_effect = create
+        result = c.embed_vectors(client, ['text'] * 33, 'model', 2, no_batch=True)
+        self.assertEqual(result, [(.6, .8)] * 33)
+        self.assertEqual([len(call.kwargs['input']) for call in client.embeddings.create.call_args_list], [32, 1])
+        self.assertEqual(client.embeddings.create.call_args.kwargs['encoding_format'], 'float')
+        self.assertEqual(c.embed_vectors(client, [], 'model', 2, no_batch=True), [])
+
+    def test_embedding_response_and_provider_errors(self):
+        for body in ({}, {'data': []}, {'data': [{'index': 1, 'embedding': [1, 0]}]},
+                     {'data': [{'index': 0, 'embedding': [1]}]},
+                     {'data': [{'index': 0, 'embedding': [0, 0]}]}):
+            client = MagicMock()
+            client.embeddings.create.return_value = NS(model_dump=lambda: body)
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, 'Embedding request embeddings-1'):
+                c.embed_vectors(client, ['text'], 'model', 2, no_batch=True)
+        client.embeddings.create.side_effect = OpenAIError('unavailable')
+        with self.assertRaisesRegex(ValueError, 'unavailable'):
+            c.embed_vectors(client, ['text'], 'model', 2, no_batch=True)
+
+    def test_embedding_provider_batch_parses_and_flattens(self):
+        def run(client, endpoint, stage, requests, parse):
+            requests = list(requests)
+            self.assertEqual(endpoint, '/v1/embeddings')
+            self.assertEqual(requests[0].input_count, 2)
+            return [parse({'data': [{'index': 1, 'embedding': [0, 5]},
+                                    {'index': 0, 'embedding': [3, 0]}]}, 2)]
+        with patch.object(c, 'run_batches', side_effect=run):
+            self.assertEqual(c.embed_vectors(None, ['a', 'b'], 'model', 2), [(1, 0), (0, 1)])
+
+    def test_cli_option_validation(self):
+        for option, value in (('--alpha', '0'), ('--alpha', '1'), ('--alpha', 'nan'),
+                              ('--dimensions', '0'), ('--n-jobs', '0'), ('--candidates', '0')):
+            with self.subTest(option=option), patch.object(c, 'api_client') as client:
+                result = self.invoke('embed', option, value)
+                self.assertEqual(result.exit_code, 2, result.output)
+                client.assert_not_called()
+        for command in ('embed', 'detect', 'embed-batch', 'detect-batch'):
+            result = self.runner.invoke(c.main, [command, '--help'])
+            self.assertEqual(result.exit_code, 0, result.output)
+
+    def test_single_unpaired_sentence_needs_no_api(self):
+        self.source.write_text('Only one sentence.')
+        with patch.object(c, 'api_client') as client:
+            embedded = self.invoke('embed')
+            detected = self.invoke('detect')
+        self.assertEqual(embedded.exit_code, 0, embedded.output)
+        self.assertEqual(detected.exit_code, 0, detected.output)
+        self.assertEqual(self.output.read_text(), 'Only one sentence.')
+        self.assertIn('copied unchanged', embedded.output)
+        self.assertIn('No complete sentence pairs', detected.output)
+        client.assert_not_called()
+
+    def test_detection_methods_unpaired_and_api_errors(self):
+        for method, count in (('ordinary', 3), ('contrastive', 2)):
+            with self.subTest(method=method), patch.object(c, 'api_client', return_value=nullcontext(None)) as factory, \
+                 patch.object(c, 'embed_vectors', side_effect=lambda client, texts, *args, **kw: [(1, 0)] * len(texts)) as vectors:
+                result = self.invoke('detect', '--method', method, '--endpoint', 'http://example.test/v1')
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(len(vectors.call_args.args[1]), count)
+                factory.assert_called_once_with(None, 'http://example.test/v1')
+                if method == 'contrastive':
+                    self.assertIn('excluded from detection', result.output)
+                    self.assertIn('zero null variance', result.output)
+        for command in ('embed', 'detect'):
+            with patch.object(c, 'api_client', side_effect=OpenAIError('provider down')):
+                result = self.invoke(command)
+            self.assertEqual(result.exit_code, 1)
+            self.assertIn('provider down', result.output)
+
+    def test_output_protection_and_filesystem_errors(self):
+        key = self.root / 'key'
+        key.write_text('credential')
+        for output, extra in ((self.source, []), (key, ['-k', str(key)])):
+            with self.subTest(output=output):
+                result = self.invoke('embed', '-o', str(output), *extra)
+                self.assertEqual(result.exit_code, 2, result.output)
+                self.assertIn('distinct from the input', result.output)
+        self.output.write_text('existing')
+        with patch.object(Path, 'samefile', side_effect=OSError('check failed')):
+            result = self.invoke('embed')
+        self.assertIn('Could not check output file', result.output)
+        self.source.write_text('Only one sentence.')
+        with patch.object(c.click, 'open_file', side_effect=OSError('disk full')):
+            result = self.invoke('embed')
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn('Could not write', result.output)
+        self.assertEqual(self.output.read_text(), 'existing')

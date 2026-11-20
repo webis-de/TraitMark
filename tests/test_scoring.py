@@ -1,0 +1,126 @@
+import io
+import itertools
+import math
+import random
+import unittest
+from contextlib import redirect_stdout
+from types import SimpleNamespace as NS
+from unittest.mock import patch
+
+import click
+import pysbd
+from scipy.stats import norm, ttest_1samp
+from statsmodels.stats.power import TTestPower
+
+from posthoc_watermarking import cli as c
+
+
+def capture(function, *args):
+    stream = io.StringIO()
+    with redirect_stdout(stream):
+        function(*args)
+    return stream.getvalue()
+
+
+class ScoringTests(unittest.TestCase):
+    def test_vector_math_and_invalid_vectors(self):
+        self.assertEqual(c.unit([3, 4]), (.6, .8))
+        for vector in ([0, 0], [float('nan'), 1], [float('inf'), 0]):
+            with self.subTest(vector=vector), self.assertRaises(ValueError):
+                c.unit(vector)
+        self.assertEqual(c.difference([3, 2], [1, 4]), (2, -2))
+        with self.assertRaises(ValueError):
+            c.difference([1], [1, 2])
+        direction = c.random_direction(random.Random(42), 128)
+        self.assertAlmostEqual(math.hypot(*direction), 1)
+        self.assertEqual(direction, c.random_direction(random.Random(42), 128))
+        self.assertNotEqual(direction, c.random_direction(random.Random(43), 128))
+        self.assertEqual(c.contrast_null_variance([3, 4], 10), 5)
+
+    def test_ordinary_selection(self):
+        sentence = c.Sentence((0, 1), [(1, 0), (-1, 0), (0, 1)], (1, 0))
+        selection = c.select_ordinary([sentence], 2)
+        self.assertEqual(selection.indexes, [0])
+        self.assertEqual(selection.original_scores, [0])
+        self.assertEqual(selection.rewritten_scores, [1])
+        self.assertAlmostEqual(selection.null_sd, 1 / math.sqrt(2))
+
+    def test_contrast_selection_matches_exhaustive_search(self):
+        first = c.Sentence((0, 1), [(1, 0), (0, 1), (-1, 0)], (.6, .8))
+        second = c.Sentence((1, 0), [(0, -1), (1, 0), (0, 1)], (-.8, .6))
+        result = c.select_contrastive([first, second], 2)
+        # Independent exhaustive oracle for the pair objective.
+        def score(pair):
+            a, b = pair
+            return sum((x-y)*(r-s) for x,y,r,s in zip(
+                first.candidates[a], second.candidates[b], first.direction, second.direction))
+        expected = max(itertools.product(range(3), repeat=2), key=score)
+        self.assertEqual(result.indexes, list(expected))
+        self.assertAlmostEqual(result.rewritten_scores[0], score(expected))
+        self.assertAlmostEqual(result.null_sd, math.sqrt(2))
+        self.assertEqual(c.select_contrastive([], 2).null_sd, 0)
+
+    def test_render_preserves_whitespace_and_boundary_fallback(self):
+        text = '  Original.\r\n\tAnother.  '
+        spans = c.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
+        rendered, bounds = c.render_rewrites(text, spans, ['Changed.', 'Different.'])
+        self.assertEqual(rendered, '  Changed.\r\n\tDifferent.  ')
+        self.assertEqual([rendered[start:end] for start, end in bounds], ['Changed.', 'Different.'])
+        text = 'Original.'
+        spans = c.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
+        for candidates, vectors, expected in (
+            (['First. Second.', 'Valid.'], [(1, 0), (0, 1)], 'Valid.'),
+            (['First. Second.'], [(1, 0)], 'Original.'),
+        ):
+            with self.subTest(candidates=candidates):
+                embedded = [c.Sentence((0, 1), vectors, (1, 0))]
+                rendered, _ = c.choose_rewrites(text, spans, embedded, [candidates.copy()], 'ordinary', 2, 'en')
+                self.assertEqual(rendered, expected)
+        with patch.object(c, 'sentence_spans', return_value=[]), self.assertRaises(click.ClickException):
+            c.choose_rewrites(text, spans, [c.Sentence((1, 0), [(1, 0)], (1, 0))],
+                              [['Original.']], 'ordinary', 2, 'en')
+
+    def test_detection_and_paired_tests_match_reference_statistics(self):
+        scores = [.1, .4, .7]
+        output = capture(c.report_detection, scores, .5, 'ordinary', 42, .05)
+        z = .4 / (.5 / math.sqrt(3))
+        self.assertIn(f'Z-score = {z:+.6f}', output)
+        self.assertIn(f'= {norm.sf(z):.6g}', output)
+        self.assertIn('Reject the null hypothesis = no', output)
+        self.assertIn('= yes', capture(c.report_detection, [10, 11], .1, 'contrastive', 42, .05))
+        self.assertIn('zero null variance', capture(c.report_detection, [0], 0, 'ordinary', 42, .05))
+        reference = ttest_1samp(scores, 0)
+        output = capture(c.report_paired_test, scores, .4, .05)
+        self.assertIn(f'{reference.statistic:+.6f}', output)
+        self.assertIn(f'{reference.pvalue:.6g}', output)
+        self.assertIn('at least two', capture(c.report_paired_test, [.1], .1, .05))
+        self.assertIn('zero variance', capture(c.report_paired_test, [1, 1], 1, .05))
+
+    def test_power_search_is_minimal_and_handles_numerical_fallback(self):
+        analysis = TTestPower()
+        result = c.required_observations(analysis, .5, .05, .8)
+        self.assertGreaterEqual(analysis.power(.5, result, .05), .8)
+        self.assertLess(analysis.power(.5, result-1, .05), .8)
+        with patch.object(c.ncf, 'sf', return_value=.9) as fallback:
+            self.assertEqual(c.required_observations(NS(power=lambda *args: float('nan')), .5, .05, .8), 2)
+            self.assertTrue(fallback.called)
+        self.assertIsNone(c.required_observations(NS(power=lambda *args: 0), .5, .05, .8))
+
+    def test_power_reporting_edge_cases_and_valid_estimates(self):
+        for deltas, mean, message in (([1], 1, 'fewer than two'), ([1, 1], 1, 'zero variance'),
+                                     ([-1, 1], 0, 'zero mean difference')):
+            self.assertIn(message, capture(c.report_paired_power, deltas, mean, 1, .05))
+        output = capture(c.report_paired_power, [.1, .3, .5], .3, 2, .05)
+        self.assertIn('Required pairs', output)
+        for scores, null_sd in (([1], 1), ([1, 2], 0), ([-1, -2], 1), ([1, 1], 1)):
+            self.assertIn('Required sentence counts need', capture(c.report_detection_power, scores, null_sd, 1, .05))
+        with patch.object(c, 'normal_sample_size_one_tail', side_effect=[1.2, float('inf'), .1, 4.]):
+            output = capture(c.report_detection_power, [.1, .3, .5], .2, 1, .05)
+        self.assertIn('n/a', output)
+        self.assertIn('99%', output)
+        self.assertIn('n/a', capture(c.report_power_table, lambda target: None, 2))
+        self.assertIn('n/a', capture(c.report_row, 'row', [0], [1], 0, 1))
+        selection = c.Selection('row', [0, 0, 0], [.1, .2, .3], [.2, .4, .8], .5, .5)
+        self.assertIn('Paired comparison', capture(c.report_embedding, selection, False, 'ordinary', 42, .05))
+        empty = c.Selection('empty', [], [], [], 0, 0)
+        self.assertIn('copied unchanged', capture(c.report_embedding, empty, True, 'contrastive', 42, .05))

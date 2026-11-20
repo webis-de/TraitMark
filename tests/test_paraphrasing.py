@@ -1,0 +1,89 @@
+import json
+import threading
+import unittest
+from types import SimpleNamespace as NS
+from unittest.mock import MagicMock, patch
+
+from openai import OpenAIError
+from posthoc_watermarking import paraphrasing as p
+
+
+def response(candidates, status='completed'):
+    return {'status': status, 'output': [
+        {'type': 'reasoning'},
+        {'type': 'message', 'content': [{'type': 'refusal'},
+            {'type': 'output_text', 'text': json.dumps({'paraphrases': candidates})}]}]}
+
+
+class ParaphrasingTests(unittest.TestCase):
+    def test_parser_validates_status_count_and_nonempty_strings(self):
+        self.assertEqual(p.parse_paraphrases(response([' a ', 'b']), 2), ['a', 'b'])
+        for body in ({}, response(['a'], 'incomplete'), response(None), response(['a']),
+                     response(['a', ' ']), response(['a', 1])):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                p.parse_paraphrases(body, 2)
+        with self.assertRaises(ValueError):
+            p.parse_paraphrases({'status': 'completed', 'output': [
+                {'type': 'message', 'content': [{'type': 'output_text', 'text': '{broken'}]}]}, 1)
+
+    def test_parallel_requests_are_bounded_and_results_stay_in_input_order(self):
+        client = MagicMock()
+        barrier = threading.Barrier(3, timeout=5)
+        condition = threading.Condition()
+        finished = set()
+        active = peak = 0
+        def create(**body):
+            nonlocal active, peak
+            index = int(body['input'])
+            with condition:
+                active += 1
+                peak = max(peak, active)
+            try:
+                barrier.wait()
+                # Complete each wave in reverse order without relying on timing.
+                with condition:
+                    condition.wait_for(lambda: index % 3 == 2 or index + 1 in finished, timeout=5)
+                    if index % 3 != 2 and index + 1 not in finished:
+                        raise AssertionError('Workers failed to overlap')
+                    finished.add(index)
+                    condition.notify_all()
+                return NS(model_dump=lambda: response([f'rewrite-{index}']))
+            finally:
+                with condition:
+                    active -= 1
+        client.responses.create.side_effect = create
+        result = p.generate_paraphrases(client, [str(i) for i in range(9)], 'model', 1, no_batch=True, n_jobs=3)
+        self.assertEqual(result, [[f'rewrite-{i}'] for i in range(9)])
+        self.assertEqual(peak, 3)
+        self.assertEqual(client.responses.create.call_count, 9)
+
+    def test_empty_sequential_and_invalid_jobs(self):
+        self.assertEqual(p.generate_paraphrases(None, [], 'model', 1, no_batch=True), [])
+        with self.assertRaisesRegex(ValueError, 'at least 1'):
+            p.generate_paraphrases(None, [], 'model', 1, n_jobs=0)
+        client = MagicMock()
+        client.responses.create.return_value = NS(model_dump=lambda: response(['rewrite']))
+        self.assertEqual(p.generate_paraphrases(client, ['one', 'two'], 'model', 1, no_batch=True, n_jobs=1),
+                         [['rewrite'], ['rewrite']])
+
+    def test_failures_include_sentence_number_and_do_not_queue_all_inputs(self):
+        for error in (OpenAIError('provider failed'), KeyError('missing'), TypeError('invalid'), ValueError('invalid')):
+            client = MagicMock()
+            client.responses.create.side_effect = error
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, 'Paraphrasing sentence 1'):
+                p.generate_paraphrases(client, ['one'] * 100, 'model', 1, no_batch=True, n_jobs=1)
+            self.assertEqual(client.responses.create.call_count, 1)
+
+    def test_provider_batch_schema_requests_and_parser(self):
+        def run(client, endpoint, stage, requests, parse):
+            requests = list(requests)
+            self.assertEqual(endpoint, '/v1/responses')
+            self.assertEqual([r.custom_id for r in requests], ['sentence-1', 'sentence-2'])
+            schema = requests[0].body['text']['format']
+            self.assertTrue(schema['strict'])
+            self.assertEqual(schema['schema']['properties']['paraphrases']['minItems'], 2)
+            self.assertEqual(schema['schema']['properties']['paraphrases']['maxItems'], 2)
+            self.assertEqual(requests[1].body['input'], 'two')
+            return [parse(response(['a', 'b']), 1) for _ in requests]
+        with patch.object(p, 'run_batches', side_effect=run):
+            self.assertEqual(p.generate_paraphrases(None, ['one', 'two'], 'model', 2), [['a', 'b'], ['a', 'b']])
