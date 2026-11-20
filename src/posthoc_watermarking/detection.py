@@ -18,13 +18,14 @@ from statistics import fmean, stdev
 
 
 def detection_statistics(scores: list[float], null_sd: float, method: str, seed: int, alpha: float,
-                         unpaired: bool = False) -> dict:
+                         unpaired: bool = False, two_sided: bool = False) -> dict:
     count = len(scores)
     null_mean_sd = null_sd / math.sqrt(count) if count else None
     z_score = fmean(scores) / null_mean_sd if null_mean_sd else None
-    p_value = .5 * math.erfc(z_score / math.sqrt(2)) if z_score is not None else None
+    p_value = (math.erfc(abs(z_score) / math.sqrt(2)) if two_sided
+               else .5 * math.erfc(z_score / math.sqrt(2))) if z_score is not None else None
     return {
-        'method': method, 'seed': seed, 'alpha': alpha,
+        'method': method, 'seed': seed, 'alpha': alpha, 'two_sided': two_sided,
         'score_unit': 'sentence' if method == 'ordinary' else 'pair', 'count': count,
         'mean_score': fmean(scores) if scores else None,
         'score_sd': stdev(scores) if count > 1 else None,
@@ -48,10 +49,11 @@ def render_detection(statistics: dict) -> str:
         'Null mean score = 0', f'Null SD of the mean = {null_sd}',
         f'Alpha = {statistics['alpha']}',
     ]
+    alternative = 'Two-sided' if statistics.get('two_sided', False) else 'One-sided'
     if statistics['p_value'] is not None:
         lines.extend([
             f'Z-score = {statistics['z_score']:+.6f}',
-            f'One-sided p-value (normal approximation) = {statistics['p_value']:.6g}',
+            f'{alternative} p-value (normal approximation) = {statistics['p_value']:.6g}',
             f'Reject the null hypothesis = {'yes' if statistics['rejected'] else 'no'}',
         ])
     else:
@@ -68,8 +70,11 @@ def detection_statistics_from_report(report: str) -> dict | None:
     if count is None:
         return None
     statistics = {'count': int(count), 'mean_score': float(fields['Mean score'])}
+    two_sided = 'Two-sided p-value (normal approximation)' in fields
+    statistics['two_sided'] = two_sided
+    alternative = 'Two-sided' if two_sided else 'One-sided'
     for field, label in (('score_sd', 'Sample score SD'), ('null_mean_sd', 'Null SD of the mean'),
-                         ('z_score', 'Z-score'), ('p_value', 'One-sided p-value (normal approximation)')):
+                         ('z_score', 'Z-score'), ('p_value', f'{alternative} p-value (normal approximation)')):
         statistics[field] = float(fields[label]) if fields.get(label, 'n/a') != 'n/a' else None
     statistics['rejected'] = (fields['Reject the null hypothesis'] == 'yes'
                               if 'Reject the null hypothesis' in fields else None)
@@ -85,7 +90,8 @@ def detection_statistics_from_report(report: str) -> dict | None:
 
 
 def complete_detection_statistics(values: dict | None, options: dict) -> dict:
-    statistics = detection_statistics([], 0., options['method'], options['seed'], options['alpha'])
+    statistics = detection_statistics([], 0., options['method'], options['seed'], options['alpha'],
+                                      two_sided=options.get('two_sided', False))
     statistics.update(values or {})
     statistics['score_unit'] = 'sentence' if statistics['method'] == 'ordinary' else 'pair'
     if statistics['null_sd'] is None and statistics['null_mean_sd'] is not None and statistics['count']:

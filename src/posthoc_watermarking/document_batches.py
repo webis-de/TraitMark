@@ -100,12 +100,14 @@ def report_statistic_table(rows: list[dict], fields: tuple[tuple[str, str], ...]
 
 
 def report_detection_summary(statistics: list[dict | None], method: str, alpha: float,
-                             title: str = 'Detection summary') -> None:
+                             title: str = 'Detection summary', two_sided: bool = False) -> None:
     scored = [item for item in statistics if item is not None and item['count'] > 0]
     tested = [item for item in scored if item['p_value'] is not None]
     rejected = sum(item['rejected'] for item in tested)
     click.echo(f'\n{title}')
     click.echo(f'Method = {method}, alpha = {alpha}')
+    if two_sided:
+        click.echo('Test alternative = two-sided')
     click.echo(f'Documents processed = {len(statistics)}')
     click.echo(f'Documents with scores = {len(scored)}')
     click.echo(f'Documents with estimable tests = {len(tested)}')
@@ -145,7 +147,8 @@ def restore_embedding_statistics(saved: str | None, report: str, options: dict) 
     return statistics
 
 
-def report_embedding_summary(statistics: list[dict], method: str, alpha: float) -> None:
+def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
+                             two_sided: bool = False) -> None:
     click.echo('\nEmbedding summary')
     click.echo(f'Documents processed = {len(statistics)}')
     click.echo(f'Documents with an unpaired sentence copied = '
@@ -164,7 +167,7 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float) 
         report_statistic_table(rows, (('original_mean', 'Original mean'), ('rewritten_mean', 'Rewrite mean'),
                                      ('mean_delta', 'Mean delta'), ('d_z', 'Paired effect'), ('p_value', 'Paired p-value')))
     report_detection_summary([item['blind_detection'] for item in statistics], method, alpha,
-                             title='Blind detection summary')
+                             title='Blind detection summary', two_sided=two_sided)
 
 
 def run_collection(command: click.Command, source: Path, output: Path, options: dict) -> None:
@@ -200,6 +203,8 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
     # Bind checkpoints to content and semantic options, never to credentials.
     settings = {key: value for key, value in options.items()
                 if key not in {'api_key_file', 'n_jobs', 'no_batch'}}
+    if not settings.get('two_sided', False):
+        settings.pop('two_sided', None)
     settings['endpoint'] = settings.get('endpoint') or os.environ.get('OPENAI_BASE_URL')
     signature = json.dumps({
         'version': 1, 'operation': operation, 'source': str(source), 'output': str(output),
@@ -299,11 +304,13 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
         if operation == 'detect':
             statistics = [restore_detection_statistics(saved, report, options)
                           for saved, report in db.execute('SELECT statistics, report FROM results')]
-            report_detection_summary(statistics, options['method'], options['alpha'])
+            report_detection_summary(statistics, options['method'], options['alpha'],
+                                     two_sided=options.get('two_sided', False))
         else:
             statistics = [restore_embedding_statistics(saved, report, options)
                           for saved, report in db.execute('SELECT statistics, report FROM results')]
-            report_embedding_summary(statistics, options['method'], options['alpha'])
+            report_embedding_summary(statistics, options['method'], options['alpha'],
+                                     two_sided=options.get('two_sided', False))
     remove_checkpoint(state)
     click.echo(f'Completed {len(documents)} documents. Output: {output}', err=True)
 

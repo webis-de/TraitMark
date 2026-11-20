@@ -23,6 +23,9 @@ uv run posthoc-watermarking detect watermarked.txt --no-batch
 `embed` writes `watermarked.txt` by default. Use the same seed, scoring method, embedding model, dimensions, and
 segmentation language when detecting. Changes to sentence order or boundaries can disrupt the watermark.
 
+Use `--two-sided` for bidirectional watermarking: embedding selects a positive or negative direction for the whole
+document, and detection tests either tail. Pass it to both embedding and detection, including the `-many` commands.
+
 By default, requests use the hosted OpenAI Batch API. The examples use `--no-batch` for immediate requests instead.
 
 Use `--endpoint` and select suitable models to work with an OpenAI-compatible server:

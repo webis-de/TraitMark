@@ -188,24 +188,29 @@ def report_paired_power(
 
 
 def report_detection_power(
-        scores: list[float], null_sd: float, sentences_per_observation: int, alpha: float
+        scores: list[float], null_sd: float, sentences_per_observation: int, alpha: float,
+        two_sided: bool = False,
 ) -> None:
-    click.echo(f'\nBlind detection power (rewrite vs. zero, one-sided z-test, alpha = {alpha})')
+    alternative = 'two-sided' if two_sided else 'one-sided'
+    click.echo(f'\nBlind detection power (rewrite vs. zero, {alternative} z-test, alpha = {alpha})')
     if len(scores) < 2 or not null_sd:
         click.echo('Required sentence counts need at least two scores and positive null variance.')
         return
 
     mean = fmean(scores)
     observed_sd = stdev(scores)
-    if mean <= 0 or not observed_sd:
-        click.echo('Required sentence counts need a positive mean rewrite score and positive score variance.')
+    if (mean == 0 if two_sided else mean <= 0) or not observed_sd:
+        direction = 'nonzero' if two_sided else 'positive'
+        click.echo(f'Required sentence counts need a {direction} mean rewrite score and positive score variance.')
         return
 
     click.echo(f'Null SD per detection score = {null_sd:.6f}')
 
     def required_count(target: float) -> int | None:
+        # For two-sided detection, planning for the signal's tail alone is conservative.
         estimate = normal_sample_size_one_tail(
-            diff=mean, power=target, alpha=alpha, std_null=null_sd, std_alternative=observed_sd
+            diff=abs(mean) if two_sided else mean, power=target, alpha=alpha / 2 if two_sided else alpha,
+            std_null=null_sd, std_alternative=observed_sd
         )
         return max(1, math.ceil(estimate)) if math.isfinite(estimate) else None
 
@@ -265,9 +270,9 @@ def select_contrastive(sentences: list[Sentence], dimensions: int) -> Selection:
 
 
 def report_detection(
-        scores: list[float], null_sd: float, method: str, seed: int, alpha: float
+        scores: list[float], null_sd: float, method: str, seed: int, alpha: float, two_sided: bool = False,
 ) -> dict:
-    statistics = detection_statistics(scores, null_sd, method, seed, alpha)
+    statistics = detection_statistics(scores, null_sd, method, seed, alpha, two_sided=two_sided)
     click.echo(render_detection(statistics), nl=False)
     return statistics
 
@@ -297,14 +302,16 @@ def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> 
     return statistics
 
 
-def report_embedding(selection: Selection, unpaired: bool, method: str, seed: int, alpha: float) -> dict:
+def report_embedding(selection: Selection, unpaired: bool, method: str, seed: int, alpha: float,
+                     two_sided: bool = False) -> dict:
     statistics = {
-        'blind_detection': detection_statistics([], 0., method, seed, alpha),
+        'blind_detection': detection_statistics([], 0., method, seed, alpha, two_sided=two_sided),
         'paired_comparison': None, 'original_mean': None, 'rewritten_mean': None,
         'unpaired_sentence_copied': unpaired,
     }
     if selection.original_scores:
-        statistics.update(original_mean=fmean(selection.original_scores), rewritten_mean=fmean(selection.rewritten_scores))
+        statistics.update(original_mean=fmean(selection.original_scores),
+                          rewritten_mean=fmean(selection.rewritten_scores))
         sentences_per_observation = 1 if method == 'ordinary' else 2
 
         deltas = [
@@ -324,12 +331,14 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
         )
         statistics['paired_comparison'] = report_paired_test(deltas, mean_delta, alpha)
         report_paired_power(deltas, mean_delta, sentences_per_observation, alpha)
-        click.echo('\nBlind detection (rewrite vs. theoretical null, one-sided one-sample z-test)')
+        alternative = 'two-sided' if two_sided else 'one-sided'
+        click.echo(f'\nBlind detection (rewrite vs. theoretical null, {alternative} one-sample z-test)')
         statistics['blind_detection'] = report_detection(
-            selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha,
+            selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha, two_sided=two_sided,
         )
         report_detection_power(
-            selection.rewritten_scores, selection.rewrite_null_sd, sentences_per_observation, alpha
+            selection.rewritten_scores, selection.rewrite_null_sd, sentences_per_observation, alpha,
+            two_sided=two_sided,
         )
     else:
         click.echo('No complete sentence pairs to score.')
@@ -366,8 +375,28 @@ def render_rewrites(
 
 def choose_rewrites(
         text: str, spans: list[TextSpan], embedded: list[Sentence], paraphrases: list[list[str]],
-        method: str, dimensions: int, language: str,
+        method: str, dimensions: int, language: str, two_sided: bool = False,
 ) -> tuple[str, Selection]:
+    if two_sided:
+        choices = []
+        for sign in (1, -1):
+            # One sign for the whole document: each branch filters its own candidate copies.
+            branch = [Sentence(item.original, list(item.candidates),
+                               tuple(sign * value for value in item.direction)) for item in embedded]
+            rendered, selection = choose_rewrites(
+                text, spans, branch, [list(items) for items in paraphrases], method, dimensions, language,
+            )
+            selection.original_scores = [sign * value for value in selection.original_scores]
+            selection.rewritten_scores = [sign * value for value in selection.rewritten_scores]
+            choices.append((rendered, selection))
+
+        def strength(choice):
+            selection = choice[1]
+            if not selection.rewritten_scores or not selection.rewrite_null_sd:
+                return -math.inf
+            return abs(fmean(selection.rewritten_scores)) / selection.rewrite_null_sd
+
+        return max(choices, key=strength)
     segmenter = pysbd.Segmenter(language=language, char_span=True)
     originals = [span.sent.strip() for span in spans]
     select = select_ordinary if method == 'ordinary' else select_contrastive
@@ -468,6 +497,8 @@ def text_options(command):
         click.option('-e', '--embedding-model', default=DEFAULT_EMBEDDING_MODEL, show_default=True,
                      help='Embedding model that supports the dimensions parameter.',
                      ),
+        click.option('--two-sided', is_flag=True,
+                     help='Embed in either document-wide direction and use two-sided blind detection.'),
         click.option('--no-batch', is_flag=True, help='Use immediate requests instead of the Batch API.'),
         click.option('-y', '--yes', is_flag=True, help='Overwrite existing output files without asking.'),
         click.option('-d', '--dimensions', type=click.IntRange(min=1), default=128, show_default=True,
@@ -533,6 +564,7 @@ def embed(
         alpha: float,
         no_batch: bool,
         yes: bool = False,
+        two_sided: bool = False,
 ) -> dict:
     '''Watermark TEXT_FILE and report the change in scores.'''
     text, spans = read_sentences(text_file, language)
@@ -580,7 +612,7 @@ def embed(
         raise click.ClickException(str(exc)) from exc
 
     rendered, selection = choose_rewrites(
-        text, spans, embedded, paraphrases, method, dimensions, language
+        text, spans, embedded, paraphrases, method, dimensions, language, two_sided=two_sided,
     )
     try:
         with click.open_file(output_file.absolute(), 'wb', atomic=True) as destination:
@@ -588,7 +620,7 @@ def embed(
     except OSError as exc:
         raise click.ClickException(f'Could not write {output_file}: {exc}') from exc
 
-    return report_embedding(selection, unpaired, method, seed, alpha)
+    return report_embedding(selection, unpaired, method, seed, alpha, two_sided=two_sided)
 
 
 @main.command()
@@ -606,6 +638,7 @@ def detect(
         no_batch: bool,
         yes: bool = False,
         render: bool = True,
+        two_sided: bool = False,
 ) -> dict:
     '''Measure watermark alignment in TEXT_FILE.'''
     _, spans = read_sentences(text_file, language)
@@ -613,7 +646,7 @@ def detect(
     if unpaired:
         spans.pop()
     if not spans:
-        statistics = detection_statistics([], 0., method, seed, alpha, unpaired)
+        statistics = detection_statistics([], 0., method, seed, alpha, unpaired, two_sided=two_sided)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
         if render:
             click.echo(render_detection(statistics), nl=False)
@@ -646,7 +679,7 @@ def detect(
             null_variances.append(contrast_null_variance(embedding_difference, dimensions))
         null_sd = math.sqrt(fmean(null_variances))
 
-    statistics = detection_statistics(scores, null_sd, method, seed, alpha, unpaired)
+    statistics = detection_statistics(scores, null_sd, method, seed, alpha, unpaired, two_sided=two_sided)
     statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
     if render:
         click.echo(render_detection(statistics), nl=False)
