@@ -113,6 +113,8 @@ def report_detection_summary(statistics: list[dict | None], method: str, alpha: 
     click.echo(f'Documents with estimable tests = {len(tested)}')
     click.echo(f'Documents without an estimable test = {len(statistics) - len(tested)}')
     unit = 'sentence' if method == 'ordinary' else 'pair'
+    if scored:
+        unit = scored[0].get('score_unit', unit)
     click.echo(f'Total scored {unit} count = {sum(item['count'] for item in scored)}')
     rate = f'{rejected / len(tested):.1%}' if tested else 'n/a'
     click.echo(f'Null hypotheses rejected = {rejected}/{len(tested)} ({rate})')
@@ -156,7 +158,11 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
     paired = [item['paired_comparison'] for item in statistics if item['paired_comparison'] is not None]
     tested = [item for item in paired if item['p_value'] is not None]
     rejected = sum(item['rejected'] for item in tested)
-    click.echo(f'\nPaired improvement summary (two-sided t-test, alpha = {alpha})')
+    dependent = any(item['blind_detection'].get('lsh', False) for item in statistics)
+    if dependent:
+        click.echo('\nPaired improvement summary (descriptive; dependent LSH scores)')
+    else:
+        click.echo(f'\nPaired improvement summary (two-sided t-test, alpha = {alpha})')
     click.echo(f'Documents with estimable tests = {len(tested)}')
     click.echo(f'Documents without an estimable test = {len(statistics) - len(tested)}')
     rate = f'{rejected / len(tested):.1%}' if tested else 'n/a'
@@ -203,6 +209,11 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
     # Bind checkpoints to content and semantic options, never to credentials.
     settings = {key: value for key, value in options.items()
                 if key not in {'api_key_file', 'n_jobs', 'no_batch'}}
+    if not settings.get('lsh'):
+        for key in ('lsh', 'lsh_bits', 'lsh_margin'):
+            settings.pop(key, None)
+    if settings.get('max_candidate_sets') == 1:
+        settings.pop('max_candidate_sets')
     settings['endpoint'] = settings.get('endpoint') or os.environ.get('OPENAI_BASE_URL')
     signature = json.dumps({
         'version': 1, 'operation': operation, 'source': str(source), 'output': str(output),

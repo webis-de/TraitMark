@@ -16,6 +16,8 @@ import json
 import math
 from statistics import fmean, stdev
 
+from .lsh import metadata as lsh_metadata
+
 
 def detection_statistics(scores: list[float], null_sd: float, method: str, seed: int, alpha: float,
                          unpaired: bool = False, two_sided: bool = True) -> dict:
@@ -53,6 +55,9 @@ def render_detection(statistics: dict) -> str:
         'Null mean score = 0', f'Null SD of the mean = {null_sd}',
         f'Alpha = {statistics['alpha']}',
     ]
+    if statistics.get('lsh', False):
+        lines.insert(1, f'Seed synchronization = LSH ({statistics['lsh_bits']} bits, '
+                     f'margin = {statistics['lsh_margin']:g})')
     alternative = 'Two-sided' if statistics.get('two_sided', True) else 'One-sided'
     if statistics['p_value'] is not None:
         lines.extend([
@@ -100,6 +105,10 @@ def complete_detection_statistics(values: dict | None, options: dict) -> dict:
                                       two_sided=options.get('two_sided', True))
     statistics.update(values or {})
     statistics['score_unit'] = 'sentence' if statistics['method'] == 'ordinary' else 'pair'
+    if statistics.get('lsh', options.get('lsh', False)):
+        statistics.update(lsh_metadata(statistics.get('lsh_bits', options.get('lsh_bits', 3)),
+                                       statistics.get('lsh_margin', options.get('lsh_margin', .02)),
+                                       statistics['method']))
     if statistics['null_sd'] is None and statistics['null_mean_sd'] is not None and statistics['count']:
         statistics['null_sd'] = statistics['null_mean_sd'] * math.sqrt(statistics['count'])
     for field in ('embedding_model', 'dimensions', 'language'):

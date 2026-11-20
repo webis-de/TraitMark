@@ -27,6 +27,17 @@ By default, embedding selects a positive or negative direction for the whole doc
 both tails. Use `--one-sided` on both embedding and detection to select positive-direction watermarking and
 one-sided detection, including the `-many` commands.
 
+Use `--lsh` on both commands for [SemStamp-style semantic anchoring](https://aclanthology.org/2024.naacl-long.226/):
+the previous emitted sentence's embedding is hashed with random hyperplanes to seed the next direction.
+Candidates close to hash boundaries are discarded; if none remain, the original sentence is kept. Defaults are
+3 hash bits and a cosine margin of 0.02. Contrastive scoring then uses overlapping adjacent pairs, allowing
+synchronization to recover after an insertion or boundary edit once unchanged sentence context resumes.
+Hashes can still change under paraphrasing or sentence splitting; this improves local recovery, not immunity to edits.
+This adapts SemStamp's anchoring to projection scores rather than implementing its full generation algorithm.
+LSH embedding also uses `--beams`; detection still uses only local sentence context.
+To replenish insufficient candidate pools, set `--max-candidate-sets` above its default of 1.
+Extra sets are requested only for sentences with too few distinct candidates that pass the boundary and margin checks.
+
 Contrastive embedding uses beam search to optimize the document's detection score (`--beams`, default 5).
 Use `--beams 1` for greedy selection.
 
@@ -91,6 +102,10 @@ significance threshold. Embedding additionally reports:
 A significant paired improvement does not necessarily imply successful blind detection. Results vary with document
 length, paraphrase quality, and candidate diversity. Power estimates give approximate document lengths needed for
 reliable detection under effects similar to those observed.
+
+With `--lsh`, blind detection accounts for reused directions and overlapping pairs in its null variance. P-values
+remain a normal approximation; check calibration on unwatermarked texts. Paired comparisons are descriptive and
+power estimates are omitted because the scores are dependent.
 
 ## Running tests
 
