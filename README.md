@@ -5,13 +5,16 @@ Pass a UTF-8 text file and set `OPENAI_API_KEY` or supply `--api-key` with the p
 ```sh
 uv run posthoc-watermarking embed input.txt
 uv run posthoc-watermarking detect watermarked.txt
+uv run posthoc-watermarking detect watermarked.txt --no-batch
 uv run posthoc-watermarking embed input.txt --method ordinary --seed 123 --output-file rewritten.txt
 uv run posthoc-watermarking detect rewritten.txt --method ordinary --seed 123
 ```
 
 The defaults are 10 paraphrases per sentence, 128 dimensions, and English sentence segmentation. Use `--language` for another PySBD language. Use `--model` to select a paraphrase model that supports the Batch API and Structured Outputs. Use `--embedding-model` to select an embedding model that supports the requested dimensions. Random unit vectors use seed 42 by default. Use `--seed` to override it.
 
-Both commands use the OpenAI Batch API for embeddings. The `embed` command first runs a separate batch stage to generate paraphrases. Each stage uses a 24-hour completion window. The CLI prints the job IDs and polls every 10 seconds, showing completed and failed requests on stderr. The final statistics go to stdout. Pressing Ctrl-C exits the CLI. Submitted jobs continue on OpenAI and can be found by their printed IDs. [OpenAI Batch API guide](https://developers.openai.com/api/docs/guides/batch)
+By default, both commands use the OpenAI Batch API for embeddings, and `embed` first runs a separate batch stage to generate paraphrases. Each stage uses a 24-hour completion window. The CLI prints the job IDs and polls every 10 seconds, showing completed and failed requests on stderr. The final statistics go to stdout. Pressing Ctrl-C exits the CLI. Submitted jobs continue on OpenAI and can be found by their printed IDs. [OpenAI Batch API guide](https://developers.openai.com/api/docs/guides/batch)
+
+Pass `--no-batch` to either command to make immediate API requests for its paraphrasing and embedding stages.
 
 The CLI writes the selected paraphrases to `watermarked.txt` in the current directory, preserving whitespace between sentences. Use `--output-file` to choose another destination.
 

@@ -1,6 +1,6 @@
 import math
 import random
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import batched, chain
 from pathlib import Path
@@ -12,6 +12,7 @@ from openai import OpenAI, OpenAIError
 from pysbd.utils import TextSpan
 from scipy.stats import f, ncf
 from statsmodels.stats.power import TTestPower
+from tqdm import tqdm
 
 from .batches import BatchRequest, run_batches
 from .paraphrasing import generate_paraphrases
@@ -50,7 +51,9 @@ def contrast_null_variance(embedding_difference: Vector, dimensions: int) -> flo
     return 2 * math.sumprod(embedding_difference, embedding_difference) / dimensions
 
 
-def embed_vectors(client: OpenAI, texts: Iterable[str], model: str, dimensions: int) -> list[Vector]:
+def embed_vectors(
+    client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, no_batch: bool = False
+) -> list[Vector]:
     requests = (
         BatchRequest(
             f"embeddings-{index}",
@@ -68,8 +71,20 @@ def embed_vectors(client: OpenAI, texts: Iterable[str], model: str, dimensions: 
             raise ValueError(f"Expected embeddings with {dimensions} dimensions.")
         return [unit(item["embedding"]) for item in items]
 
-    results = run_batches(client, "/v1/embeddings", "Embedding", requests, parse_embeddings)
-    return list(chain.from_iterable(results))
+    if not no_batch:
+        results = run_batches(client, "/v1/embeddings", "Embedding", requests, parse_embeddings)
+        return list(chain.from_iterable(results))
+
+    vectors = []
+    with tqdm(total=len(texts), desc="Embedding", unit="text") as progress:
+        for request in requests:
+            try:
+                response = client.embeddings.create(**request.body)
+                vectors.extend(parse_embeddings(response.model_dump(), request.input_count))
+            except (OpenAIError, KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f"Embedding request {request.custom_id}: {exc}") from exc
+            progress.update(request.input_count)
+    return vectors
 
 
 def report_row(
@@ -268,8 +283,9 @@ def text_options(command):
         ),
         click.option(
             "--embedding-model", default=DEFAULT_EMBEDDING_MODEL, show_default=True,
-            help="Embedding model with Batch API and dimensions parameter support.",
+            help="Embedding model that supports the dimensions parameter.",
         ),
+        click.option("--no-batch", is_flag=True, help="Use immediate requests instead of the Batch API."),
         click.option(
             "--dimensions", type=click.IntRange(min=1), default=128, show_default=True,
             help="Dimension of the embeddings and random vectors.",
@@ -305,7 +321,7 @@ def main() -> None:
 )
 @click.option(
     "--model", default=DEFAULT_MODEL, show_default=True,
-    help="Paraphrase model with Batch API and Structured Outputs support.",
+    help="Paraphrase model with Structured Outputs support.",
 )
 @click.option(
     "--candidates", type=click.IntRange(min=1), default=10, show_default=True,
@@ -323,6 +339,7 @@ def embed(
     language: str,
     seed: int,
     alpha: float,
+    no_batch: bool,
 ) -> None:
     """Watermark TEXT_FILE and report the change in scores."""
     text, spans = read_sentences(text_file, language)
@@ -349,13 +366,15 @@ def embed(
     try:
         if sentences:
             with OpenAI(api_key=api_key) as client:
-                paraphrases = generate_paraphrases(client, sentences, model, candidates)
-                texts = (
+                paraphrases = generate_paraphrases(
+                    client, sentences, model, candidates, no_batch=no_batch
+                )
+                texts = [
                     text
                     for sentence, rewrites in zip(sentences, paraphrases, strict=True)
                     for text in (sentence, *rewrites)
-                )
-                vectors = embed_vectors(client, texts, embedding_model, dimensions)
+                ]
+                vectors = embed_vectors(client, texts, embedding_model, dimensions, no_batch=no_batch)
                 for original, *alternatives in batched(vectors, candidates + 1):
                     embedded.append(Sentence(original, alternatives, random_direction(rng, dimensions)))
     except (OpenAIError, OSError, ValueError) as exc:
@@ -389,6 +408,7 @@ def detect(
     language: str,
     seed: int,
     alpha: float,
+    no_batch: bool,
 ) -> None:
     """Measure watermark alignment in TEXT_FILE."""
     _, spans = read_sentences(text_file, language)
@@ -403,7 +423,7 @@ def detect(
     api_key = read_api_key(api_key_file)
     try:
         with OpenAI(api_key=api_key) as client:
-            vectors = embed_vectors(client, sentences, embedding_model, dimensions)
+            vectors = embed_vectors(client, sentences, embedding_model, dimensions, no_batch=no_batch)
     except (OpenAIError, OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
 

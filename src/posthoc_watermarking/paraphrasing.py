@@ -1,6 +1,7 @@
 import json
 
-from openai import OpenAI
+from openai import OpenAI, OpenAIError
+from tqdm import tqdm
 
 from .batches import BatchRequest, run_batches
 
@@ -57,8 +58,19 @@ def parse_paraphrases(body: dict, count: int) -> list[str]:
 
 
 def generate_paraphrases(
-    client: OpenAI, sentences: list[str], model: str, count: int
+    client: OpenAI, sentences: list[str], model: str, count: int, *, no_batch: bool = False
 ) -> list[list[str]]:
+    if no_batch:
+        paraphrases = []
+        with tqdm(sentences, desc="Paraphrasing", unit="sentence") as progress:
+            for index, sentence in enumerate(progress, start=1):
+                try:
+                    response = client.responses.create(**paraphrase_body(sentence, model, count))
+                    paraphrases.append(parse_paraphrases(response.model_dump(), count))
+                except (OpenAIError, KeyError, TypeError, ValueError) as exc:
+                    raise ValueError(f"Paraphrasing sentence {index}: {exc}") from exc
+        return paraphrases
+
     requests = (
         BatchRequest(f"sentence-{index}", paraphrase_body(sentence, model, count))
         for index, sentence in enumerate(sentences, start=1)
