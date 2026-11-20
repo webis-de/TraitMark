@@ -568,7 +568,7 @@ class DocumentBatchTests(unittest.TestCase):
         output = self.root / 'result.jsonl'
         with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
              patch.object(cli, 'embed_vectors', return_value=[(1., 0.), (1., 0.)]):
-            result = self.invoke('detect-many', source, output, '-d', '2')
+            result = self.invoke('detect-many', source, output, '-d', '2', '--method', 'contrastive')
         self.assertEqual(result.exit_code, 0, result.output)
         short, zero = self.records(output)
         self.assertEqual(short['count'], 0)

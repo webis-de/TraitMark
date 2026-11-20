@@ -265,10 +265,10 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
         with TemporaryDirectory(prefix='watermark-batch-') as temporary:
             input_file = Path(temporary) / 'input.txt'
             rewritten = Path(temporary) / 'rewritten.txt'
-            for key, text in documents:
+            for index, (key, text) in enumerate(documents, start=1):
                 if json.dumps(key) in done:
                     continue
-                click.echo(f'Processing {key}', err=True)
+                click.echo(f'Processing {key} ({index}/{len(documents)})', err=True)
                 report = io.StringIO()
                 input_file.write_bytes(text.encode('utf-8'))
                 kwargs = {**options, 'text_file': input_file, 'yes': True}
