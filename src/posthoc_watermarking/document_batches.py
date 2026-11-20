@@ -30,142 +30,142 @@ type DocumentId = str | int
 def read_documents(source: Path) -> list[tuple[DocumentId, str]]:
     if source.is_dir():
         documents = []
-        for path in sorted(source.rglob("*")):
-            if path.is_file() and path.suffix.lower() == ".txt":
-                with path.open(encoding="utf-8-sig", newline="") as stream:
+        for path in sorted(source.rglob('*')):
+            if path.is_file() and path.suffix.lower() == '.txt':
+                with path.open(encoding='utf-8-sig', newline='') as stream:
                     documents.append((path.relative_to(source).as_posix(), stream.read()))
         return documents
-    if source.suffix.lower() != ".jsonl":
-        raise click.ClickException("Input must be a directory of text files or a JSONL file.")
+    if source.suffix.lower() != '.jsonl':
+        raise click.ClickException('Input must be a directory of text files or a JSONL file.')
     documents = []
     seen = set()
-    with source.open(encoding="utf-8-sig") as stream:
+    with source.open(encoding='utf-8-sig') as stream:
         for line_number, line in enumerate(stream, start=1):
             if not line.strip():
                 continue
             try:
                 record = json.loads(line)
             except ValueError as exc:
-                raise click.ClickException(f"JSONL line {line_number}: {exc}") from exc
-            if (not isinstance(record, dict) or set(record) != {"id", "text"}
-                    or type(record["id"]) not in (str, int) or not isinstance(record["text"], str)):
+                raise click.ClickException(f'JSONL line {line_number}: {exc}') from exc
+            if (not isinstance(record, dict) or set(record) != {'id', 'text'}
+                    or type(record['id']) not in (str, int) or not isinstance(record['text'], str)):
                 raise click.ClickException(
-                    f"JSONL line {line_number} must contain id (string or integer) and text (string)."
+                    f'JSONL line {line_number} must contain id (string or integer) and text (string).'
                 )
-            token = json.dumps(record["id"])
+            token = json.dumps(record['id'])
             if token in seen:
-                raise click.ClickException(f"Duplicate input ID on JSONL line {line_number}: {token}")
+                raise click.ClickException(f'Duplicate input ID on JSONL line {line_number}: {token}')
             seen.add(token)
-            documents.append((record["id"], record["text"]))
+            documents.append((record['id'], record['text']))
     return documents
 
 
 def atomic_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with click.open_file(path.absolute(), "w", encoding="utf-8", atomic=True) as stream:
+    with click.open_file(path.absolute(), 'w', encoding='utf-8', atomic=True) as stream:
         stream.write(text)
 
 
 def result_line(key: DocumentId, text: str, report: str, operation: str) -> str:
-    record = {"id": key, "text": text} if operation == "embed" else {"id": key, "report": report}
-    return json.dumps(record, ensure_ascii=False) + "\n"
+    record = {'id': key, 'text': text} if operation == 'embed' else {'id': key, 'report': report}
+    return json.dumps(record, ensure_ascii=False) + '\n'
 
 
 def run_collection(command: click.Command, source: Path, output: Path, options: dict) -> None:
     source, output = source.resolve(), output.resolve()
     directory = source.is_dir()
     if source == output or (directory and output.is_relative_to(source)):
-        raise click.ClickException("Output must be separate from the input and outside its directory.")
+        raise click.ClickException('Output must be separate from the input and outside its directory.')
     if directory and output.exists() and not output.is_dir():
-        raise click.ClickException("Directory input requires an output directory.")
-    if not directory and (output.suffix.lower() != ".jsonl" or output.is_dir()):
-        raise click.ClickException("JSONL input requires an output JSONL file.")
+        raise click.ClickException('Directory input requires an output directory.')
+    if not directory and (output.suffix.lower() != '.jsonl' or output.is_dir()):
+        raise click.ClickException('JSONL input requires an output JSONL file.')
     documents = read_documents(source)
     if not documents:
-        raise click.ClickException("No input documents found.")
+        raise click.ClickException('No input documents found.')
 
     operation = command.name
-    state = output / f".{operation}-batch.sqlite3" if directory else output.with_name(
-        output.name + f".{operation}-batch.sqlite3"
+    state = output / f'.{operation}-batch.sqlite3' if directory else output.with_name(
+        output.name + f'.{operation}-batch.sqlite3'
     )
     # Bind checkpoints to content and semantic options, never to credentials.
     settings = {key: value for key, value in options.items()
-                if key not in {"api_key_file", "n_jobs", "no_batch"}}
-    settings["endpoint"] = settings.get("endpoint") or os.environ.get("OPENAI_BASE_URL")
+                if key not in {'api_key_file', 'n_jobs', 'no_batch'}}
+    settings['endpoint'] = settings.get('endpoint') or os.environ.get('OPENAI_BASE_URL')
     signature = json.dumps({
-        "version": 1, "operation": operation, "source": str(source), "output": str(output),
-        "settings": settings,
-        "documents": [(key, hashlib.sha256(text.encode()).hexdigest()) for key, text in documents],
+        'version': 1, 'operation': operation, 'source': str(source), 'output': str(output),
+        'settings': settings,
+        'documents': [(key, hashlib.sha256(text.encode()).hexdigest()) for key, text in documents],
     }, sort_keys=True)
     state.parent.mkdir(parents=True, exist_ok=True)
 
     with closing(sqlite3.connect(state, timeout=0)) as db:
         # Hold the file lock across commits: two processes must not run the same batch.
-        db.execute("PRAGMA locking_mode=EXCLUSIVE")
-        db.execute("CREATE TABLE IF NOT EXISTS metadata (signature TEXT NOT NULL)")
-        db.execute("CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, text TEXT NOT NULL, report TEXT NOT NULL)")
-        saved = db.execute("SELECT signature FROM metadata").fetchone()
+        db.execute('PRAGMA locking_mode=EXCLUSIVE')
+        db.execute('CREATE TABLE IF NOT EXISTS metadata (signature TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, text TEXT NOT NULL, report TEXT NOT NULL)')
+        saved = db.execute('SELECT signature FROM metadata').fetchone()
         if saved and saved[0] != signature:
             raise click.ClickException(
-                "Input or settings changed since this batch started. Use a different output destination."
+                'Input or settings changed since this batch started. Use a different output destination.'
             )
         if not saved:
             targets = [output / key for key, _ in documents] if directory else [output]
             if any(target.exists() for target in targets):
                 raise click.ClickException(
-                    "Output already exists without a matching checkpoint. Choose a new destination.")
-            db.execute("INSERT INTO metadata VALUES (?)", (signature,))
+                    'Output already exists without a matching checkpoint. Choose a new destination.')
+            db.execute('INSERT INTO metadata VALUES (?)', (signature,))
             db.commit()
 
         def target_for(key: str) -> Path:
             target = output / key
             if not target.resolve().is_relative_to(output):
-                raise click.ClickException(f"Output path escapes the output directory: {target}")
+                raise click.ClickException(f'Output path escapes the output directory: {target}')
             return target
 
         # Recover a crash between committing a document and exporting its result.
         if directory:
-            for token, text, report in db.execute("SELECT id, text, report FROM results"):
-                atomic_text(target_for(json.loads(token)), text if operation == "embed" else report)
+            for token, text, report in db.execute('SELECT id, text, report FROM results'):
+                atomic_text(target_for(json.loads(token)), text if operation == 'embed' else report)
         else:
-            with click.open_file(output.absolute(), "w", encoding="utf-8", atomic=True) as stream:
+            with click.open_file(output.absolute(), 'w', encoding='utf-8', atomic=True) as stream:
                 for key, _ in documents:
-                    row = db.execute("SELECT text, report FROM results WHERE id = ?", (json.dumps(key),)).fetchone()
+                    row = db.execute('SELECT text, report FROM results WHERE id = ?', (json.dumps(key),)).fetchone()
                     if row:
                         stream.write(result_line(key, row[0], row[1], operation))
 
-        done = {row[0] for row in db.execute("SELECT id FROM results")}
-        click.echo(f"{len(done)}/{len(documents)} documents already completed. Checkpoint: {state}", err=True)
-        with TemporaryDirectory(prefix="watermark-batch-") as temporary:
-            input_file = Path(temporary) / "input.txt"
-            rewritten = Path(temporary) / "rewritten.txt"
+        done = {row[0] for row in db.execute('SELECT id FROM results')}
+        click.echo(f'{len(done)}/{len(documents)} documents already completed. Checkpoint: {state}', err=True)
+        with TemporaryDirectory(prefix='watermark-batch-') as temporary:
+            input_file = Path(temporary) / 'input.txt'
+            rewritten = Path(temporary) / 'rewritten.txt'
             for key, text in documents:
                 if json.dumps(key) in done:
                     continue
-                click.echo(f"Processing {key}", err=True)
+                click.echo(f'Processing {key}', err=True)
                 report = io.StringIO()
-                input_file.write_bytes(text.encode("utf-8"))
-                kwargs = {**options, "text_file": input_file}
-                if operation == "embed":
-                    kwargs["output_file"] = rewritten
+                input_file.write_bytes(text.encode('utf-8'))
+                kwargs = {**options, 'text_file': input_file}
+                if operation == 'embed':
+                    kwargs['output_file'] = rewritten
                 try:
                     with redirect_stdout(report):
                         command.callback(**kwargs)
                 except click.ClickException as exc:
-                    raise click.ClickException(f"Document {key}: {exc.format_message()}") from exc
-                result = rewritten.read_bytes().decode("utf-8") if operation == "embed" else text
-                report_text = f"ID = {json.dumps(key, ensure_ascii=False)}\n{report.getvalue()}"
-                db.execute("INSERT INTO results VALUES (?, ?, ?)", (json.dumps(key), result, report_text))
+                    raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
+                result = rewritten.read_bytes().decode('utf-8') if operation == 'embed' else text
+                report_text = f'ID = {json.dumps(key, ensure_ascii=False)}\n{report.getvalue()}'
+                db.execute('INSERT INTO results VALUES (?, ?, ?)', (json.dumps(key), result, report_text))
                 db.commit()
                 if directory:
-                    atomic_text(target_for(key), result if operation == "embed" else report_text)
+                    atomic_text(target_for(key), result if operation == 'embed' else report_text)
                 else:
-                    with output.open("a", encoding="utf-8", newline="") as stream:
+                    with output.open('a', encoding='utf-8', newline='') as stream:
                         stream.write(result_line(key, result, report_text, operation))
                         stream.flush()
                         os.fsync(stream.fileno())
-                click.echo(f"\n{report_text}")
-        click.echo(f"Completed {len(documents)} documents. Output: {output}", err=True)
+                click.echo(f'\n{report_text}')
+        click.echo(f'Completed {len(documents)} documents. Output: {output}', err=True)
 
 
 def register_batch_commands(group: click.Group, embed: click.Command, detect: click.Command) -> None:
@@ -177,12 +177,12 @@ def register_batch_commands(group: click.Group, embed: click.Command, detect: cl
                 raise click.ClickException(str(exc)) from exc
 
         parameters = [
-            click.Argument(["input_path"], type=click.Path(exists=True, path_type=Path)),
-            click.Option(["-o", "--output"], required=True, type=click.Path(path_type=Path),
-                         help="Output directory for directory input, or output JSONL for JSONL input."),
-            *(copy.copy(param) for param in command.params if param.name not in {"text_file", "output_file"}),
+            click.Argument(['input_path'], type=click.Path(exists=True, path_type=Path)),
+            click.Option(['-o', '--output'], required=True, type=click.Path(path_type=Path),
+                         help='Output directory for directory input, or output JSONL for JSONL input.'),
+            *(copy.copy(param) for param in command.params if param.name not in {'text_file', 'output_file'}),
         ]
         group.add_command(click.Command(
-            f"{command.name}-batch", callback=callback, params=parameters,
-            help=f"{command.name.title()} a directory of .txt files or JSONL records; resume completed documents automatically.",
+            f'{command.name}-batch', callback=callback, params=parameters,
+            help=f'{command.name.title()} a directory of .txt files or JSONL records; resume completed documents automatically.',
         ))

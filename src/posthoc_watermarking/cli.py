@@ -33,8 +33,8 @@ from .batches import BatchRequest, run_batches
 from .document_batches import register_batch_commands
 from .paraphrasing import generate_paraphrases
 
-DEFAULT_MODEL = "gpt-5-nano"
-DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
+DEFAULT_MODEL = 'gpt-5-nano'
+DEFAULT_EMBEDDING_MODEL = 'text-embedding-3-small'
 EMBEDDING_BATCH_SIZE = 32
 
 type Vector = Sequence[float]
@@ -50,7 +50,7 @@ class Sentence:
 def unit(vector: Vector) -> Vector:
     norm = math.hypot(*vector)
     if norm == 0 or not math.isfinite(norm):
-        raise ValueError("Cannot normalize a zero or non-finite vector.")
+        raise ValueError('Cannot normalize a zero or non-finite vector.')
     return tuple(value / norm for value in vector)
 
 
@@ -71,33 +71,33 @@ def embed_vectors(
 ) -> list[Vector]:
     requests = (
         BatchRequest(
-            f"embeddings-{index}",
-            {"model": model, "input": inputs, "dimensions": dimensions, "encoding_format": "float"},
+            f'embeddings-{index}',
+            {'model': model, 'input': inputs, 'dimensions': dimensions, 'encoding_format': 'float'},
             input_count=len(inputs),
         )
         for index, inputs in enumerate(batched(texts, EMBEDDING_BATCH_SIZE), start=1)
     )
 
     def parse_embeddings(body: dict, input_count: int) -> list[Vector]:
-        items = sorted(body["data"], key=lambda item: item["index"])
-        if [item["index"] for item in items] != list(range(input_count)):
-            raise ValueError("Embedding response did not contain one vector per input.")
-        if any(len(item["embedding"]) != dimensions for item in items):
-            raise ValueError(f"Expected embeddings with {dimensions} dimensions.")
-        return [unit(item["embedding"]) for item in items]
+        items = sorted(body['data'], key=lambda item: item['index'])
+        if [item['index'] for item in items] != list(range(input_count)):
+            raise ValueError('Embedding response did not contain one vector per input.')
+        if any(len(item['embedding']) != dimensions for item in items):
+            raise ValueError(f'Expected embeddings with {dimensions} dimensions.')
+        return [unit(item['embedding']) for item in items]
 
     if not no_batch:
-        results = run_batches(client, "/v1/embeddings", "Embedding", requests, parse_embeddings)
+        results = run_batches(client, '/v1/embeddings', 'Embedding', requests, parse_embeddings)
         return list(chain.from_iterable(results))
 
     vectors = []
-    with tqdm(total=len(texts), desc="Embedding", unit="text") as progress:
+    with tqdm(total=len(texts), desc='Embedding', unit='text') as progress:
         for request in requests:
             try:
                 response = client.embeddings.create(**request.body)
                 vectors.extend(parse_embeddings(response.model_dump(), request.input_count))
             except (OpenAIError, KeyError, TypeError, ValueError) as exc:
-                raise ValueError(f"Embedding request {request.custom_id}: {exc}") from exc
+                raise ValueError(f'Embedding request {request.custom_id}: {exc}') from exc
             progress.update(request.input_count)
     return vectors
 
@@ -105,13 +105,13 @@ def embed_vectors(
 def report_row(
         label: str, original: list[float], rewritten: list[float], null_sd: float, delta: float
 ) -> None:
-    original_sd = f"{stdev(original):.6f}" if len(original) > 1 else "n/a"
-    rewritten_sd = f"{stdev(rewritten):.6f}" if len(rewritten) > 1 else "n/a"
-    scaled_delta = f"{delta / null_sd:+.6f}" if null_sd else "n/a"
+    original_sd = f'{stdev(original):.6f}' if len(original) > 1 else 'n/a'
+    rewritten_sd = f'{stdev(rewritten):.6f}' if len(rewritten) > 1 else 'n/a'
+    scaled_delta = f'{delta / null_sd:+.6f}' if null_sd else 'n/a'
     click.echo(
-        f"{label:<33} {len(original):>6} {fmean(original):>13.6f} {original_sd:>12} "
-        f"{fmean(rewritten):>13.6f} {rewritten_sd:>12} {delta:>13.6f} "
-        f"{null_sd:>10.6f} {scaled_delta:>12}"
+        f'{label:<33} {len(original):>6} {fmean(original):>13.6f} {original_sd:>12} '
+        f'{fmean(rewritten):>13.6f} {rewritten_sd:>12} {delta:>13.6f} '
+        f'{null_sd:>10.6f} {scaled_delta:>12}'
     )
 
 
@@ -145,37 +145,37 @@ def report_power_table(
         required_count: Callable[[float], int | None], sentences_per_observation: int
 ) -> None:
     show_pairs = sentences_per_observation == 2
-    header = f"{'Target power':<14} {'Required sentences':>18}"
+    header = f'{'Target power':<14} {'Required sentences':>18}'
     if show_pairs:
-        header += f" {'Required pairs':>16}"
+        header += f' {'Required pairs':>16}'
     click.echo(header)
     for target in (0.80, 0.90, 0.95, 0.99):
         observations = required_count(target)
-        sentences = observations * sentences_per_observation if observations is not None else "n/a"
-        row = f"{target:<14.0%} {sentences:>18}"
+        sentences = observations * sentences_per_observation if observations is not None else 'n/a'
+        row = f'{target:<14.0%} {sentences:>18}'
         if show_pairs:
-            row += f" {observations if observations is not None else 'n/a':>16}"
+            row += f' {observations if observations is not None else 'n/a':>16}'
         click.echo(row)
 
 
 def report_paired_power(
         deltas: list[float], mean_delta: float, sentences_per_observation: int, alpha: float
 ) -> None:
-    click.echo(f"\nPaired improvement power (original vs. rewrite, two-sided t-test, alpha = {alpha})")
+    click.echo(f'\nPaired improvement power (original vs. rewrite, two-sided t-test, alpha = {alpha})')
     if len(deltas) < 2:
-        click.echo("Required sentence counts are unavailable with fewer than two score differences.")
+        click.echo('Required sentence counts are unavailable with fewer than two score differences.')
         return
 
     delta_sd = stdev(deltas)
-    click.echo(f"SD of paired differences = {delta_sd:.6f}")
+    click.echo(f'SD of paired differences = {delta_sd:.6f}')
     if delta_sd == 0:
-        click.echo("Required sentence counts are unavailable with zero variance in paired differences.")
+        click.echo('Required sentence counts are unavailable with zero variance in paired differences.')
         return
 
     effect = mean_delta / delta_sd
-    click.echo(f"Standardized paired effect (d_z) = {effect:+.6f}")
+    click.echo(f'Standardized paired effect (d_z) = {effect:+.6f}')
     if effect == 0:
-        click.echo("A zero mean difference has no finite sample size for these power targets.")
+        click.echo('A zero mean difference has no finite sample size for these power targets.')
         return
 
     magnitude = abs(effect)
@@ -189,18 +189,18 @@ def report_paired_power(
 def report_detection_power(
         scores: list[float], null_sd: float, sentences_per_observation: int, alpha: float
 ) -> None:
-    click.echo(f"\nBlind detection power (rewrite vs. zero, one-sided z-test, alpha = {alpha})")
+    click.echo(f'\nBlind detection power (rewrite vs. zero, one-sided z-test, alpha = {alpha})')
     if len(scores) < 2 or not null_sd:
-        click.echo("Required sentence counts need at least two scores and positive null variance.")
+        click.echo('Required sentence counts need at least two scores and positive null variance.')
         return
 
     mean = fmean(scores)
     observed_sd = stdev(scores)
     if mean <= 0 or not observed_sd:
-        click.echo("Required sentence counts need a positive mean rewrite score and positive score variance.")
+        click.echo('Required sentence counts need a positive mean rewrite score and positive score variance.')
         return
 
-    click.echo(f"Null SD per detection score = {null_sd:.6f}")
+    click.echo(f'Null SD per detection score = {null_sd:.6f}')
 
     def required_count(target: float) -> int | None:
         estimate = normal_sample_size_one_tail(
@@ -232,7 +232,7 @@ def select_ordinary(sentences: list[Sentence], dimensions: int) -> Selection:
         original_scores.append(math.sumprod(sentence.original, sentence.direction))
         rewritten_scores.append(scores[selected])
     null_sd = 1 / math.sqrt(dimensions)
-    return Selection("Sentence / ordinary", indexes, original_scores, rewritten_scores, null_sd, null_sd)
+    return Selection('Sentence / ordinary', indexes, original_scores, rewritten_scores, null_sd, null_sd)
 
 
 def select_contrastive(sentences: list[Sentence], dimensions: int) -> Selection:
@@ -258,7 +258,7 @@ def select_contrastive(sentences: list[Sentence], dimensions: int) -> Selection:
     null_sd = math.sqrt(fmean(null_variances)) if null_variances else 0.0
     rewrite_null_sd = math.sqrt(fmean(rewrite_null_variances)) if rewrite_null_variances else 0.0
     return Selection(
-        "Contrast pair / contrastive", indexes, original_scores, rewritten_scores,
+        'Contrast pair / contrastive', indexes, original_scores, rewritten_scores,
         null_sd, rewrite_null_sd,
     )
 
@@ -267,48 +267,48 @@ def report_detection(
         scores: list[float], null_sd: float, method: str, seed: int, alpha: float
 ) -> None:
     mean = fmean(scores)
-    sample_sd = f"{stdev(scores):.6f}" if len(scores) > 1 else "n/a"
+    sample_sd = f'{stdev(scores):.6f}' if len(scores) > 1 else 'n/a'
     null_mean_sd = null_sd / math.sqrt(len(scores))
-    unit_label = "sentence" if method == "ordinary" else "pair"
-    click.echo(f"Method = {method}, seed = {seed}")
-    click.echo(f"Scored {unit_label} count = {len(scores)}")
-    click.echo(f"Mean score = {mean:.6f}")
-    click.echo(f"Sample score SD = {sample_sd}")
-    click.echo("Null mean score = 0")
-    click.echo(f"Null SD of the mean = {null_mean_sd:.6f}")
-    click.echo(f"Alpha = {alpha}")
+    unit_label = 'sentence' if method == 'ordinary' else 'pair'
+    click.echo(f'Method = {method}, seed = {seed}')
+    click.echo(f'Scored {unit_label} count = {len(scores)}')
+    click.echo(f'Mean score = {mean:.6f}')
+    click.echo(f'Sample score SD = {sample_sd}')
+    click.echo('Null mean score = 0')
+    click.echo(f'Null SD of the mean = {null_mean_sd:.6f}')
+    click.echo(f'Alpha = {alpha}')
     if null_mean_sd:
         z_score = mean / null_mean_sd
         p_value = 0.5 * math.erfc(z_score / math.sqrt(2))
-        click.echo(f"Z-score = {z_score:+.6f}")
-        click.echo(f"One-sided p-value (normal approximation) = {p_value:.6g}")
-        click.echo(f"Reject the null hypothesis = {'yes' if p_value <= alpha else 'no'}")
+        click.echo(f'Z-score = {z_score:+.6f}')
+        click.echo(f'One-sided p-value (normal approximation) = {p_value:.6g}')
+        click.echo(f'Reject the null hypothesis = {'yes' if p_value <= alpha else 'no'}')
     else:
-        click.echo("Z-score and p-value are unavailable with zero null variance.")
+        click.echo('Z-score and p-value are unavailable with zero null variance.')
 
 
 def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> None:
     if len(deltas) < 2:
-        click.echo("Paired t-test requires at least two score differences.")
+        click.echo('Paired t-test requires at least two score differences.')
         return
     delta_sd = stdev(deltas)
     if not delta_sd:
-        click.echo("Paired t-test is unavailable with zero variance in paired differences.")
+        click.echo('Paired t-test is unavailable with zero variance in paired differences.')
         return
 
     degrees_of_freedom = len(deltas) - 1
     statistic = mean_delta / (delta_sd / math.sqrt(len(deltas)))
     p_value = 2 * t.sf(abs(statistic), degrees_of_freedom)
-    click.echo(f"T-statistic = {statistic:+.6f} (df = {degrees_of_freedom})")
-    click.echo(f"Two-sided p-value = {p_value:.6g}")
-    click.echo(f"Reject equal mean scores = {'yes' if p_value <= alpha else 'no'}")
+    click.echo(f'T-statistic = {statistic:+.6f} (df = {degrees_of_freedom})')
+    click.echo(f'Two-sided p-value = {p_value:.6g}')
+    click.echo(f'Reject equal mean scores = {'yes' if p_value <= alpha else 'no'}')
 
 
 def report_embedding(selection: Selection, unpaired: bool, method: str, seed: int, alpha: float) -> None:
     if selection.original_scores:
-        click.echo("Blind detection (rewrite vs. theoretical null, one-sided one-sample z-test)")
+        click.echo('Blind detection (rewrite vs. theoretical null, one-sided one-sample z-test)')
         report_detection(selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha)
-        sentences_per_observation = 1 if method == "ordinary" else 2
+        sentences_per_observation = 1 if method == 'ordinary' else 2
         report_detection_power(
             selection.rewritten_scores, selection.rewrite_null_sd, sentences_per_observation, alpha
         )
@@ -318,11 +318,11 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
             for old, new in zip(selection.original_scores, selection.rewritten_scores, strict=True)
         ]
         mean_delta = fmean(deltas)
-        click.echo(f"\nPaired comparison (rewrite vs. original, two-sided paired t-test, alpha = {alpha})")
+        click.echo(f'\nPaired comparison (rewrite vs. original, two-sided paired t-test, alpha = {alpha})')
         click.echo(
-            f"{'Score / selection':<33} {'Count':>6} {'Original mean':>13} {'Original SD':>12} "
-            f"{'Rewrite mean':>13} {'Rewrite SD':>12} {'Mean delta':>13} "
-            f"{'Null SD':>10} {'Delta / SD':>12}"
+            f'{'Score / selection':<33} {'Count':>6} {'Original mean':>13} {'Original SD':>12} '
+            f'{'Rewrite mean':>13} {'Rewrite SD':>12} {'Mean delta':>13} '
+            f'{'Null SD':>10} {'Delta / SD':>12}'
         )
         report_row(
             selection.label, selection.original_scores, selection.rewritten_scores,
@@ -331,9 +331,9 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
         report_paired_test(deltas, mean_delta, alpha)
         report_paired_power(deltas, mean_delta, sentences_per_observation, alpha)
     else:
-        click.echo("No complete sentence pairs to score.")
+        click.echo('No complete sentence pairs to score.')
     if unpaired:
-        click.echo("The final unpaired sentence was copied unchanged.")
+        click.echo('The final unpaired sentence was copied unchanged.')
 
 
 def sentence_spans(segmenter: pysbd.Segmenter, text: str) -> list[TextSpan]:
@@ -359,7 +359,7 @@ def render_rewrites(
         offset += len(rewrite)
         cursor = end
     parts.append(text[cursor:])
-    return "".join(parts), bounds
+    return ''.join(parts), bounds
 
 
 def choose_rewrites(
@@ -368,7 +368,7 @@ def choose_rewrites(
 ) -> tuple[str, Selection]:
     segmenter = pysbd.Segmenter(language=language, char_span=True)
     originals = [span.sent.strip() for span in spans]
-    select = select_ordinary if method == "ordinary" else select_contrastive
+    select = select_ordinary if method == 'ordinary' else select_contrastive
     discarded = 0
     while True:
         selection = select(embedded, dimensions)
@@ -380,7 +380,7 @@ def choose_rewrites(
         actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
         if actual == expected:
             if discarded:
-                click.echo(f"Skipped {discarded} candidates to preserve sentence boundaries.", err=True)
+                click.echo(f'Skipped {discarded} candidates to preserve sentence boundaries.', err=True)
             return rendered, selection
 
         mismatched = set(expected) - set(actual)
@@ -389,7 +389,7 @@ def choose_rewrites(
             if expected[index] in mismatched and rewrite != originals[index]
         ]
         if not affected:
-            raise click.ClickException("Could not preserve sentence boundaries in the rewritten text.")
+            raise click.ClickException('Could not preserve sentence boundaries in the rewritten text.')
         for index in affected:
             selected = selection.indexes[index]
             paraphrases[index].pop(selected)
@@ -402,17 +402,17 @@ def choose_rewrites(
 
 def read_sentences(text_file: Path, language: str) -> tuple[str, list[TextSpan]]:
     try:
-        with text_file.open(encoding="utf-8-sig", newline="") as source:
+        with text_file.open(encoding='utf-8-sig', newline='') as source:
             text = source.read()
     except (OSError, UnicodeError) as exc:
-        raise click.ClickException(f"Could not read {text_file}: {exc}") from exc
+        raise click.ClickException(f'Could not read {text_file}: {exc}') from exc
     try:
         segmenter = pysbd.Segmenter(language=language, char_span=True)
     except ValueError as exc:
-        raise click.BadParameter(str(exc), param_hint="--language") from exc
+        raise click.BadParameter(str(exc), param_hint='--language') from exc
     spans = sentence_spans(segmenter, text)
     if not spans:
-        raise click.ClickException("The input contains no sentences.")
+        raise click.ClickException('The input contains no sentences.')
     return text, spans
 
 
@@ -420,63 +420,63 @@ def read_api_key(api_key_file: Path | None) -> str | None:
     if api_key_file is None:
         return None
     try:
-        api_key = api_key_file.read_text(encoding="utf-8-sig").strip()
+        api_key = api_key_file.read_text(encoding='utf-8-sig').strip()
     except (OSError, UnicodeError) as exc:
         raise click.BadParameter(
-            "Could not read the key file as UTF-8.", param_hint="--api-key"
+            'Could not read the key file as UTF-8.', param_hint='--api-key'
         ) from exc
     if not api_key:
-        raise click.BadParameter("The key file is empty.", param_hint="--api-key")
+        raise click.BadParameter('The key file is empty.', param_hint='--api-key')
     return api_key
 
 
 def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
-    key = api_key or os.environ.get("OPENAI_API_KEY")
+    key = api_key or os.environ.get('OPENAI_API_KEY')
     if endpoint and not key:
         # The SDK requires a credential; remove its header before sending requests.
         def remove_authorization(request):
-            request.headers.pop("Authorization", None)
+            request.headers.pop('Authorization', None)
 
         return OpenAI(
-            api_key="not-needed", base_url=endpoint,
-            http_client=DefaultHttpxClient(event_hooks={"request": [remove_authorization]}),
+            api_key='not-needed', base_url=endpoint,
+            http_client=DefaultHttpxClient(event_hooks={'request': [remove_authorization]}),
         )
     return OpenAI(api_key=key, base_url=endpoint)
 
 
 def validate_alpha(_ctx: click.Context, _param: click.Parameter, value: float) -> float:
     if not 0 < value < 1:
-        raise click.BadParameter("Must be strictly between 0 and 1.")
+        raise click.BadParameter('Must be strictly between 0 and 1.')
     return value
 
 
 def text_options(command):
-    """Options needed to score a text with the same settings in either command."""
+    '''Options needed to score a text with the same settings in either command.'''
     options = (
-        click.argument("text_file", type=click.Path(exists=True, dir_okay=False, path_type=Path)),
-        click.option("-m", "--method", type=click.Choice(["ordinary", "contrastive"]),
-                     default="contrastive", show_default=True, help="Watermark scoring method.",
+        click.argument('text_file', type=click.Path(exists=True, dir_okay=False, path_type=Path)),
+        click.option('-m', '--method', type=click.Choice(['ordinary', 'contrastive']),
+                     default='contrastive', show_default=True, help='Watermark scoring method.',
                      ),
-        click.option("-k", "--api-key", "api_key_file",
+        click.option('-k', '--api-key', 'api_key_file',
                      type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
-                     metavar="FILE",
-                     help="Read the OpenAI API key from FILE. Defaults to OPENAI_API_KEY.",
+                     metavar='FILE',
+                     help='Read the OpenAI API key from FILE. Defaults to OPENAI_API_KEY.',
                      ),
-        click.option("--endpoint", help="API base URL. Defaults to OPENAI_BASE_URL or the OpenAI endpoint."),
-        click.option("-e", "--embedding-model", default=DEFAULT_EMBEDDING_MODEL, show_default=True,
-                     help="Embedding model that supports the dimensions parameter.",
+        click.option('--endpoint', help='API base URL. Defaults to OPENAI_BASE_URL or the OpenAI endpoint.'),
+        click.option('-e', '--embedding-model', default=DEFAULT_EMBEDDING_MODEL, show_default=True,
+                     help='Embedding model that supports the dimensions parameter.',
                      ),
-        click.option("--no-batch", is_flag=True, help="Use immediate requests instead of the Batch API."),
-        click.option("-d", "--dimensions", type=click.IntRange(min=1), default=128, show_default=True,
-                     help="Dimension of the embeddings and random vectors.",
+        click.option('--no-batch', is_flag=True, help='Use immediate requests instead of the Batch API.'),
+        click.option('-d', '--dimensions', type=click.IntRange(min=1), default=128, show_default=True,
+                     help='Dimension of the embeddings and random vectors.',
                      ),
-        click.option("-l", "--language", default="en", show_default=True,
-                     help="PySBD sentence segmentation language code.",
+        click.option('-l', '--language', default='en', show_default=True,
+                     help='PySBD sentence segmentation language code.',
                      ),
-        click.option("-s", "--seed", type=int, default=42, show_default=True,
-                     help="Seed for the random vectors."),
-        click.option("-a", "--alpha", type=float, default=0.01, show_default=True, callback=validate_alpha,
-                     help="Significance level for power analysis or detection.",
+        click.option('-s', '--seed', type=int, default=42, show_default=True,
+                     help='Seed for the random vectors.'),
+        click.option('-a', '--alpha', type=float, default=0.01, show_default=True, callback=validate_alpha,
+                     help='Significance level for power analysis or detection.',
                      ),
     )
     for option in reversed(options):
@@ -486,28 +486,28 @@ def text_options(command):
 
 @click.group()
 def main() -> None:
-    """Embed or detect a watermark in a UTF-8 text file."""
+    '''Embed or detect a watermark in a UTF-8 text file.'''
 
 
 @main.command()
 @text_options
 @click.option(
-    "-o", "--output-file", type=click.Path(dir_okay=False, writable=True, path_type=Path),
-    default="watermarked.txt", show_default=True, help="Write the selected paraphrases to FILE.",
-    metavar="FILE",
+    '-o', '--output-file', type=click.Path(dir_okay=False, writable=True, path_type=Path),
+    default='watermarked.txt', show_default=True, help='Write the selected paraphrases to FILE.',
+    metavar='FILE',
 )
 @click.option(
-    "-p", "--paraphrase-model",
+    '-p', '--paraphrase-model',
     default=DEFAULT_MODEL, show_default=True,
-    help="Paraphrase model with Structured Outputs support.",
+    help='Paraphrase model with Structured Outputs support.',
 )
 @click.option(
-    "-c", "--candidates", type=click.IntRange(min=1), default=10, show_default=True,
-    help="Number of paraphrases per sentence.",
+    '-c', '--candidates', type=click.IntRange(min=1), default=10, show_default=True,
+    help='Number of paraphrases per sentence.',
 )
 @click.option(
-    "-j", "--n-jobs", type=click.IntRange(min=1), default=4, show_default=True,
-    help="Maximum simultaneous paraphrasing requests with --no-batch.",
+    '-j', '--n-jobs', type=click.IntRange(min=1), default=4, show_default=True,
+    help='Maximum simultaneous paraphrasing requests with --no-batch.',
 )
 def embed(
         text_file: Path,
@@ -525,9 +525,9 @@ def embed(
         alpha: float,
         no_batch: bool,
 ) -> None:
-    """Watermark TEXT_FILE and report the change in scores."""
+    '''Watermark TEXT_FILE and report the change in scores.'''
     text, spans = read_sentences(text_file, language)
-    unpaired = method == "contrastive" and len(spans) % 2 == 1
+    unpaired = method == 'contrastive' and len(spans) % 2 == 1
     scored_spans = spans[:-1] if unpaired else spans
     sentences = [span.sent.strip() for span in scored_spans]
     api_key = read_api_key(api_key_file)
@@ -537,11 +537,11 @@ def embed(
                 output_file.samefile(path) for path in (text_file, api_key_file) if path is not None
         ):
             raise click.BadParameter(
-                "Choose an output file distinct from the input and API key files.",
-                param_hint="--output-file",
+                'Choose an output file distinct from the input and API key files.',
+                param_hint='--output-file',
             )
     except OSError as exc:
-        raise click.ClickException(f"Could not check output file {output_file}: {exc}") from exc
+        raise click.ClickException(f'Could not check output file {output_file}: {exc}') from exc
 
     rng = random.Random(seed)
     embedded = []
@@ -568,10 +568,10 @@ def embed(
         text, spans, embedded, paraphrases, method, dimensions, language
     )
     try:
-        with click.open_file(output_file.absolute(), "wb", atomic=True) as destination:
-            destination.write(rendered.encode("utf-8"))
+        with click.open_file(output_file.absolute(), 'wb', atomic=True) as destination:
+            destination.write(rendered.encode('utf-8'))
     except OSError as exc:
-        raise click.ClickException(f"Could not write {output_file}: {exc}") from exc
+        raise click.ClickException(f'Could not write {output_file}: {exc}') from exc
 
     report_embedding(selection, unpaired, method, seed, alpha)
 
@@ -590,13 +590,13 @@ def detect(
         alpha: float,
         no_batch: bool,
 ) -> None:
-    """Measure watermark alignment in TEXT_FILE."""
+    '''Measure watermark alignment in TEXT_FILE.'''
     _, spans = read_sentences(text_file, language)
-    unpaired = method == "contrastive" and len(spans) % 2 == 1
+    unpaired = method == 'contrastive' and len(spans) % 2 == 1
     if unpaired:
         spans.pop()
     if not spans:
-        click.echo("No complete sentence pairs to score.")
+        click.echo('No complete sentence pairs to score.')
         return
 
     sentences = [span.sent.strip() for span in spans]
@@ -609,7 +609,7 @@ def detect(
 
     rng = random.Random(seed)
     directions = (random_direction(rng, dimensions) for _ in sentences)
-    if method == "ordinary":
+    if method == 'ordinary':
         scores = [
             math.sumprod(vector, direction)
             for vector, direction in zip(vectors, directions, strict=True)
@@ -628,7 +628,7 @@ def detect(
 
     report_detection(scores, null_sd, method, seed, alpha)
     if unpaired:
-        click.echo("The final unpaired sentence was excluded from detection.")
+        click.echo('The final unpaired sentence was excluded from detection.')
 
 
 register_batch_commands(main, embed, detect)
