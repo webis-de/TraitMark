@@ -8,6 +8,7 @@ from posthoc_watermarking.detection import detection_statistics, render_detectio
 class DetectionTests(unittest.TestCase):
     def test_structured_statistics_render_in_existing_console_format(self):
         result = detection_statistics([.1, .3], .5, 'ordinary', 42, .01, True)
+        self.assertIs(result['two_sided'], True)
         self.assertEqual(result['score_unit'], 'sentence')
         self.assertEqual(result['count'], 2)
         self.assertAlmostEqual(result['mean_score'], .2)
@@ -24,7 +25,7 @@ class DetectionTests(unittest.TestCase):
             'Null SD of the mean = 0.353553\n'
             'Alpha = 0.01\n'
             'Z-score = +0.565685\n'
-            'One-sided p-value (normal approximation) = 0.285804\n'
+            'Two-sided p-value (normal approximation) = 0.571608\n'
             'Reject the null hypothesis = no\n'
             'The final unpaired sentence was excluded from detection.\n'
         )

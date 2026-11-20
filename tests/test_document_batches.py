@@ -452,8 +452,8 @@ class DocumentBatchTests(unittest.TestCase):
         summary = result.output.split('Detection summary')[1]
         for line in ('Documents processed = 4', 'Documents with scores = 3',
                      'Documents with estimable tests = 2', 'Documents without an estimable test = 2',
-                     'Total scored pair count = 6', 'Null hypotheses rejected = 1/2 (50.0%)',
-                     'Null hypotheses not rejected = 1'):
+                     'Total scored pair count = 6', 'Null hypotheses rejected = 2/2 (100.0%)',
+                     'Null hypotheses not rejected = 0'):
             self.assertIn(line, summary)
         # These are per-document means [-1, 0, 1], rather than concatenated scores.
         score_row = next(line for line in summary.splitlines() if line.startswith('Mean score'))
@@ -478,7 +478,7 @@ class DocumentBatchTests(unittest.TestCase):
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
         callback.assert_called_once()
-        self.assertIn('Null hypotheses rejected = 1/2 (50.0%)', result.output)
+        self.assertIn('Null hypotheses rejected = 2/2 (100.0%)', result.output)
         self.assertIn('Documents processed = 2', result.output)
 
     def test_detection_summary_resumes_legacy_checkpoint(self):

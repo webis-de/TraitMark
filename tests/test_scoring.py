@@ -85,7 +85,7 @@ class ScoringTests(unittest.TestCase):
         output = capture(c.report_detection, scores, .5, 'ordinary', 42, .05)
         z = .4 / (.5 / math.sqrt(3))
         self.assertIn(f'Z-score = {z:+.6f}', output)
-        self.assertIn(f'= {norm.sf(z):.6g}', output)
+        self.assertIn(f'= {2 * norm.sf(z):.6g}', output)
         self.assertIn('Reject the null hypothesis = no', output)
         self.assertIn('= yes', capture(c.report_detection, [10, 11], .1, 'contrastive', 42, .05))
         self.assertIn('zero null variance', capture(c.report_detection, [0], 0, 'ordinary', 42, .05))
@@ -113,7 +113,7 @@ class ScoringTests(unittest.TestCase):
         output = capture(c.report_paired_power, [.1, .3, .5], .3, 2, .05)
         self.assertIn('Required pairs', output)
         for scores, null_sd in (([1], 1), ([1, 2], 0), ([-1, -2], 1), ([1, 1], 1)):
-            self.assertIn('Required sentence counts need', capture(c.report_detection_power, scores, null_sd, 1, .05))
+            self.assertIn('Required sentence counts need', capture(c.report_detection_power, scores, null_sd, 1, .05, False))
         with patch.object(c, 'normal_sample_size_one_tail', side_effect=[1.2, float('inf'), .1, 4.]):
             output = capture(c.report_detection_power, [.1, .3, .5], .2, 1, .05)
         self.assertIn('n/a', output)

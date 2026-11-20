@@ -31,6 +31,25 @@ class TwoSidedTests(unittest.TestCase):
         self.assertTrue(missing['two_sided'])
         self.assertIsNone(missing['p_value'])
 
+    def test_two_sided_statistics_are_default_and_one_sided_remains_explicit(self):
+        for sign in (1, -1):
+            scores = [sign * .3, sign * .5]
+            default = detection_statistics(scores, .2, 'ordinary', 42, .01)
+            self.assertTrue(default['two_sided'])
+            self.assertAlmostEqual(default['p_value'], 2 * norm.sf(abs(default['z_score'])))
+            one_sided = detection_statistics(scores, .2, 'ordinary', 42, .01, two_sided=False)
+            self.assertFalse(one_sided['two_sided'])
+            self.assertAlmostEqual(one_sided['p_value'], norm.sf(one_sided['z_score']))
+            self.assertEqual(one_sided['rejected'], sign > 0)
+
+    def test_one_sided_power_uses_full_alpha(self):
+        with patch.object(c, 'normal_sample_size_one_tail', return_value=10.) as estimate, \
+             redirect_stdout(io.StringIO()) as output:
+            c.report_detection_power([.1, .2, .3], .5, 2, .01, two_sided=False)
+        self.assertIn('one-sided z-test', output.getvalue())
+        self.assertEqual(estimate.call_count, 4)
+        self.assertAlmostEqual(estimate.call_args.kwargs['alpha'], .01)
+
     def test_negative_selection_and_boundary_filtering_preserve_input_candidates(self):
         text = 'Original.'
         candidates = [['Bad. Extra.', 'Negative.', 'Positive.']]
@@ -63,62 +82,65 @@ class TwoSidedTests(unittest.TestCase):
     def test_embed_detect_agree_for_both_methods_and_single_or_many_input(self):
         for method in ('ordinary', 'contrastive'):
             for many in (False, True):
-                with self.subTest(method=method, many=many), TemporaryDirectory() as temporary:
-                    root = Path(temporary)
-                    source = root / ('input.jsonl' if many else 'input.txt')
-                    output = root / ('output.jsonl' if many else 'output.txt')
-                    text = 'First. Second.'
-                    source.write_text(json.dumps({'id': 'doc', 'text': text}) + '\n' if many else text)
-                    vectors = {
-                        'First.': (0., 1.), 'Second.': (0., -1.),
-                        'First plus.': (.2, math.sqrt(.96)), 'First minus.': (-.9, math.sqrt(.19)),
-                        'Second plus.': (0., -1.), 'Second minus.': (.9, math.sqrt(.19)),
-                    }
-                    def embeddings(client, texts, *args, **kwargs):
-                        return [vectors[item] for item in texts]
-                    arguments = ['--no-batch', '--method', method, '-d', '2']
-                    embed_args = (['embed-many', str(source), str(output)] if many
-                                  else ['embed', str(source), '-o', str(output)])
-                    with patch.object(c, 'api_client', side_effect=lambda *args: nullcontext(None)), \
-                         patch.object(c, 'generate_paraphrases', return_value=[
-                             ['First plus.', 'First minus.'], ['Second plus.', 'Second minus.']]) as generate, \
-                         patch.object(c, 'embed_vectors', side_effect=embeddings):
-                        with patch.object(c, 'random_direction', side_effect=[(1., 0.), (-1., 0.)]):
-                            embedded = CliRunner().invoke(c.main, embed_args + arguments + ['-c', '2'])
-                        self.assertEqual(embedded.exit_code, 0, embedded.output)
-                        generate.assert_called_once()
-                        rewritten = json.loads(output.read_text())['text'] if many else output.read_text()
-                        self.assertEqual(rewritten, 'First minus. Second minus.')
-                        if many:
-                            reports = root / 'reports.jsonl'
-                            detect_args = ['detect-many', str(output), str(reports)]
-                        else:
-                            detect_args = ['detect', str(output)]
-                        with patch.object(c, 'random_direction', side_effect=[(1., 0.), (-1., 0.)]):
-                            detected = CliRunner().invoke(c.main, detect_args + arguments)
-                        self.assertEqual(detected.exit_code, 0, detected.output)
-                        self.assertIn('Two-sided p-value', detected.output)
-                        z_line = next(line for line in detected.output.splitlines() if line.startswith('Z-score ='))
-                        p_line = next(line for line in detected.output.splitlines() if line.startswith('Two-sided p-value'))
-                        self.assertIn(z_line, embedded.output)
-                        self.assertIn(p_line, embedded.output)
-                        self.assertLess(float(z_line.split(' = ')[1]), 0)
-                        if many:
-                            record = json.loads(reports.read_text())
-                            self.assertIs(record['two_sided'], True)
-                            self.assertEqual(record['id'], 'doc')
-                            self.assertIn('Test alternative = two-sided', detected.output)
+                for one_sided in (False, True):
+                    with self.subTest(method=method, many=many, one_sided=one_sided), TemporaryDirectory() as temporary:
+                        root = Path(temporary)
+                        source = root / ('input.jsonl' if many else 'input.txt')
+                        output = root / ('output.jsonl' if many else 'output.txt')
+                        text = 'First. Second.'
+                        source.write_text(json.dumps({'id': 'doc', 'text': text}) + '\n' if many else text)
+                        vectors = {
+                            'First.': (0., 1.), 'Second.': (0., -1.),
+                            'First plus.': (.2, math.sqrt(.96)), 'First minus.': (-.9, math.sqrt(.19)),
+                            'Second plus.': (0., -1.), 'Second minus.': (.9, math.sqrt(.19)),
+                        }
+                        def embeddings(client, texts, *args, **kwargs):
+                            return [vectors[item] for item in texts]
+                        arguments = ['--no-batch', '--method', method, '-d', '2'] + (['--one-sided'] if one_sided else [])
+                        embed_args = (['embed-many', str(source), str(output)] if many
+                                      else ['embed', str(source), '-o', str(output)])
+                        with patch.object(c, 'api_client', side_effect=lambda *args: nullcontext(None)), \
+                             patch.object(c, 'generate_paraphrases', return_value=[
+                                 ['First plus.', 'First minus.'], ['Second plus.', 'Second minus.']]) as generate, \
+                             patch.object(c, 'embed_vectors', side_effect=embeddings):
+                            with patch.object(c, 'random_direction', side_effect=[(1., 0.), (-1., 0.)]):
+                                embedded = CliRunner().invoke(c.main, embed_args + arguments + ['-c', '2'])
+                            self.assertEqual(embedded.exit_code, 0, embedded.output)
+                            generate.assert_called_once()
+                            rewritten = json.loads(output.read_text())['text'] if many else output.read_text()
+                            self.assertEqual(rewritten, 'First plus. Second plus.' if one_sided else 'First minus. Second minus.')
+                            if many:
+                                reports = root / 'reports.jsonl'
+                                detect_args = ['detect-many', str(output), str(reports)]
+                            else:
+                                detect_args = ['detect', str(output)]
+                            with patch.object(c, 'random_direction', side_effect=[(1., 0.), (-1., 0.)]):
+                                detected = CliRunner().invoke(c.main, detect_args + arguments)
+                            self.assertEqual(detected.exit_code, 0, detected.output)
+                            alternative = 'One-sided' if one_sided else 'Two-sided'
+                            self.assertIn(f'{alternative} p-value', detected.output)
+                            z_line = next(line for line in detected.output.splitlines() if line.startswith('Z-score ='))
+                            p_line = next(line for line in detected.output.splitlines() if line.startswith(f'{alternative} p-value'))
+                            self.assertIn(z_line, embedded.output)
+                            self.assertIn(p_line, embedded.output)
+                            self.assertEqual(float(z_line.split(' = ')[1]) > 0, one_sided)
+                            if many:
+                                record = json.loads(reports.read_text())
+                                self.assertIs(record['two_sided'], not one_sided)
+                                self.assertEqual(record['id'], 'doc')
+                                if not one_sided:
+                                    self.assertIn('Test alternative = two-sided', detected.output)
 
     def test_two_sided_power_accepts_negative_effect_and_uses_half_alpha(self):
         with patch.object(c, 'normal_sample_size_one_tail', return_value=10.) as estimate, \
              redirect_stdout(io.StringIO()) as output:
-            c.report_detection_power([-.1, -.2, -.3], .5, 2, .01, two_sided=True)
+            c.report_detection_power([-.1, -.2, -.3], .5, 2, .01)
         self.assertIn('two-sided z-test', output.getvalue())
         self.assertEqual(estimate.call_count, 4)
         self.assertAlmostEqual(estimate.call_args.kwargs['diff'], .2)
         self.assertEqual(estimate.call_args.kwargs['alpha'], .005)
 
-    def test_two_sided_mode_is_inherited_by_all_commands(self):
+    def test_one_sided_override_is_inherited_by_all_commands(self):
         for command in ('embed', 'detect', 'embed-many', 'detect-many'):
             result = CliRunner().invoke(c.main, [command, '--help'])
             self.assertEqual(result.exit_code, 0)
