@@ -57,7 +57,7 @@ class ParaphrasingTests(unittest.TestCase):
         self.assertEqual(peak, 3)
         self.assertEqual(client.responses.create.call_count, 9)
         for call in client.responses.create.call_args_list:
-            self.assertEqual(call.kwargs['reasoning'], {'effort': 'none'})
+            self.assertEqual(call.kwargs['reasoning'], {'effort': 'low'})
 
     def test_empty_sequential_and_invalid_jobs(self):
         self.assertEqual(p.generate_paraphrases(None, [], 'model', 1, no_batch=True), [])
@@ -87,7 +87,7 @@ class ParaphrasingTests(unittest.TestCase):
             self.assertEqual(schema['schema']['properties']['paraphrases']['maxItems'], 2)
             self.assertEqual(requests[1].body['input'], 'two')
             for request in requests:
-                self.assertEqual(request.body['reasoning'], {'effort': 'none'})
+                self.assertEqual(request.body['reasoning'], {'effort': 'low'})
             return [parse(response(['a', 'b']), 1) for _ in requests]
         with patch.object(p, 'run_batches', side_effect=run):
             self.assertEqual(p.generate_paraphrases(None, ['one', 'two'], 'model', 2), [['a', 'b'], ['a', 'b']])
@@ -134,3 +134,24 @@ class ParaphrasingTests(unittest.TestCase):
             result = p.generate_paraphrases(client, ['Original.'], 'model', 1, no_batch=True)
         self.assertEqual(result, [['Valid.']])
         self.assertEqual(client.responses.create.call_count, 3)
+
+    def test_thinking_effort_overrides_default_in_both_api_modes_and_retries(self):
+        for effort in ('none', 'high'):
+            with self.subTest(effort=effort):
+                client = MagicMock()
+                bodies = [response([]), response(['Valid.'])]
+                client.responses.create.side_effect = [NS(model_dump=lambda body=body: body) for body in bodies]
+                with patch.object(p.tqdm, 'write'):
+                    result = p.generate_paraphrases(client, ['Original.'], 'model', 1,
+                                                   no_batch=True, thinking_effort=effort)
+                self.assertEqual(result, [['Valid.']])
+                self.assertEqual(client.responses.create.call_count, 2)
+                for call in client.responses.create.call_args_list:
+                    self.assertEqual(call.kwargs['reasoning'], {'effort': effort})
+                def run(client, endpoint, stage, requests, parse):
+                    requests = list(requests)
+                    self.assertEqual(requests[0].body['reasoning'], {'effort': effort})
+                    return [parse(response(['Valid.']), 1)]
+                with patch.object(p, 'run_batches', side_effect=run):
+                    result = p.generate_paraphrases(None, ['Original.'], 'model', 1, thinking_effort=effort)
+                self.assertEqual(result, [['Valid.']])

@@ -26,11 +26,11 @@ from .batches import BatchRequest, run_batches
 MAX_PARAPHRASE_ATTEMPTS = 3
 
 
-def paraphrase_body(sentence: str, model: str, count: int) -> dict:
+def paraphrase_body(sentence: str, model: str, count: int, *, thinking_effort: str = 'low') -> dict:
     return {
         'model': model,
         'store': False,
-        'reasoning': {'effort': 'none'},
+        'reasoning': {'effort': thinking_effort},
         'instructions': (
             f'Generate {count} distinct paraphrases of the input. '
             'Preserve its language, meaning, facts, and tone. '
@@ -93,6 +93,7 @@ def parse_paraphrases(body: dict, count: int) -> list[str]:
 def generate_paraphrases(
         client: OpenAI, sentences: list[str], model: str, count: int, *, no_batch: bool = False,
         n_jobs: int = 4,
+        thinking_effort: str = 'low',
 ) -> list[list[str]]:
     if n_jobs < 1:
         raise ValueError('Number of jobs must be at least 1.')
@@ -100,7 +101,7 @@ def generate_paraphrases(
         stopped = Event()
 
         def generate(index: int, sentence: str) -> list[str]:
-            body = paraphrase_body(sentence, model, count)
+            body = paraphrase_body(sentence, model, count, thinking_effort=thinking_effort)
             try:
                 for attempt in range(1, MAX_PARAPHRASE_ATTEMPTS + 1):
                     if stopped.is_set():
@@ -171,7 +172,7 @@ def generate_paraphrases(
         return paraphrases
 
     requests = (
-        BatchRequest(f'sentence-{index}', paraphrase_body(sentence, model, count))
+        BatchRequest(f'sentence-{index}', paraphrase_body(sentence, model, count, thinking_effort=thinking_effort))
         for index, sentence in enumerate(sentences, start=1)
     )
     return run_batches(

@@ -512,6 +512,10 @@ def main() -> None:
     '-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
     help='Maximum simultaneous paraphrasing requests with --no-batch.',
 )
+@click.option(
+    '--thinking-effort', type=click.Choice(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']),
+    default='low', show_default=True, help='Paraphrasing reasoning effort; supported levels depend on the model.',
+)
 def embed(
         text_file: Path,
         method: str,
@@ -522,6 +526,7 @@ def embed(
         embedding_model: str,
         candidates: int,
         n_jobs: int,
+        thinking_effort: str,
         dimensions: int,
         language: str,
         seed: int,
@@ -558,7 +563,7 @@ def embed(
             with api_client(api_key, endpoint) as client:
                 paraphrases = generate_paraphrases(
                     client, sentences, paraphrase_model, candidates,
-                    no_batch=no_batch, n_jobs=n_jobs,
+                    no_batch=no_batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
                 )
                 texts = [
                     text

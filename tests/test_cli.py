@@ -226,3 +226,21 @@ class CliTests(unittest.TestCase):
                          ['The cat sleeps.', 'The cat sleeps.', 'The dog runs.'])
         self.assertEqual(client.responses.create.call_count, 4)
         self.assertIn('Using the original sentence', result.output)
+
+    def test_thinking_effort_option_is_forwarded_and_validated(self):
+        for command in ('embed', 'embed-many'):
+            help_result = self.runner.invoke(c.main, [command, '--help'])
+            self.assertEqual(help_result.exit_code, 0)
+            self.assertIn('--thinking-effort', help_result.output)
+        with patch.object(c, 'api_client', return_value=nullcontext(None)), \
+             patch.object(c, 'generate_paraphrases',
+                          side_effect=lambda client, texts, *args, **kw: [[text] for text in texts]) as generate, \
+             patch.object(c, 'embed_vectors',
+                          side_effect=lambda client, texts, *args, **kw: [(1., 0.)] * len(texts)):
+            result = self.invoke('embed', '-c', '1', '--thinking-effort', 'none')
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(generate.call_args.kwargs['thinking_effort'], 'none')
+        with patch.object(c, 'api_client') as client:
+            result = self.invoke('embed', '--thinking-effort', 'invalid')
+        self.assertEqual(result.exit_code, 2)
+        client.assert_not_called()

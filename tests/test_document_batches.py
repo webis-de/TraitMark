@@ -158,7 +158,7 @@ class DocumentBatchTests(unittest.TestCase):
             result = self.invoke('embed-many', source, output, '-d', '2', '-c', '1', '-j', '2')
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual((output / 'one.txt').read_text(), text)
-            self.assertEqual(generate.call_args.kwargs, {'no_batch': True, 'n_jobs': 2})
+            self.assertEqual(generate.call_args.kwargs, {'no_batch': True, 'n_jobs': 2, 'thinking_effort': 'low'})
             result = self.invoke('detect-many', output, reports, '-d', '2')
             self.assertEqual(result.exit_code, 0, result.output)
         first = (reports / 'one.txt').read_text().split('\n', 1)[1]
