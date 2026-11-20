@@ -615,7 +615,7 @@ def main() -> None:
               help='Paraphrase model with Structured Outputs support.')
 @click.option('-c', '--candidates', type=click.IntRange(min=1), default=10, show_default=True,
               help='Number of paraphrases per sentence.')
-@click.option('--beams', type=click.IntRange(min=1), default=16, show_default=True,
+@click.option('--beams', type=click.IntRange(min=1), default=5, show_default=True,
               help='Candidate sequences retained during contrastive or hybrid embedding.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
               help='Maximum simultaneous paraphrasing requests with --no-batch.')
