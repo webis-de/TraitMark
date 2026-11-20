@@ -18,13 +18,13 @@ from statistics import fmean, stdev
 
 
 def detection_statistics(scores: list[float], null_sd: float, method: str, seed: int, alpha: float,
-                         unpaired: bool = False, two_sided: bool = True, contrastive_weight: float = .5) -> dict:
+                         unpaired: bool = False, two_sided: bool = True) -> dict:
     count = len(scores)
     null_mean_sd = null_sd / math.sqrt(count) if count else None
     z_score = fmean(scores) / null_mean_sd if null_mean_sd else None
     p_value = (math.erfc(abs(z_score) / math.sqrt(2)) if two_sided
                else .5 * math.erfc(z_score / math.sqrt(2))) if z_score is not None else None
-    statistics = {
+    return {
         'method': method, 'seed': seed, 'alpha': alpha, 'two_sided': two_sided,
         'score_unit': 'sentence' if method == 'ordinary' else 'pair', 'count': count,
         'mean_score': fmean(scores) if scores else None,
@@ -34,9 +34,6 @@ def detection_statistics(scores: list[float], null_sd: float, method: str, seed:
         'rejected': p_value <= alpha if p_value is not None else None,
         'unpaired_sentence_excluded': unpaired,
     }
-    if method == 'hybrid':
-        statistics['contrastive_weight'] = contrastive_weight
-    return statistics
 
 
 def render_detection(statistics: dict) -> str:
@@ -56,8 +53,6 @@ def render_detection(statistics: dict) -> str:
         'Null mean score = 0', f'Null SD of the mean = {null_sd}',
         f'Alpha = {statistics['alpha']}',
     ]
-    if statistics['method'] == 'hybrid':
-        lines.insert(1, f'Contrastive weight (lambda) = {statistics['contrastive_weight']:g}')
     alternative = 'Two-sided' if statistics.get('two_sided', True) else 'One-sided'
     if statistics['p_value'] is not None:
         lines.extend([
@@ -102,8 +97,7 @@ def detection_statistics_from_report(report: str) -> dict | None:
 
 def complete_detection_statistics(values: dict | None, options: dict) -> dict:
     statistics = detection_statistics([], 0., options['method'], options['seed'], options['alpha'],
-                                      two_sided=options.get('two_sided', True),
-                                      contrastive_weight=options.get('contrastive_weight', .5))
+                                      two_sided=options.get('two_sided', True))
     statistics.update(values or {})
     statistics['score_unit'] = 'sentence' if statistics['method'] == 'ordinary' else 'pair'
     if statistics['null_sd'] is None and statistics['null_mean_sd'] is not None and statistics['count']:

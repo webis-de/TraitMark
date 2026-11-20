@@ -147,7 +147,7 @@ class BeamSearchTests(unittest.TestCase):
             result = CliRunner().invoke(c.main, [command, '--help'])
             self.assertNotIn('--beams', result.output)
         parameter = next(param for param in c.embed.params if param.name == 'beams')
-        self.assertEqual(parameter.default, 16)
+        self.assertEqual(parameter.default, 5)
         with TemporaryDirectory() as temporary:
             source = Path(temporary) / 'input.txt'
             source.write_text('Sentence.')

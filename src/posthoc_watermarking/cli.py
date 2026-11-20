@@ -271,68 +271,37 @@ def select_ordinary(sentences: list[Sentence], dimensions: int) -> Selection:
     return Selection('Sentence / ordinary', indexes, original_scores, rewritten_scores, null_sd, null_sd)
 
 
-def hybrid_pair_score(
-        first: Vector, second: Vector, r_first: Vector, r_second: Vector,
-        dimensions: int, contrastive_weight: float,
+def contrast_pair_score(
+        first: Vector, second: Vector, direction: Vector, dimensions: int,
 ) -> tuple[float, float]:
-    '''Pair score and null variance, including covariance of the two components.'''
     delta = difference(first, second)
-    contrastive = math.sumprod(delta, difference(r_first, r_second))
-    if contrastive_weight == 1:
-        return contrastive, contrast_null_variance(delta, dimensions)
-    half_weight = (1 - contrastive_weight) / 2
-    ordinary = (math.sumprod(first, r_first) + math.sumprod(second, r_second)) / 2
-    score = (1 - contrastive_weight) * ordinary + contrastive_weight * contrastive
-    # T = c_first dot r_first + c_second dot r_second. Random directions
-    # are independent, but ordinary and contrastive scores share those directions.
-    c_first = tuple(half_weight * a + contrastive_weight * diff for a, diff in zip(first, delta, strict=True))
-    c_second = tuple(half_weight * b - contrastive_weight * diff for b, diff in zip(second, delta, strict=True))
-    variance = (math.sumprod(c_first, c_first) + math.sumprod(c_second, c_second)) / dimensions
-    return score, variance
+    return math.sumprod(delta, direction), contrast_null_variance(delta, dimensions)
 
 
 def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 1) -> Selection:
-    return select_pairs(sentences, dimensions, 'contrastive', 1., beams)
-
-
-def select_hybrid(sentences: list[Sentence], dimensions: int, contrastive_weight: float = .5,
-                  beams: int = 1) -> Selection:
-    return select_pairs(sentences, dimensions, 'hybrid', contrastive_weight, beams)
-
-
-def select_pairs(sentences: list[Sentence], dimensions: int, method: str, contrastive_weight: float,
-                 beams: int) -> Selection:
     if beams < 1:
         raise ValueError('Beam count must be positive.')
-    if not 0 <= contrastive_weight <= 1:
-        raise ValueError('Contrastive weight must be between 0 and 1.')
     indexes, original_scores, rewritten_scores = [], [], []
     null_variances, rewrite_null_variances = [], []
-    half_weight = (1 - contrastive_weight) / 2
     for first, second in batched(sentences, 2):
         direction = difference(first.direction, second.direction)
-        first_objective = tuple(half_weight * r + contrastive_weight * diff
-                                for r, diff in zip(first.direction, direction, strict=True))
-        second_objective = tuple(half_weight * r - contrastive_weight * diff
-                                 for r, diff in zip(second.direction, direction, strict=True))
-        # The raw pair objective remains separable for every mixture weight.
+        # The pair objective adds the first projection and subtracts the second.
         best_first = max(range(len(first.candidates)),
-                         key=lambda i: math.sumprod(first.candidates[i], first_objective))
-        best_second = max(range(len(second.candidates)),
-                          key=lambda i: math.sumprod(second.candidates[i], second_objective))
+                         key=lambda i: math.sumprod(first.candidates[i], direction))
+        best_second = min(range(len(second.candidates)),
+                          key=lambda i: math.sumprod(second.candidates[i], direction))
         indexes.extend((best_first, best_second))
-        score, variance = hybrid_pair_score(first.original, second.original, first.direction,
-                                            second.direction, dimensions, contrastive_weight)
+        score, variance = contrast_pair_score(first.original, second.original, direction, dimensions)
         original_scores.append(score)
         null_variances.append(variance)
-        score, variance = hybrid_pair_score(first.candidates[best_first], second.candidates[best_second],
-                                            first.direction, second.direction, dimensions, contrastive_weight)
+        score, variance = contrast_pair_score(first.candidates[best_first], second.candidates[best_second],
+                                              direction, dimensions)
         rewritten_scores.append(score)
         rewrite_null_variances.append(variance)
     null_sd = math.sqrt(fmean(null_variances)) if null_variances else 0.
     rewrite_null_sd = math.sqrt(fmean(rewrite_null_variances)) if rewrite_null_variances else 0.
-    label = 'Contrast pair / contrastive' if method == 'contrastive' else 'Hybrid pair / hybrid'
-    selection = Selection(label, indexes, original_scores, rewritten_scores, null_sd, rewrite_null_sd)
+    selection = Selection('Contrast pair / contrastive', indexes, original_scores, rewritten_scores,
+                          null_sd, rewrite_null_sd)
     if beams == 1 or not sentences:
         return selection
 
@@ -342,11 +311,11 @@ def select_pairs(sentences: list[Sentence], dimensions: int, method: str, contra
 
     paths = [(0., 0., ())]
     for first, second in batched(sentences, 2):
+        direction = difference(first.direction, second.direction)
         options = []
         for a, first_vector in enumerate(first.candidates):
             for b, second_vector in enumerate(second.candidates):
-                score, variance = hybrid_pair_score(first_vector, second_vector, first.direction,
-                                                    second.direction, dimensions, contrastive_weight)
+                score, variance = contrast_pair_score(first_vector, second_vector, direction, dimensions)
                 options.append((a, b, score, variance))
         paths = nlargest(beams, (
             (total + score, variance + pair_variance, (*indexes, a, b))
@@ -360,8 +329,8 @@ def select_pairs(sentences: list[Sentence], dimensions: int, method: str, contra
     selection.indexes = list(best)
     scores, variances = [], []
     for (first, second), (a, b) in zip(batched(sentences, 2), batched(best, 2), strict=True):
-        score, variance = hybrid_pair_score(first.candidates[a], second.candidates[b], first.direction,
-                                            second.direction, dimensions, contrastive_weight)
+        direction = difference(first.direction, second.direction)
+        score, variance = contrast_pair_score(first.candidates[a], second.candidates[b], direction, dimensions)
         scores.append(score)
         variances.append(variance)
     selection.rewritten_scores = scores
@@ -371,10 +340,8 @@ def select_pairs(sentences: list[Sentence], dimensions: int, method: str, contra
 
 def report_detection(
         scores: list[float], null_sd: float, method: str, seed: int, alpha: float, two_sided: bool = True,
-        contrastive_weight: float = .5,
 ) -> dict:
-    statistics = detection_statistics(scores, null_sd, method, seed, alpha, two_sided=two_sided,
-                                      contrastive_weight=contrastive_weight)
+    statistics = detection_statistics(scores, null_sd, method, seed, alpha, two_sided=two_sided)
     click.echo(render_detection(statistics), nl=False)
     return statistics
 
@@ -405,10 +372,9 @@ def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> 
 
 
 def report_embedding(selection: Selection, unpaired: bool, method: str, seed: int, alpha: float,
-                     two_sided: bool = True, contrastive_weight: float = .5, skipped: int = 0) -> dict:
+                     two_sided: bool = True, skipped: int = 0) -> dict:
     statistics = {
-        'blind_detection': detection_statistics([], 0., method, seed, alpha, two_sided=two_sided,
-                                                contrastive_weight=contrastive_weight),
+        'blind_detection': detection_statistics([], 0., method, seed, alpha, two_sided=two_sided),
         'paired_comparison': None, 'original_mean': None, 'rewritten_mean': None,
         'unpaired_sentence_copied': unpaired,
     }
@@ -438,7 +404,6 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
         click.echo(f'\nBlind detection (rewrite vs. theoretical null, {alternative} one-sample z-test)')
         statistics['blind_detection'] = report_detection(
             selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha, two_sided=two_sided,
-            contrastive_weight=contrastive_weight,
         )
         report_detection_power(
             selection.rewritten_scores, selection.rewrite_null_sd, sentences_per_observation, alpha,
@@ -484,7 +449,7 @@ def render_rewrites(
 def choose_rewrites(
         text: str, spans: list[TextSpan], embedded: list[Sentence | None], paraphrases: list[list[str]],
         method: str, dimensions: int, language: str, two_sided: bool = True,
-        beams: int = 16, contrastive_weight: float = .5,
+        beams: int = 16,
 ) -> tuple[str, Selection]:
     if two_sided:
         choices = []
@@ -494,7 +459,7 @@ def choose_rewrites(
                       if item is not None else None for item in embedded]
             rendered, selection = choose_rewrites(
                 text, spans, branch, [list(items) for items in paraphrases], method, dimensions, language,
-                two_sided=False, beams=beams, contrastive_weight=contrastive_weight,
+                two_sided=False, beams=beams,
             )
             selection.original_scores = [sign * value for value in selection.original_scores]
             selection.rewritten_scores = [sign * value for value in selection.rewritten_scores]
@@ -521,8 +486,6 @@ def choose_rewrites(
     while True:
         if method == 'ordinary':
             selection = select_ordinary(scored, dimensions)
-        elif method == 'hybrid':
-            selection = select_hybrid(scored, dimensions, contrastive_weight=contrastive_weight, beams=beams)
         else:
             selection = select_contrastive(scored, dimensions, beams=beams)
         selected = dict(zip(available, selection.indexes, strict=True))
@@ -617,20 +580,12 @@ def validate_alpha(_ctx: click.Context, _param: click.Parameter, value: float) -
     return value
 
 
-def validate_contrastive_weight(_ctx: click.Context, _param: click.Parameter, value: float) -> float:
-    if not 0 <= value <= 1:
-        raise click.BadParameter('Must be a finite value between 0 and 1.')
-    return value
-
-
 def text_options(command):
     '''Options needed to score a text with the same settings in either command.'''
     options = (
         click.argument('text_file', type=click.Path(exists=True, dir_okay=False, path_type=Path)),
-        click.option('-m', '--method', type=click.Choice(['ordinary', 'contrastive', 'hybrid']),
-                     default='hybrid', show_default=True, help='Watermark scoring method.'),
-        click.option('--contrastive-weight', type=click.FloatRange(0., 1.), default=.5, show_default=True,
-                     callback=validate_contrastive_weight, help='Contrastive weight (lambda) in hybrid mode.'),
+        click.option('-m', '--method', type=click.Choice(['ordinary', 'contrastive']),
+                     default='contrastive', show_default=True, help='Watermark scoring method.'),
         click.option('-k', '--api-key', 'api_key_file',
                      type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
                      metavar='FILE', help='Read the OpenAI API key from FILE. Defaults to OPENAI_API_KEY.'),
@@ -671,7 +626,7 @@ def main() -> None:
 @click.option('-c', '--candidates', type=click.IntRange(min=1), default=10, show_default=True,
               help='Number of paraphrases per sentence.')
 @click.option('--beams', type=click.IntRange(min=1), default=5, show_default=True,
-              help='Candidate sequences retained during contrastive or hybrid embedding.')
+              help='Candidate sequences retained during contrastive embedding.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
               help='Maximum simultaneous paraphrasing requests with --no-batch.')
 @click.option('--thinking-effort', type=click.Choice(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']),
@@ -695,7 +650,6 @@ def embed(
         yes: bool = False,
         two_sided: bool = True,
         beams: int = 16,
-        contrastive_weight: float = .5,
 ) -> dict:
     '''Watermark TEXT_FILE and report the change in scores.'''
     text, spans = read_sentences(text_file, language)
@@ -753,7 +707,7 @@ def embed(
 
     rendered, selection = choose_rewrites(
         text, spans, embedded, paraphrases, method, dimensions, language, two_sided=two_sided,
-        beams=beams, contrastive_weight=contrastive_weight,
+        beams=beams,
     )
     try:
         with click.open_file(output_file.absolute(), 'wb', atomic=True) as destination:
@@ -763,7 +717,6 @@ def embed(
 
     observations = len(sentences) // (1 if method == 'ordinary' else 2)
     return report_embedding(selection, unpaired, method, seed, alpha, two_sided=two_sided,
-                            contrastive_weight=contrastive_weight,
                             skipped=observations - len(selection.original_scores))
 
 
@@ -783,7 +736,6 @@ def detect(
         yes: bool = False,
         render: bool = True,
         two_sided: bool = True,
-        contrastive_weight: float = .5,
 ) -> dict:
     '''Measure watermark alignment in TEXT_FILE.'''
     _, spans = read_sentences(text_file, language)
@@ -791,8 +743,7 @@ def detect(
     if unpaired:
         spans.pop()
     if not spans:
-        statistics = detection_statistics([], 0., method, seed, alpha, unpaired, two_sided=two_sided,
-                                          contrastive_weight=contrastive_weight)
+        statistics = detection_statistics([], 0., method, seed, alpha, unpaired, two_sided=two_sided)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
         if render:
             click.echo(render_detection(statistics), nl=False)
@@ -823,14 +774,12 @@ def detect(
         ):
             if first is None or second is None:
                 continue
-            score, variance = hybrid_pair_score(first, second, r_first, r_second, dimensions,
-                                                contrastive_weight if method == 'hybrid' else 1.)
+            score, variance = contrast_pair_score(first, second, difference(r_first, r_second), dimensions)
             scores.append(score)
             null_variances.append(variance)
         null_sd = math.sqrt(fmean(null_variances)) if null_variances else 0.
 
-    statistics = detection_statistics(scores, null_sd, method, seed, alpha, unpaired, two_sided=two_sided,
-                                      contrastive_weight=contrastive_weight)
+    statistics = detection_statistics(scores, null_sd, method, seed, alpha, unpaired, two_sided=two_sided)
     statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
     observations = len(sentences) // (1 if method == 'ordinary' else 2)
     if len(scores) != observations:

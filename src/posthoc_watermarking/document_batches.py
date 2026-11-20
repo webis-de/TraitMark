@@ -100,15 +100,12 @@ def report_statistic_table(rows: list[dict], fields: tuple[tuple[str, str], ...]
 
 
 def report_detection_summary(statistics: list[dict | None], method: str, alpha: float,
-                             title: str = 'Detection summary', two_sided: bool = True,
-                             contrastive_weight: float = .5) -> None:
+                             title: str = 'Detection summary', two_sided: bool = True) -> None:
     scored = [item for item in statistics if item is not None and item['count'] > 0]
     tested = [item for item in scored if item['p_value'] is not None]
     rejected = sum(item['rejected'] for item in tested)
     click.echo(f'\n{title}')
     click.echo(f'Method = {method}, alpha = {alpha}')
-    if method == 'hybrid':
-        click.echo(f'Contrastive weight (lambda) = {contrastive_weight:g}')
     if two_sided:
         click.echo('Test alternative = two-sided')
     click.echo(f'Documents processed = {len(statistics)}')
@@ -142,7 +139,7 @@ def restore_embedding_statistics(saved: str | None, report: str, options: dict) 
         'unpaired_sentence_copied': 'The final unpaired sentence was copied unchanged.' in report,
     }
     for line in report.splitlines():
-        if line.startswith(('Sentence / ordinary', 'Contrast pair / contrastive', 'Hybrid pair / hybrid')):
+        if line.startswith(('Sentence / ordinary', 'Contrast pair / contrastive')):
             values = line.split()[-8:]
             statistics['original_mean'] = float(values[1])
             statistics['rewritten_mean'] = float(values[3])
@@ -151,7 +148,7 @@ def restore_embedding_statistics(saved: str | None, report: str, options: dict) 
 
 
 def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
-                             two_sided: bool = True, contrastive_weight: float = .5) -> None:
+                             two_sided: bool = True) -> None:
     click.echo('\nEmbedding summary')
     click.echo(f'Documents processed = {len(statistics)}')
     click.echo(f'Documents with an unpaired sentence copied = '
@@ -170,7 +167,7 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
         report_statistic_table(rows, (('original_mean', 'Original mean'), ('rewritten_mean', 'Rewrite mean'),
                                      ('mean_delta', 'Mean delta'), ('d_z', 'Paired effect'), ('p_value', 'Paired p-value')))
     report_detection_summary([item['blind_detection'] for item in statistics], method, alpha,
-                             title='Blind detection summary', two_sided=two_sided, contrastive_weight=contrastive_weight)
+                             title='Blind detection summary', two_sided=two_sided)
 
 
 def run_collection(command: click.Command, source: Path, output: Path, options: dict) -> None:
@@ -206,8 +203,6 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
     # Bind checkpoints to content and semantic options, never to credentials.
     settings = {key: value for key, value in options.items()
                 if key not in {'api_key_file', 'n_jobs', 'no_batch'}}
-    if settings.get('method') != 'hybrid':
-        settings.pop('contrastive_weight', None)
     settings['endpoint'] = settings.get('endpoint') or os.environ.get('OPENAI_BASE_URL')
     signature = json.dumps({
         'version': 1, 'operation': operation, 'source': str(source), 'output': str(output),
@@ -308,14 +303,12 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
             statistics = [restore_detection_statistics(saved, report, options)
                           for saved, report in db.execute('SELECT statistics, report FROM results')]
             report_detection_summary(statistics, options['method'], options['alpha'],
-                                     two_sided=options.get('two_sided', True),
-                                     contrastive_weight=options.get('contrastive_weight', .5))
+                                     two_sided=options.get('two_sided', True))
         else:
             statistics = [restore_embedding_statistics(saved, report, options)
                           for saved, report in db.execute('SELECT statistics, report FROM results')]
             report_embedding_summary(statistics, options['method'], options['alpha'],
-                                     two_sided=options.get('two_sided', True),
-                                     contrastive_weight=options.get('contrastive_weight', .5))
+                                     two_sided=options.get('two_sided', True))
     remove_checkpoint(state)
     click.echo(f'Completed {len(documents)} documents. Output: {output}', err=True)
 
