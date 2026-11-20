@@ -56,6 +56,8 @@ class ParaphrasingTests(unittest.TestCase):
         self.assertEqual(result, [[f'rewrite-{i}'] for i in range(9)])
         self.assertEqual(peak, 3)
         self.assertEqual(client.responses.create.call_count, 9)
+        for call in client.responses.create.call_args_list:
+            self.assertEqual(call.kwargs['reasoning'], {'effort': 'none'})
 
     def test_empty_sequential_and_invalid_jobs(self):
         self.assertEqual(p.generate_paraphrases(None, [], 'model', 1, no_batch=True), [])
@@ -84,6 +86,51 @@ class ParaphrasingTests(unittest.TestCase):
             self.assertEqual(schema['schema']['properties']['paraphrases']['minItems'], 2)
             self.assertEqual(schema['schema']['properties']['paraphrases']['maxItems'], 2)
             self.assertEqual(requests[1].body['input'], 'two')
+            for request in requests:
+                self.assertEqual(request.body['reasoning'], {'effort': 'none'})
             return [parse(response(['a', 'b']), 1) for _ in requests]
         with patch.object(p, 'run_batches', side_effect=run):
             self.assertEqual(p.generate_paraphrases(None, ['one', 'two'], 'model', 2), [['a', 'b'], ['a', 'b']])
+
+    def test_invalid_output_retries_then_recovers(self):
+        client = MagicMock()
+        bodies = [response(['too few']), response(['', 'invalid']), response([' a ', 'b'])]
+        client.responses.create.side_effect = [NS(model_dump=lambda body=body: body) for body in bodies]
+        with patch.object(p.tqdm, 'write') as log:
+            result = p.generate_paraphrases(client, ['Original.'], 'model', 2, no_batch=True, n_jobs=1)
+        self.assertEqual(result, [['a', 'b']])
+        self.assertEqual(client.responses.create.call_count, 3)
+        self.assertEqual(log.call_count, 2)
+        self.assertIn('previous response was invalid', client.responses.create.call_args.kwargs['instructions'])
+
+    def test_retry_exhaustion_uses_original_and_processes_next_sentence(self):
+        client = MagicMock()
+        def create(**body):
+            return NS(model_dump=lambda: response([] if body['input'] == 'First.' else ['New.', 'Other.']))
+        client.responses.create.side_effect = create
+        with patch.object(p.tqdm, 'write') as log:
+            result = p.generate_paraphrases(client, ['First.', 'Second.'], 'model', 2, no_batch=True, n_jobs=1)
+        self.assertEqual(result, [['First.'], ['New.', 'Other.']])
+        self.assertEqual(client.responses.create.call_count, 4)
+        self.assertIn('Using the original sentence', log.call_args.args[0])
+
+    def test_validation_errors_describe_the_invalid_output(self):
+        for body, message in ((response(None), 'not an array'), (response(['one']), 'received 1 entries'),
+                              (response(['one', ' ']), 'positions \\[2\\]')):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                p.parse_paraphrases(body, 2)
+        body = response([])
+        body['output'][1]['content'][1]['text'] = '[]'
+        with self.assertRaisesRegex(ValueError, 'Expected a JSON object'):
+            p.parse_paraphrases(body, 2)
+
+    def test_malformed_response_shapes_are_retried(self):
+        client = MagicMock()
+        bodies = [{'status': 'completed', 'output': [{'type': 'message'}]},
+                  {'status': 'completed', 'output': [{'type': 'message', 'content': None}]},
+                  response(['Valid.'])]
+        client.responses.create.side_effect = [NS(model_dump=lambda body=body: body) for body in bodies]
+        with patch.object(p.tqdm, 'write'):
+            result = p.generate_paraphrases(client, ['Original.'], 'model', 1, no_batch=True)
+        self.assertEqual(result, [['Valid.']])
+        self.assertEqual(client.responses.create.call_count, 3)

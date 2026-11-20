@@ -24,6 +24,14 @@ IDs. [OpenAI Batch API guide](https://developers.openai.com/api/docs/guides/batc
 
 Pass `--no-batch` to either command to make immediate API requests for its paraphrasing and embedding stages.
 
+With `--no-batch`, malformed paraphrasing outputs are retried up to two times (three attempts total). If every attempt
+fails validation, the original sentence is used as its only candidate and processing continues. Retry and fallback
+messages identify the sentence and validation failure. API errors still stop the run. Hosted Batch API outputs remain
+strictly validated and do not use these immediate-request retries.
+
+Paraphrasing requests set `reasoning.effort` to `none` to disable thinking on models that support it, including Qwen
+through Ollama. Ollama maps this to low reasoning effort for GPT-OSS, which cannot disable thinking entirely.
+
 With `embed --no-batch`, paraphrasing runs up to 4 requests concurrently while preserving sentence order. Set
 `--n-jobs N` (or `-j N`) to adjust this limit, or `--n-jobs 1` for sequential requests. This option does not change
 embedding requests or hosted Batch API jobs.

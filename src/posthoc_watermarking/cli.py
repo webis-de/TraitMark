@@ -17,7 +17,7 @@ import os
 import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from itertools import batched, chain
+from itertools import batched, chain, islice
 from pathlib import Path
 from statistics import fmean, stdev
 
@@ -564,8 +564,11 @@ def embed(
                     for text in (sentence, *rewrites)
                 ]
                 vectors = embed_vectors(client, texts, embedding_model, dimensions, no_batch=no_batch)
-                for original, *alternatives in batched(vectors, candidates + 1):
-                    embedded.append(Sentence(original, alternatives, random_direction(rng, dimensions)))
+                remaining_vectors = iter(vectors)
+                for alternatives in paraphrases:
+                    original = next(remaining_vectors)
+                    candidate_vectors = list(islice(remaining_vectors, len(alternatives)))
+                    embedded.append(Sentence(original, candidate_vectors, random_direction(rng, dimensions)))
     except (OpenAIError, OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
 

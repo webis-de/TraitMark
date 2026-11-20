@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from contextlib import nullcontext
@@ -200,3 +201,28 @@ class CliTests(unittest.TestCase):
         self.source.write_text('Only one sentence.')
         result = self.invoke('detect', '--yes')
         self.assertEqual(result.exit_code, 0, result.output)
+
+    def test_paraphrasing_fallback_preserves_embedding_alignment(self):
+        self.source.write_text('The cat sleeps. The dog runs.')
+        client = MagicMock()
+        def create(**body):
+            candidates = [] if body['input'] == 'The cat sleeps.' else ['The dog naps.'] * 10
+            return NS(model_dump=lambda: {
+                'status': 'completed', 'output': [{'type': 'message', 'content': [
+                    {'type': 'output_text', 'text': json.dumps({'paraphrases': candidates})},
+                ]}],
+            })
+        client.responses.create.side_effect = create
+        # Two vectors for the fallback sentence, eleven for the successful sentence.
+        vectors = [(0, 1), (0, 1), (0, 1), (1, 0), *[(-1, 0)] * 9]
+        with patch.object(c, 'api_client', return_value=nullcontext(client)), \
+             patch.object(c, 'embed_vectors', return_value=vectors) as embeddings, \
+             patch.object(c, 'random_direction', return_value=(1, 0)):
+            result = self.invoke('embed', '--method', 'ordinary', '-c', '10', '-j', '1')
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self.output.read_text(), 'The cat sleeps. The dog naps.')
+        self.assertEqual(len(embeddings.call_args.args[1]), 13)
+        self.assertEqual(embeddings.call_args.args[1][:3],
+                         ['The cat sleeps.', 'The cat sleeps.', 'The dog runs.'])
+        self.assertEqual(client.responses.create.call_count, 4)
+        self.assertIn('Using the original sentence', result.output)
