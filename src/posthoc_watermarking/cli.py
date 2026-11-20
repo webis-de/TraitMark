@@ -30,7 +30,7 @@ from statsmodels.stats.power import TTestPower, normal_sample_size_one_tail
 from tqdm import tqdm
 
 from .batches import BatchRequest, run_batches
-from .document_batches import confirm_overwrite, register_batch_commands
+from .document_batches import confirm_overwrite, register_many_commands
 from .paraphrasing import generate_paraphrases
 
 DEFAULT_MODEL = 'gpt-6-luna'
@@ -637,4 +637,4 @@ def detect(
         click.echo('The final unpaired sentence was excluded from detection.')
 
 
-register_batch_commands(main, embed, detect)
+register_many_commands(main, embed, detect)

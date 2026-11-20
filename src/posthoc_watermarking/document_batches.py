@@ -195,7 +195,7 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
     click.echo(f'Completed {len(documents)} documents. Output: {output}', err=True)
 
 
-def register_batch_commands(group: click.Group, embed: click.Command, detect: click.Command) -> None:
+def register_many_commands(group: click.Group, embed: click.Command, detect: click.Command) -> None:
     for command in (embed, detect):
         def callback(input_path, output, _command=command, **options):
             try:
@@ -210,6 +210,6 @@ def register_batch_commands(group: click.Group, embed: click.Command, detect: cl
             *(copy.copy(param) for param in command.params if param.name not in {'text_file', 'output_file'}),
         ]
         group.add_command(click.Command(
-            f'{command.name}-batch', callback=callback, params=parameters,
+            f'{command.name}-many', callback=callback, params=parameters,
             help=f'{command.name.title()} a directory of .txt files or JSONL file.',
         ))

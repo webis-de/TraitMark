@@ -92,20 +92,20 @@ low-dimensional embeddings.
 
 ## Processing document collections
 
-`embed-batch` and `detect-batch` take an input directory or a JSONL file and require `-o` / `--output`. They accept the
-same API and scoring options as `embed` and `detect`; `embed-batch` also accepts paraphrasing options such as `-j` /
+`embed-many` and `detect-many` take an input directory or a JSONL file and require `-o` / `--output`. They accept the
+same API and scoring options as `embed` and `detect`; `embed-many` also accepts paraphrasing options such as `-j` /
 `--n-jobs`. These document batches are separate from the provider's Batch API: use `--no-batch` for immediate requests
 on endpoints such as KubeAI.
 
 ```sh
-uv run posthoc-watermarking embed-batch texts/ -o watermarked/ --no-batch
-uv run posthoc-watermarking detect-batch watermarked/ -o reports/ --no-batch
-uv run posthoc-watermarking embed-batch texts.jsonl -o watermarked.jsonl --no-batch
-uv run posthoc-watermarking detect-batch watermarked.jsonl -o reports.jsonl --no-batch
+uv run posthoc-watermarking embed-many texts/ -o watermarked/ --no-batch
+uv run posthoc-watermarking detect-many watermarked/ -o reports/ --no-batch
+uv run posthoc-watermarking embed-many texts.jsonl -o watermarked.jsonl --no-batch
+uv run posthoc-watermarking detect-many watermarked.jsonl -o reports.jsonl --no-batch
 ```
 
 Directory inputs include `.txt` files recursively, in sorted order. Output directories preserve the relative file paths.
-`embed-batch` writes rewritten texts; `detect-batch` writes text reports. Directory document IDs are paths relative to
+`embed-many` writes rewritten texts; `detect-many` writes text reports. Directory document IDs are paths relative to
 the input directory, such as `chapter-1/section.txt`; absolute input paths are not used as output IDs. Keep the output
 directory outside the input directory.
 
@@ -130,9 +130,7 @@ after their checkpoints have been removed.
 
 An interrupted document restarts from the beginning. With the hosted Batch API, already submitted jobs may continue
 remotely and are not reattached on resume. Changes to input content, IDs, order, endpoint, models, or scoring settings
-require a new output destination; credentials, `--n-jobs`, and `--no-batch` can change when resuming. Existing output
-files without a matching checkpoint are not overwritten. Invalid or empty documents stop the run, retaining completed
-progress.
+require a new output destination; credentials, `--n-jobs`, and `--no-batch` can change when resuming.
 
 ## Running tests
 

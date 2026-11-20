@@ -120,7 +120,7 @@ class CliTests(unittest.TestCase):
                 result = self.invoke('embed', option, value)
                 self.assertEqual(result.exit_code, 2, result.output)
                 client.assert_not_called()
-        for command in ('embed', 'detect', 'embed-batch', 'detect-batch'):
+        for command in ('embed', 'detect', 'embed-many', 'detect-many'):
             result = self.runner.invoke(c.main, [command, '--help'])
             self.assertEqual(result.exit_code, 0, result.output)
 
