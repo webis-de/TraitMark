@@ -452,7 +452,7 @@ def text_options(command):
             "-s", "--seed", type=int, default=42, show_default=True, help="Seed for the random vectors.",
         ),
         click.option(
-            "-a", "--alpha", type=float, default=0.05, show_default=True, callback=validate_alpha,
+            "-a", "--alpha", type=float, default=0.01, show_default=True, callback=validate_alpha,
             help="Significance level for power analysis or detection.",
         ),
     )
