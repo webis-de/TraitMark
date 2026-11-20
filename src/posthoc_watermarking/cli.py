@@ -30,7 +30,7 @@ from statsmodels.stats.power import TTestPower, normal_sample_size_one_tail
 from tqdm import tqdm
 
 from .batches import BatchRequest, run_batches
-from .document_batches import register_batch_commands
+from .document_batches import confirm_overwrite, register_batch_commands
 from .paraphrasing import generate_paraphrases
 
 DEFAULT_MODEL = 'gpt-6-luna'
@@ -467,6 +467,7 @@ def text_options(command):
                      help='Embedding model that supports the dimensions parameter.',
                      ),
         click.option('--no-batch', is_flag=True, help='Use immediate requests instead of the Batch API.'),
+        click.option('-y', '--yes', is_flag=True, help='Overwrite existing output files without asking.'),
         click.option('-d', '--dimensions', type=click.IntRange(min=1), default=128, show_default=True,
                      help='Dimension of the embeddings and random vectors.',
                      ),
@@ -524,6 +525,7 @@ def embed(
         seed: int,
         alpha: float,
         no_batch: bool,
+        yes: bool = False,
 ) -> None:
     '''Watermark TEXT_FILE and report the change in scores.'''
     text, spans = read_sentences(text_file, language)
@@ -542,6 +544,9 @@ def embed(
             )
     except OSError as exc:
         raise click.ClickException(f'Could not check output file {output_file}: {exc}') from exc
+
+    if output_file.exists():
+        confirm_overwrite(f'Overwrite {output_file}?', yes)
 
     rng = random.Random(seed)
     embedded = []
@@ -589,6 +594,7 @@ def detect(
         seed: int,
         alpha: float,
         no_batch: bool,
+        yes: bool = False,
 ) -> None:
     '''Measure watermark alignment in TEXT_FILE.'''
     _, spans = read_sentences(text_file, language)

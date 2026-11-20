@@ -27,6 +27,11 @@ import click
 type DocumentId = str | int
 
 
+def confirm_overwrite(message: str, yes: bool) -> None:
+    if not yes:
+        click.confirm(message, default=False, abort=True, err=True)
+
+
 def read_documents(source: Path) -> list[tuple[DocumentId, str]]:
     if source.is_dir():
         documents = []
@@ -77,6 +82,8 @@ def remove_checkpoint(state: Path) -> None:
 
 
 def run_collection(command: click.Command, source: Path, output: Path, options: dict) -> None:
+    options = options.copy()
+    yes = options.pop('yes', False)
     source, output = source.resolve(), output.resolve()
     directory = source.is_dir()
     if source == output or (directory and output.is_relative_to(source)):
@@ -88,6 +95,17 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
     documents = read_documents(source)
     if not documents:
         raise click.ClickException('No input documents found.')
+
+    targets = [output / key for key, _ in documents] if directory else [output]
+    inputs = {source / key for key, _ in documents} if directory else {source}
+    key_file = options.get('api_key_file')
+    if key_file is not None:
+        inputs.add(key_file.resolve())
+    for target in targets:
+        if directory and not target.resolve().is_relative_to(output):
+            raise click.ClickException(f'Output path escapes the output directory: {target}')
+        if target.resolve() in inputs:
+            raise click.ClickException('Output must be distinct from input and API key files.')
 
     operation = command.name
     state = output / f'.~{operation}-batch.sqlite3' if directory else output.with_name(
@@ -111,14 +129,17 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
         db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, text TEXT NOT NULL, report TEXT NOT NULL)')
         saved = db.execute('SELECT signature FROM metadata').fetchone()
         if saved and saved[0] != signature:
-            raise click.ClickException(
-                'Input or settings changed since this batch started. Use a different output destination.'
-            )
+            confirm_overwrite('Input or settings changed. Restart this batch and overwrite its outputs?', yes)
+            db.execute('DELETE FROM results')
+            db.execute('DELETE FROM metadata')
+            saved = None
+            restarting = True
+        else:
+            restarting = False
         if not saved:
-            targets = [output / key for key, _ in documents] if directory else [output]
-            if any(target.exists() for target in targets):
-                raise click.ClickException(
-                    'Output already exists without a matching checkpoint. Choose a new destination.')
+            existing = sum(target.exists() for target in targets)
+            if existing and not restarting:
+                confirm_overwrite(f'Overwrite {existing} existing output file(s) at {output}?', yes)
             db.execute('INSERT INTO metadata VALUES (?)', (signature,))
             db.commit()
 
@@ -150,7 +171,7 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
                 click.echo(f'Processing {key}', err=True)
                 report = io.StringIO()
                 input_file.write_bytes(text.encode('utf-8'))
-                kwargs = {**options, 'text_file': input_file}
+                kwargs = {**options, 'text_file': input_file, 'yes': True}
                 if operation == 'embed':
                     kwargs['output_file'] = rewritten
                 try:

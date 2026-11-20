@@ -27,11 +27,11 @@ class CliTests(unittest.TestCase):
         self.output = self.root / 'output.txt'
         self.runner = CliRunner()
 
-    def invoke(self, operation, *options):
+    def invoke(self, operation, *options, input=None):
         args = [operation, str(self.source), '--no-batch', '-d', '2']
         if operation == 'embed':
             args += ['-o', str(self.output)]
-        return self.runner.invoke(c.main, [*args, *options])
+        return self.runner.invoke(c.main, [*args, *options], input=input)
 
     def test_reading_sentence_and_key_files(self):
         self.source.write_bytes(b'\xef\xbb\xbfFirst.\r\nSecond.')
@@ -167,7 +167,36 @@ class CliTests(unittest.TestCase):
         self.assertIn('Could not check output file', result.output)
         self.source.write_text('Only one sentence.')
         with patch.object(c.click, 'open_file', side_effect=OSError('disk full')):
-            result = self.invoke('embed')
+            result = self.invoke('embed', '-y')
         self.assertEqual(result.exit_code, 1)
         self.assertIn('Could not write', result.output)
         self.assertEqual(self.output.read_text(), 'existing')
+
+    def test_overwrite_prompt_declines_before_api_and_preserves_output(self):
+        self.output.write_text('keep')
+        for reply in ('n\n', '\n', None):
+            with self.subTest(reply=reply), patch.object(c, 'api_client') as client:
+                result = self.invoke('embed', input=reply)
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIn('Overwrite', result.output)
+                self.assertEqual(self.output.read_text(), 'keep')
+                client.assert_not_called()
+
+    def test_overwrite_confirmation_and_yes_flag(self):
+        self.source.write_text('Only one sentence.')
+        for flag, reply in (([], 'y\n'), (['-y'], None), (['--yes'], None)):
+            self.output.write_text('old')
+            with self.subTest(flag=flag):
+                result = self.invoke('embed', *flag, input=reply)
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(self.output.read_text(), 'Only one sentence.')
+                if flag:
+                    self.assertNotIn('Overwrite', result.output)
+
+    def test_yes_does_not_override_input_and_key_protection(self):
+        result = self.invoke('embed', '-o', str(self.source), '-y')
+        self.assertEqual(result.exit_code, 2, result.output)
+        self.assertIn('distinct from the input', result.output)
+        self.source.write_text('Only one sentence.')
+        result = self.invoke('detect', '--yes')
+        self.assertEqual(result.exit_code, 0, result.output)

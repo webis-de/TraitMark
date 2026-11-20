@@ -27,8 +27,8 @@ class DocumentBatchTests(unittest.TestCase):
         source.write_text(''.join(json.dumps(row) + '\n' for row in records))
         return source
 
-    def invoke(self, operation, source, output, *extra):
-        return self.runner.invoke(main, [operation, str(source), '-o', str(output), '--no-batch', *extra])
+    def invoke(self, operation, source, output, *extra, input=None):
+        return self.runner.invoke(main, [operation, str(source), '-o', str(output), '--no-batch', *extra], input=input)
 
     def test_jsonl_resume_and_recover_export(self):
         source = self.write_jsonl([{'id': 1, 'text': 'first\ntext'}, {'id': '1', 'text': 'second café'}])
@@ -354,6 +354,78 @@ class DocumentBatchTests(unittest.TestCase):
         remove_checkpoint(state)
         remove_checkpoint(state)  # Missing auxiliary files are harmless.
         self.assertTrue(all(not path.exists() for path in files))
+
+    def test_existing_batch_outputs_prompt_or_accept_yes(self):
+        source_directory = self.root / 'input'
+        source_directory.mkdir()
+        (source_directory / 'one.txt').write_text('Text.')
+        source_jsonl = self.write_jsonl([{'id': 'one', 'text': 'Text.'}])
+        for operation, command in (('embed', embed), ('detect', detect)):
+            for source in (source_directory, source_jsonl):
+                for flag, reply in (([], 'y\n'), (['-y'], None), (['--yes'], None)):
+                    with self.subTest(operation=operation, source=source, flag=flag):
+                        name = f'{operation}-{source.stem}-{len(flag)}-{flag[-1] if flag else 'prompt'}'
+                        output = self.root / (name if source.is_dir() else name + '.jsonl')
+                        if source.is_dir():
+                            output.mkdir()
+                            target = output / 'one.txt'
+                            unrelated = output / 'unrelated.txt'
+                            unrelated.write_text('keep')
+                        else:
+                            target = output
+                        target.write_text('old')
+                        def callback(text_file, output_file=None, **options):
+                            if output_file:
+                                output_file.write_text('New.')
+                            click.echo('New report')
+                        with patch.object(command, 'callback', callback) as callback:
+                            result = self.invoke(operation + '-batch', source, output, *flag, input=reply)
+                        self.assertEqual(result.exit_code, 0, result.output)
+                        self.assertNotEqual(target.read_text(), 'old')
+                        if flag:
+                            self.assertNotIn('Overwrite', result.output)
+                        if source.is_dir():
+                            self.assertEqual(unrelated.read_text(), 'keep')
+
+    def test_declining_batch_overwrite_leaves_outputs_and_skips_api(self):
+        source = self.write_jsonl([{'id': 'one', 'text': 'Text.'}])
+        output = self.root / 'output.jsonl'
+        output.write_text('old')
+        with patch.object(detect, 'callback') as callback:
+            result = self.invoke('detect-batch', source, output, input='n\n')
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertEqual(output.read_text(), 'old')
+        callback.assert_not_called()
+
+    def test_yes_restarts_changed_checkpoint_but_resumes_matching_checkpoint(self):
+        source = self.write_jsonl([{'id': 'one', 'text': 'Text.'}])
+        output = self.root / 'results.jsonl'
+        for extra, reply in ((['-y'], None), ([], 'y\n')):
+            with patch.object(detect, 'callback', side_effect=lambda **kw: click.echo('Old report')):
+                with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
+                    result = self.invoke('detect-batch', source, output, '-y')
+                self.assertNotEqual(result.exit_code, 0)
+            with patch.object(detect, 'callback', side_effect=lambda **kw: click.echo('New report')) as callback:
+                result = self.invoke('detect-batch', source, output, '--seed', '99', *extra, input=reply)
+                self.assertEqual(result.exit_code, 0, result.output)
+                callback.assert_called_once()
+                self.assertIn('New report', self.records(output)[0]['report'])
+        with patch.object(detect, 'callback', side_effect=lambda **kw: click.echo('Finished report')):
+            with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
+                self.invoke('detect-batch', source, output, '-y')
+        with patch.object(detect, 'callback') as callback:
+            result = self.invoke('detect-batch', source, output, '-y')
+            self.assertEqual(result.exit_code, 0, result.output)
+            callback.assert_not_called()
+
+    def test_batch_yes_protects_key_file(self):
+        source = self.write_jsonl([{'id': 'one', 'text': 'Text.'}])
+        output = self.root / 'key.jsonl'
+        output.write_text('credential')
+        result = self.invoke('detect-batch', source, output, '-k', str(output), '-y')
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn('distinct from input and API key', result.output)
+        self.assertEqual(output.read_text(), 'credential')
 
 
 if __name__ == '__main__':
