@@ -18,7 +18,6 @@ from tqdm import tqdm
 from .batches import BatchRequest, run_batches
 from .paraphrasing import generate_paraphrases
 
-
 DEFAULT_MODEL = "gpt-5-nano"
 DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
 EMBEDDING_BATCH_SIZE = 32
@@ -53,7 +52,7 @@ def contrast_null_variance(embedding_difference: Vector, dimensions: int) -> flo
 
 
 def embed_vectors(
-    client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, no_batch: bool = False
+        client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, no_batch: bool = False
 ) -> list[Vector]:
     requests = (
         BatchRequest(
@@ -89,7 +88,7 @@ def embed_vectors(
 
 
 def report_row(
-    label: str, original: list[float], rewritten: list[float], null_sd: float, delta: float
+        label: str, original: list[float], rewritten: list[float], null_sd: float, delta: float
 ) -> None:
     original_sd = f"{stdev(original):.6f}" if len(original) > 1 else "n/a"
     rewritten_sd = f"{stdev(rewritten):.6f}" if len(rewritten) > 1 else "n/a"
@@ -102,7 +101,7 @@ def report_row(
 
 
 def required_observations(
-    analysis: TTestPower, effect: float, alpha: float, target: float
+        analysis: TTestPower, effect: float, alpha: float, target: float
 ) -> int | None:
     def power_at(observations: int) -> float:
         power = analysis.power(effect, observations, alpha)
@@ -114,7 +113,7 @@ def required_observations(
 
     # Statsmodels evaluates sample sizes as floats. Search within the exact integer range.
     lower, upper = 1, 2
-    while power_at(upper) < target and upper < 2**53:
+    while power_at(upper) < target and upper < 2 ** 53:
         lower, upper = upper, upper * 2
     if not power_at(upper) >= target:
         return None
@@ -128,7 +127,7 @@ def required_observations(
 
 
 def report_power_table(
-    required_count: Callable[[float], int | None], sentences_per_observation: int
+        required_count: Callable[[float], int | None], sentences_per_observation: int
 ) -> None:
     show_pairs = sentences_per_observation == 2
     header = f"{'Target power':<14} {'Required sentences':>18}"
@@ -145,7 +144,7 @@ def report_power_table(
 
 
 def report_paired_power(
-    deltas: list[float], mean_delta: float, sentences_per_observation: int, alpha: float
+        deltas: list[float], mean_delta: float, sentences_per_observation: int, alpha: float
 ) -> None:
     click.echo(f"\nPaired improvement power (original vs. rewrite, two-sided t-test, alpha = {alpha})")
     if len(deltas) < 2:
@@ -173,7 +172,7 @@ def report_paired_power(
 
 
 def report_detection_power(
-    scores: list[float], null_sd: float, sentences_per_observation: int, alpha: float
+        scores: list[float], null_sd: float, sentences_per_observation: int, alpha: float
 ) -> None:
     click.echo(f"\nBlind detection power (rewrite vs. zero, one-sided z-test, alpha = {alpha})")
     if len(scores) < 2 or not null_sd:
@@ -250,7 +249,7 @@ def select_contrastive(sentences: list[Sentence], dimensions: int) -> Selection:
 
 
 def report_detection(
-    scores: list[float], null_sd: float, method: str, seed: int, alpha: float
+        scores: list[float], null_sd: float, method: str, seed: int, alpha: float
 ) -> None:
     mean = fmean(scores)
     sample_sd = f"{stdev(scores):.6f}" if len(scores) > 1 else "n/a"
@@ -331,7 +330,7 @@ def sentence_bounds(span: TextSpan) -> tuple[int, int]:
 
 
 def render_rewrites(
-    text: str, spans: list[TextSpan], rewrites: list[str]
+        text: str, spans: list[TextSpan], rewrites: list[str]
 ) -> tuple[str, list[tuple[int, int]]]:
     parts = []
     bounds = []
@@ -349,8 +348,8 @@ def render_rewrites(
 
 
 def choose_rewrites(
-    text: str, spans: list[TextSpan], embedded: list[Sentence], paraphrases: list[list[str]],
-    method: str, dimensions: int, language: str,
+        text: str, spans: list[TextSpan], embedded: list[Sentence], paraphrases: list[list[str]],
+        method: str, dimensions: int, language: str,
 ) -> tuple[str, Selection]:
     segmenter = pysbd.Segmenter(language=language, char_span=True)
     originals = [span.sent.strip() for span in spans]
@@ -442,28 +441,28 @@ def text_options(command):
         click.argument("text_file", type=click.Path(exists=True, dir_okay=False, path_type=Path)),
         click.option("-m", "--method", type=click.Choice(["ordinary", "contrastive"]),
                      default="contrastive", show_default=True, help="Watermark scoring method.",
-        ),
+                     ),
         click.option("-k", "--api-key", "api_key_file",
                      type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
                      metavar="FILE",
                      help="Read the OpenAI API key from FILE. Defaults to OPENAI_API_KEY.",
-        ),
+                     ),
         click.option("--endpoint", help="API base URL. Defaults to OPENAI_BASE_URL or the OpenAI endpoint."),
         click.option("-e", "--embedding-model", default=DEFAULT_EMBEDDING_MODEL, show_default=True,
                      help="Embedding model that supports the dimensions parameter.",
-        ),
+                     ),
         click.option("--no-batch", is_flag=True, help="Use immediate requests instead of the Batch API."),
         click.option("-d", "--dimensions", type=click.IntRange(min=1), default=128, show_default=True,
                      help="Dimension of the embeddings and random vectors.",
-        ),
+                     ),
         click.option("-l", "--language", default="en", show_default=True,
                      help="PySBD sentence segmentation language code.",
-        ),
+                     ),
         click.option("-s", "--seed", type=int, default=42, show_default=True,
                      help="Seed for the random vectors."),
         click.option("-a", "--alpha", type=float, default=0.01, show_default=True, callback=validate_alpha,
                      help="Significance level for power analysis or detection.",
-        ),
+                     ),
     )
     for option in reversed(options):
         command = option(command)
@@ -496,20 +495,20 @@ def main() -> None:
     help="Maximum simultaneous paraphrasing requests with --no-batch.",
 )
 def embed(
-    text_file: Path,
-    method: str,
-    output_file: Path,
-    api_key_file: Path | None,
-    endpoint: str | None,
-    paraphrase_model: str,
-    embedding_model: str,
-    candidates: int,
-    n_jobs: int,
-    dimensions: int,
-    language: str,
-    seed: int,
-    alpha: float,
-    no_batch: bool,
+        text_file: Path,
+        method: str,
+        output_file: Path,
+        api_key_file: Path | None,
+        endpoint: str | None,
+        paraphrase_model: str,
+        embedding_model: str,
+        candidates: int,
+        n_jobs: int,
+        dimensions: int,
+        language: str,
+        seed: int,
+        alpha: float,
+        no_batch: bool,
 ) -> None:
     """Watermark TEXT_FILE and report the change in scores."""
     text, spans = read_sentences(text_file, language)
@@ -520,7 +519,7 @@ def embed(
 
     try:
         if output_file.exists() and any(
-            output_file.samefile(path) for path in (text_file, api_key_file) if path is not None
+                output_file.samefile(path) for path in (text_file, api_key_file) if path is not None
         ):
             raise click.BadParameter(
                 "Choose an output file distinct from the input and API key files.",
@@ -565,16 +564,16 @@ def embed(
 @main.command()
 @text_options
 def detect(
-    text_file: Path,
-    method: str,
-    api_key_file: Path | None,
-    endpoint: str | None,
-    embedding_model: str,
-    dimensions: int,
-    language: str,
-    seed: int,
-    alpha: float,
-    no_batch: bool,
+        text_file: Path,
+        method: str,
+        api_key_file: Path | None,
+        endpoint: str | None,
+        embedding_model: str,
+        dimensions: int,
+        language: str,
+        seed: int,
+        alpha: float,
+        no_batch: bool,
 ) -> None:
     """Measure watermark alignment in TEXT_FILE."""
     _, spans = read_sentences(text_file, language)
@@ -605,7 +604,7 @@ def detect(
         scores = []
         null_variances = []
         for (first, second), (r_first, r_second) in zip(
-            batched(vectors, 2), batched(directions, 2), strict=True
+                batched(vectors, 2), batched(directions, 2), strict=True
         ):
             embedding_difference = difference(first, second)
             scores.append(math.sumprod(embedding_difference, difference(r_first, r_second)))

@@ -11,7 +11,6 @@ from openai import OpenAI
 from openai.types import Batch
 from tqdm import tqdm
 
-
 MAX_BATCH_INPUTS = 50_000
 MAX_BATCH_BYTES = 200_000_000
 POLL_SECONDS = 10
@@ -28,7 +27,7 @@ class BatchRequest:
 
 
 def submit_batch(
-    client: OpenAI, requests: BinaryIO, endpoint: Endpoint, stage: str, size: int
+        client: OpenAI, requests: BinaryIO, endpoint: Endpoint, stage: str, size: int
 ) -> Batch:
     requests.seek(0)
     file = client.files.create(file=(f"{stage.lower()}.jsonl", requests), purpose="batch")
@@ -76,11 +75,11 @@ def output_file_id(batch: Batch, stage: str) -> str:
 
 
 def run_batches[T](
-    client: OpenAI,
-    endpoint: Endpoint,
-    stage: str,
-    requests: Iterable[BatchRequest],
-    parse_result: Callable[[dict, int], T],
+        client: OpenAI,
+        endpoint: Endpoint,
+        stage: str,
+        requests: Iterable[BatchRequest],
+        parse_result: Callable[[dict, int], T],
 ) -> list[T]:
     expected = {}
     batches = []

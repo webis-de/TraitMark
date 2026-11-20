@@ -57,15 +57,15 @@ def parse_paraphrases(body: dict, count: int) -> list[str]:
         raise ValueError("Response returned no paraphrases.")
     candidates = json.loads(text).get("paraphrases")
     if not isinstance(candidates, list) or len(candidates) != count or any(
-        not isinstance(candidate, str) or not candidate.strip() for candidate in candidates
+            not isinstance(candidate, str) or not candidate.strip() for candidate in candidates
     ):
         raise ValueError(f"Expected {count} nonempty paraphrases.")
     return [candidate.strip() for candidate in candidates]
 
 
 def generate_paraphrases(
-    client: OpenAI, sentences: list[str], model: str, count: int, *, no_batch: bool = False,
-    n_jobs: int = 4,
+        client: OpenAI, sentences: list[str], model: str, count: int, *, no_batch: bool = False,
+        n_jobs: int = 4,
 ) -> list[list[str]]:
     if n_jobs < 1:
         raise ValueError("Number of jobs must be at least 1.")
@@ -80,7 +80,7 @@ def generate_paraphrases(
         paraphrases = [[] for _ in sentences]
         remaining = iter(enumerate(sentences))
         with ThreadPoolExecutor(max_workers=n_jobs) as executor, tqdm(
-            total=len(sentences), desc="Paraphrasing", unit="sentence"
+                total=len(sentences), desc="Paraphrasing", unit="sentence"
         ) as progress:
             pending = {
                 executor.submit(generate, index, sentence): index
