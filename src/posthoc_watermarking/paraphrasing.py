@@ -1,4 +1,6 @@
 import json
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from itertools import islice
 
 from openai import OpenAI, OpenAIError
 from tqdm import tqdm
@@ -62,17 +64,38 @@ def parse_paraphrases(body: dict, count: int) -> list[str]:
 
 
 def generate_paraphrases(
-    client: OpenAI, sentences: list[str], model: str, count: int, *, no_batch: bool = False
+    client: OpenAI, sentences: list[str], model: str, count: int, *, no_batch: bool = False,
+    n_jobs: int = 4,
 ) -> list[list[str]]:
+    if n_jobs < 1:
+        raise ValueError("Number of jobs must be at least 1.")
     if no_batch:
-        paraphrases = []
-        with tqdm(sentences, desc="Paraphrasing", unit="sentence") as progress:
-            for index, sentence in enumerate(progress, start=1):
-                try:
-                    response = client.responses.create(**paraphrase_body(sentence, model, count))
-                    paraphrases.append(parse_paraphrases(response.model_dump(), count))
-                except (OpenAIError, KeyError, TypeError, ValueError) as exc:
-                    raise ValueError(f"Paraphrasing sentence {index}: {exc}") from exc
+        def generate(index: int, sentence: str) -> list[str]:
+            try:
+                response = client.responses.create(**paraphrase_body(sentence, model, count))
+                return parse_paraphrases(response.model_dump(), count)
+            except (OpenAIError, KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f"Paraphrasing sentence {index + 1}: {exc}") from exc
+
+        paraphrases = [[] for _ in sentences]
+        remaining = iter(enumerate(sentences))
+        with ThreadPoolExecutor(max_workers=n_jobs) as executor, tqdm(
+            total=len(sentences), desc="Paraphrasing", unit="sentence"
+        ) as progress:
+            pending = {
+                executor.submit(generate, index, sentence): index
+                for index, sentence in islice(remaining, n_jobs)
+            }
+            while pending:
+                completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in completed:
+                    paraphrases[pending.pop(future)] = future.result()
+                    progress.update()
+                for _ in completed:
+                    item = next(remaining, None)
+                    if item is not None:
+                        index, sentence = item
+                        pending[executor.submit(generate, index, sentence)] = index
         return paraphrases
 
     requests = (

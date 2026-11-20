@@ -1,4 +1,5 @@
 import math
+import os
 import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -8,7 +9,7 @@ from statistics import fmean, stdev
 
 import click
 import pysbd
-from openai import OpenAI, OpenAIError
+from openai import DefaultHttpxClient, OpenAI, OpenAIError
 from pysbd.utils import TextSpan
 from scipy.stats import f, ncf, t
 from statsmodels.stats.power import TTestPower, normal_sample_size_one_tail
@@ -415,6 +416,20 @@ def read_api_key(api_key_file: Path | None) -> str | None:
     return api_key
 
 
+def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
+    key = api_key or os.environ.get("OPENAI_API_KEY")
+    if endpoint and not key:
+        # The SDK requires a credential; remove its header before sending requests.
+        def remove_authorization(request):
+            request.headers.pop("Authorization", None)
+
+        return OpenAI(
+            api_key="not-needed", base_url=endpoint,
+            http_client=DefaultHttpxClient(event_hooks={"request": [remove_authorization]}),
+        )
+    return OpenAI(api_key=key, base_url=endpoint)
+
+
 def validate_alpha(_ctx: click.Context, _param: click.Parameter, value: float) -> float:
     if not 0 < value < 1:
         raise click.BadParameter("Must be strictly between 0 and 1.")
@@ -425,35 +440,29 @@ def text_options(command):
     """Options needed to score a text with the same settings in either command."""
     options = (
         click.argument("text_file", type=click.Path(exists=True, dir_okay=False, path_type=Path)),
-        click.option(
-            "-m", "--method", type=click.Choice(["ordinary", "contrastive"]),
-            default="contrastive", show_default=True, help="Watermark scoring method.",
+        click.option("-m", "--method", type=click.Choice(["ordinary", "contrastive"]),
+                     default="contrastive", show_default=True, help="Watermark scoring method.",
         ),
-        click.option(
-            "-k", "--api-key", "api_key_file",
-            type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
-            metavar="FILE",
-            help="Read the OpenAI API key from FILE. Defaults to OPENAI_API_KEY.",
+        click.option("-k", "--api-key", "api_key_file",
+                     type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
+                     metavar="FILE",
+                     help="Read the OpenAI API key from FILE. Defaults to OPENAI_API_KEY.",
         ),
-        click.option(
-            "-e", "--embedding-model", default=DEFAULT_EMBEDDING_MODEL, show_default=True,
-            help="Embedding model that supports the dimensions parameter.",
+        click.option("--endpoint", help="API base URL. Defaults to OPENAI_BASE_URL or the OpenAI endpoint."),
+        click.option("-e", "--embedding-model", default=DEFAULT_EMBEDDING_MODEL, show_default=True,
+                     help="Embedding model that supports the dimensions parameter.",
         ),
         click.option("--no-batch", is_flag=True, help="Use immediate requests instead of the Batch API."),
-        click.option(
-            "-d", "--dimensions", type=click.IntRange(min=1), default=128, show_default=True,
-            help="Dimension of the embeddings and random vectors.",
+        click.option("-d", "--dimensions", type=click.IntRange(min=1), default=128, show_default=True,
+                     help="Dimension of the embeddings and random vectors.",
         ),
-        click.option(
-            "-l", "--language", default="en", show_default=True,
-            help="PySBD sentence segmentation language code.",
+        click.option("-l", "--language", default="en", show_default=True,
+                     help="PySBD sentence segmentation language code.",
         ),
-        click.option(
-            "-s", "--seed", type=int, default=42, show_default=True, help="Seed for the random vectors.",
-        ),
-        click.option(
-            "-a", "--alpha", type=float, default=0.01, show_default=True, callback=validate_alpha,
-            help="Significance level for power analysis or detection.",
+        click.option("-s", "--seed", type=int, default=42, show_default=True,
+                     help="Seed for the random vectors."),
+        click.option("-a", "--alpha", type=float, default=0.01, show_default=True, callback=validate_alpha,
+                     help="Significance level for power analysis or detection.",
         ),
     )
     for option in reversed(options):
@@ -482,14 +491,20 @@ def main() -> None:
     "-c", "--candidates", type=click.IntRange(min=1), default=10, show_default=True,
     help="Number of paraphrases per sentence.",
 )
+@click.option(
+    "-j", "--n-jobs", type=click.IntRange(min=1), default=4, show_default=True,
+    help="Maximum simultaneous paraphrasing requests with --no-batch.",
+)
 def embed(
     text_file: Path,
     method: str,
     output_file: Path,
     api_key_file: Path | None,
+    endpoint: str | None,
     paraphrase_model: str,
     embedding_model: str,
     candidates: int,
+    n_jobs: int,
     dimensions: int,
     language: str,
     seed: int,
@@ -519,9 +534,10 @@ def embed(
     paraphrases = []
     try:
         if sentences:
-            with OpenAI(api_key=api_key) as client:
+            with api_client(api_key, endpoint) as client:
                 paraphrases = generate_paraphrases(
-                    client, sentences, paraphrase_model, candidates, no_batch=no_batch
+                    client, sentences, paraphrase_model, candidates,
+                    no_batch=no_batch, n_jobs=n_jobs,
                 )
                 texts = [
                     text
@@ -552,6 +568,7 @@ def detect(
     text_file: Path,
     method: str,
     api_key_file: Path | None,
+    endpoint: str | None,
     embedding_model: str,
     dimensions: int,
     language: str,
@@ -571,7 +588,7 @@ def detect(
     sentences = [span.sent.strip() for span in spans]
     api_key = read_api_key(api_key_file)
     try:
-        with OpenAI(api_key=api_key) as client:
+        with api_client(api_key, endpoint) as client:
             vectors = embed_vectors(client, sentences, embedding_model, dimensions, no_batch=no_batch)
     except (OpenAIError, OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
