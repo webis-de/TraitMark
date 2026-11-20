@@ -90,3 +90,28 @@ Detection reports the mean alignment score, its z-score under the random-vector 
 normal approximation. It rejects the null when the p-value is at or below `--alpha`. The test looks for positive
 alignment, the expected direction of the watermark. The approximation can be less accurate with few scores or
 low-dimensional embeddings.
+
+## Processing document collections
+
+`embed-batch` and `detect-batch` take an input directory or a JSONL file and require `-o` / `--output`. They accept the same API and scoring options as `embed` and `detect`; `embed-batch` also accepts paraphrasing options such as `-j` / `--n-jobs`. These document batches are separate from the provider's Batch API: use `--no-batch` for immediate requests on endpoints such as KubeAI.
+
+```sh
+uv run posthoc-watermarking embed-batch texts/ -o watermarked/ --no-batch
+uv run posthoc-watermarking detect-batch watermarked/ -o reports/ --no-batch
+uv run posthoc-watermarking embed-batch texts.jsonl -o watermarked.jsonl --no-batch
+uv run posthoc-watermarking detect-batch watermarked.jsonl -o reports.jsonl --no-batch
+```
+
+Directory inputs include `.txt` files recursively, in sorted order. Output directories preserve the relative file paths. `embed-batch` writes rewritten texts; `detect-batch` writes text reports. Directory document IDs are paths relative to the input directory, such as `chapter-1/section.txt`; absolute input paths are not used as output IDs. Keep the output directory outside the input directory.
+
+JSONL input contains one object per line, with exactly `id` (a string or integer) and `text` (a string). IDs must be unique; blank lines are ignored. Outputs preserve input order and ID types. Embedding output uses the same format:
+
+```json
+{"id": "document-1", "text": "The text to watermark."}
+```
+
+Detection JSONL output contains `id` and `report` instead. Each report also begins with the input ID. Each document is embedded and scored independently, resetting the random seed for that document; use the same scoring settings during detection.
+
+Progress is committed after each complete document to a SQLite checkpoint inside the output directory (`.embed-batch.sqlite3` or `.detect-batch.sqlite3`) or beside the output JSONL (`OUTPUT.embed-batch.sqlite3` or `OUTPUT.detect-batch.sqlite3`). Rerun the same command to resume automatically. Completed documents are skipped and missing or partial exports are restored from the checkpoint. Keep the checkpoint until the run is finished; it contains generated texts and reports, but no API keys. Only one process can use a checkpoint at a time.
+
+An interrupted document restarts from the beginning. With the hosted Batch API, already submitted jobs may continue remotely and are not reattached on resume. Changes to input content, IDs, order, endpoint, models, or scoring settings require a new output destination; credentials, `--n-jobs`, and `--no-batch` can change when resuming. Existing output files without a matching checkpoint are not overwritten. Invalid or empty documents stop the run, retaining completed progress.

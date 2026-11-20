@@ -3,6 +3,7 @@ name = "posthoc-watermarking"
 version = "0.1.0"
 description = "Compare sentence and pairwise posthoc watermark scores"
 readme = "README.md"
+license = "Apache-2.0"
 authors = [
     { name = "Janek Bevendorff", email = "janek@jbev.net" }
 ]
