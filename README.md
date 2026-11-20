@@ -5,7 +5,8 @@ candidates whose embeddings align with seeded random directions. Detection check
 the original text.
 
 The default method scores consecutive sentence pairs (`contrastive`); an alternative scores individual sentences
-(`ordinary`). Rewriting preserves sentence boundaries and whitespace between sentences.
+(`ordinary`). Rewriting preserves sentence boundaries and whitespace between sentences. The `hybrid` method combines
+both scores as a weighted sum (with default weight `--contrastive-weight 0.5`).
 
 ## Getting started
 
@@ -27,7 +28,7 @@ By default, embedding selects a positive or negative direction for the whole doc
 both tails. Use `--one-sided` on both embedding and detection to select positive-direction watermarking and
 one-sided detection, including the `-many` commands.
 
-Contrastive embedding uses beam search to optimize the document's detection score (`--beams`, default 16).
+Contrastive and hybrid embedding use beam search to optimize the document's detection score (`--beams`, default 16).
 Use `--beams 1` for greedy selection.
 
 By default, requests use the hosted OpenAI Batch API. The examples use `--no-batch` for immediate requests instead.
@@ -81,7 +82,8 @@ independently of whether the provider's Batch API is used.
 
 ## Understanding the results
 
-Detection reports an alignment score, a two-sided p-value by default, and whether the null hypothesis is rejected at the chosen
+Detection reports an alignment score, a two-sided p-value by default, and whether the null hypothesis is rejected at the
+chosen
 significance threshold. Embedding additionally reports:
 
 - **Blind detection:** whether the rewritten text is detectable without its original.
