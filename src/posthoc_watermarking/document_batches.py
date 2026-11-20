@@ -205,8 +205,7 @@ def register_many_commands(group: click.Group, embed: click.Command, detect: cli
 
         parameters = [
             click.Argument(['input_path'], type=click.Path(exists=True, path_type=Path)),
-            click.Option(['-o', '--output'], required=True, type=click.Path(path_type=Path),
-                         help='Output directory for directory input, or output JSONL for JSONL input.'),
+            click.Argument(['output'], type=click.Path(path_type=Path)),
             *(copy.copy(param) for param in command.params if param.name not in {'text_file', 'output_file'}),
         ]
         group.add_command(click.Command(
