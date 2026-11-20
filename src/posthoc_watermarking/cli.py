@@ -33,7 +33,7 @@ from .batches import BatchRequest, run_batches
 from .document_batches import register_batch_commands
 from .paraphrasing import generate_paraphrases
 
-DEFAULT_MODEL = 'gpt-5-nano'
+DEFAULT_MODEL = 'gpt-6-luna'
 DEFAULT_EMBEDDING_MODEL = 'text-embedding-3-small'
 EMBEDDING_BATCH_SIZE = 32
 
