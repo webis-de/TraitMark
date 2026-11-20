@@ -14,8 +14,9 @@
 
 import json
 import sys
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from itertools import islice
+from concurrent.futures import CancelledError
+from queue import Empty, Queue
+from threading import Event, Thread
 
 from openai import OpenAI, OpenAIError
 from tqdm import tqdm
@@ -96,11 +97,17 @@ def generate_paraphrases(
     if n_jobs < 1:
         raise ValueError('Number of jobs must be at least 1.')
     if no_batch:
+        stopped = Event()
+
         def generate(index: int, sentence: str) -> list[str]:
             body = paraphrase_body(sentence, model, count)
             try:
                 for attempt in range(1, MAX_PARAPHRASE_ATTEMPTS + 1):
+                    if stopped.is_set():
+                        raise CancelledError()
                     response = client.responses.create(**body)
+                    if stopped.is_set():
+                        raise CancelledError()
                     try:
                         return parse_paraphrases(response.model_dump(), count)
                     except (KeyError, TypeError, ValueError) as exc:
@@ -122,24 +129,45 @@ def generate_paraphrases(
                 raise ValueError(f'Paraphrasing sentence {index + 1}: {exc}') from exc
 
         paraphrases = [[] for _ in sentences]
+        jobs = Queue(maxsize=n_jobs)
+        results = Queue()
+
+        def worker():
+            while not stopped.is_set():
+                try:
+                    index, sentence = jobs.get(timeout=.05)
+                except Empty:
+                    continue
+                if stopped.is_set():
+                    return
+                try:
+                    result = generate(index, sentence)
+                except BaseException as exc:
+                    results.put((index, None, exc))
+                else:
+                    results.put((index, result, None))
+
+        # Daemon workers let SIGINT exit even while an HTTP request is blocked.
+        # Unlike ThreadPoolExecutor, these are not joined by an interpreter exit hook.
+        workers = [Thread(target=worker, daemon=True) for _ in range(min(n_jobs, len(sentences)))]
         remaining = iter(enumerate(sentences))
-        with ThreadPoolExecutor(max_workers=n_jobs) as executor, tqdm(
-                total=len(sentences), desc='Paraphrasing', unit='sentence'
-        ) as progress:
-            pending = {
-                executor.submit(generate, index, sentence): index
-                for index, sentence in islice(remaining, n_jobs)
-            }
-            while pending:
-                completed, _ = wait(pending, return_when=FIRST_COMPLETED)
-                for future in completed:
-                    paraphrases[pending.pop(future)] = future.result()
+        try:
+            for _ in workers:
+                jobs.put(next(remaining))
+            for thread in workers:
+                thread.start()
+            with tqdm(total=len(sentences), desc='Paraphrasing', unit='sentence') as progress:
+                for _ in sentences:
+                    index, result, error = results.get()
+                    if error is not None:
+                        raise error
+                    paraphrases[index] = result
                     progress.update()
-                for _ in completed:
                     item = next(remaining, None)
                     if item is not None:
-                        index, sentence = item
-                        pending[executor.submit(generate, index, sentence)] = index
+                        jobs.put(item)
+        finally:
+            stopped.set()
         return paraphrases
 
     requests = (
