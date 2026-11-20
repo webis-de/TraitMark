@@ -433,7 +433,7 @@ def read_api_key(api_key_file: Path | None) -> str | None:
 def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
     key = api_key or os.environ.get('OPENAI_API_KEY')
     if endpoint and not key:
-        # The SDK requires a credential; remove its header before sending requests.
+        # The SDK requires a credential: remove its header before sending requests.
         def remove_authorization(request):
             request.headers.pop('Authorization', None)
 
@@ -506,7 +506,7 @@ def main() -> None:
     help='Number of paraphrases per sentence.',
 )
 @click.option(
-    '-j', '--n-jobs', type=click.IntRange(min=1), default=4, show_default=True,
+    '-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
     help='Maximum simultaneous paraphrasing requests with --no-batch.',
 )
 def embed(

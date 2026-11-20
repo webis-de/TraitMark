@@ -184,5 +184,5 @@ def register_batch_commands(group: click.Group, embed: click.Command, detect: cl
         ]
         group.add_command(click.Command(
             f'{command.name}-batch', callback=callback, params=parameters,
-            help=f'{command.name.title()} a directory of .txt files or JSONL records; resume completed documents automatically.',
+            help=f'{command.name.title()} a directory of .txt files or JSONL file.',
         ))
