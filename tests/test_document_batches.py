@@ -49,8 +49,10 @@ class DocumentBatchTests(unittest.TestCase):
             self.assertEqual(self.records(output), [{'id': 1, 'text': 'rewritten first\ntext'}])
             # Simulate a torn export; the checkpoint remains authoritative.
             output.write_text('broken JSON')
-            result = self.invoke('embed-batch', source, output, '-j', '2')
-            self.assertEqual(result.exit_code, 0, result.output)
+            # Simulate interruption just before successful-run cleanup.
+            with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
+                result = self.invoke('embed-batch', source, output, '-j', '2')
+            self.assertNotEqual(result.exit_code, 0)
             self.assertEqual(calls, ['first\ntext', 'second café', 'second café'])
             self.assertEqual(self.records(output)[1], {'id': '1', 'text': 'rewritten second café'})
             output.unlink()
@@ -98,7 +100,8 @@ class DocumentBatchTests(unittest.TestCase):
         source = self.write_jsonl([{'id': 'x', 'text': 'Text.'}])
         output = self.root / 'results.jsonl'
         with patch.object(detect, 'callback', lambda **options: click.echo('Report')):
-            self.assertEqual(self.invoke('detect-batch', source, output).exit_code, 0)
+            with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
+                self.assertNotEqual(self.invoke('detect-batch', source, output).exit_code, 0)
             result = self.invoke('detect-batch', source, output, '--seed', '99')
             self.assertIn('Input or settings changed', result.output)
             source.write_text('{"id":"x","text":"Changed."}\n')
@@ -121,7 +124,7 @@ class DocumentBatchTests(unittest.TestCase):
     def test_checkpoint_locked_during_processing(self):
         source = self.write_jsonl([{'id': 'x', 'text': 'Text.'}])
         output = self.root / 'results.jsonl'
-        state = output.with_name(output.name + '.detect-batch.sqlite3')
+        state = output.with_name('.~' + output.name + '.detect-batch.sqlite3')
         def callback(**options):
             with sqlite3.connect(state, timeout=0) as db:
                 with self.assertRaises(sqlite3.OperationalError):
@@ -228,8 +231,9 @@ class DocumentBatchTests(unittest.TestCase):
                         output_file.write_bytes(text_file.read_bytes())
                     click.echo('Report')
                 with patch.object(command, 'callback', callback):
-                    result = self.invoke(operation + '-batch', source, output)
-                    self.assertEqual(result.exit_code, 0, result.output)
+                    with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
+                        result = self.invoke(operation + '-batch', source, output)
+                    self.assertNotEqual(result.exit_code, 0)
                     target = output / 'nested' / 'one.txt'
                     expected = target.read_bytes()
                     target.unlink()
@@ -279,7 +283,7 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 1)
         self.assertNotIn('Traceback', result.output)
         source = self.write_jsonl([{'id': 'x', 'text': 'Text.'}])
-        state = output.with_name(output.name + '.detect-batch.sqlite3')
+        state = output.with_name('.~' + output.name + '.detect-batch.sqlite3')
         state.write_bytes(b'not a database')
         result = self.invoke('detect-batch', source, output)
         self.assertEqual(result.exit_code, 1)
@@ -291,8 +295,9 @@ class DocumentBatchTests(unittest.TestCase):
         (source / 'nested' / 'one.txt').write_text('Text.')
         output = self.root / 'reports'
         with patch.object(detect, 'callback', side_effect=lambda **kw: click.echo('Report')) as callback:
-            result = self.invoke('detect-batch', source, output)
-            self.assertEqual(result.exit_code, 0, result.output)
+            with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
+                result = self.invoke('detect-batch', source, output)
+            self.assertNotEqual(result.exit_code, 0)
             (output / 'nested' / 'one.txt').unlink()
             (output / 'nested').rmdir()
             outside = self.root / 'outside'
@@ -303,6 +308,52 @@ class DocumentBatchTests(unittest.TestCase):
             self.assertIn('escapes the output directory', result.output)
             callback.assert_called_once()
             self.assertEqual(list(outside.iterdir()), [])
+
+    def test_success_removes_checkpoints_for_both_commands_and_input_types(self):
+        directory = self.root / 'texts'
+        directory.mkdir()
+        (directory / 'one.txt').write_text('Text.')
+        jsonl = self.write_jsonl([{'id': 'one', 'text': 'Text.'}])
+        for operation, command in (('embed', embed), ('detect', detect)):
+            for source in (directory, jsonl):
+                with self.subTest(operation=operation, source=source):
+                    output = self.root / (operation + ('-files' if source.is_dir() else '.jsonl'))
+                    state = (output / f'.~{operation}-batch.sqlite3' if source.is_dir()
+                             else output.with_name(f'.~{output.name}.{operation}-batch.sqlite3'))
+                    def callback(text_file, output_file=None, **options):
+                        self.assertTrue(state.exists())
+                        if output_file:
+                            output_file.write_text('Rewritten.')
+                        click.echo('Report')
+                    with patch.object(command, 'callback', callback):
+                        result = self.invoke(operation + '-batch', source, output)
+                    self.assertEqual(result.exit_code, 0, result.output)
+                    self.assertFalse(state.exists())
+                    self.assertEqual(list(state.parent.glob(state.name + '*')), [])
+                    self.assertTrue(output.exists())
+
+    def test_interruption_keeps_prefixed_checkpoint_and_resume_removes_it(self):
+        source = self.write_jsonl([{'id': 'one', 'text': 'Text.'}])
+        output = self.root / 'results.jsonl'
+        state = output.with_name('.~results.jsonl.detect-batch.sqlite3')
+        with patch.object(detect, 'callback', side_effect=KeyboardInterrupt):
+            result = self.invoke('detect-batch', source, output)
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertTrue(state.exists())
+        with patch.object(detect, 'callback', side_effect=lambda **kw: click.echo('Report')):
+            result = self.invoke('detect-batch', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertFalse(state.exists())
+
+    def test_checkpoint_cleanup_removes_sqlite_auxiliary_files(self):
+        from posthoc_watermarking.document_batches import remove_checkpoint
+        state = self.root / '.~checkpoint.sqlite3'
+        files = [Path(str(state) + suffix) for suffix in ('', '-journal', '-wal', '-shm')]
+        for path in files:
+            path.write_text('temporary')
+        remove_checkpoint(state)
+        remove_checkpoint(state)  # Missing auxiliary files are harmless.
+        self.assertTrue(all(not path.exists() for path in files))
 
 
 if __name__ == '__main__':

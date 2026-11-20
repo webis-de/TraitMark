@@ -71,6 +71,11 @@ def result_line(key: DocumentId, text: str, report: str, operation: str) -> str:
     return json.dumps(record, ensure_ascii=False) + '\n'
 
 
+def remove_checkpoint(state: Path) -> None:
+    for suffix in ('-journal', '-wal', '-shm', ''):
+        Path(str(state) + suffix).unlink(missing_ok=True)
+
+
 def run_collection(command: click.Command, source: Path, output: Path, options: dict) -> None:
     source, output = source.resolve(), output.resolve()
     directory = source.is_dir()
@@ -85,8 +90,8 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
         raise click.ClickException('No input documents found.')
 
     operation = command.name
-    state = output / f'.{operation}-batch.sqlite3' if directory else output.with_name(
-        output.name + f'.{operation}-batch.sqlite3'
+    state = output / f'.~{operation}-batch.sqlite3' if directory else output.with_name(
+        f'.~{output.name}.{operation}-batch.sqlite3'
     )
     # Bind checkpoints to content and semantic options, never to credentials.
     settings = {key: value for key, value in options.items()
@@ -165,7 +170,8 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
                         stream.flush()
                         os.fsync(stream.fileno())
                 click.echo(f'\n{report_text}')
-        click.echo(f'Completed {len(documents)} documents. Output: {output}', err=True)
+    remove_checkpoint(state)
+    click.echo(f'Completed {len(documents)} documents. Output: {output}', err=True)
 
 
 def register_batch_commands(group: click.Group, embed: click.Command, detect: click.Command) -> None:
