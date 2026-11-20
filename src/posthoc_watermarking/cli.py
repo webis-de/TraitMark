@@ -1,6 +1,6 @@
 import math
 import random
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import batched, chain
 from pathlib import Path
@@ -10,8 +10,8 @@ import click
 import pysbd
 from openai import OpenAI, OpenAIError
 from pysbd.utils import TextSpan
-from scipy.stats import f, ncf
-from statsmodels.stats.power import TTestPower
+from scipy.stats import f, ncf, t
+from statsmodels.stats.power import TTestPower, normal_sample_size_one_tail
 from tqdm import tqdm
 
 from .batches import BatchRequest, run_batches
@@ -126,10 +126,27 @@ def required_observations(
     return upper
 
 
-def report_power(
+def report_power_table(
+    required_count: Callable[[float], int | None], sentences_per_observation: int
+) -> None:
+    show_pairs = sentences_per_observation == 2
+    header = f"{'Target power':<14} {'Required sentences':>18}"
+    if show_pairs:
+        header += f" {'Required pairs':>16}"
+    click.echo(header)
+    for target in (0.80, 0.90, 0.95, 0.99):
+        observations = required_count(target)
+        sentences = observations * sentences_per_observation if observations is not None else "n/a"
+        row = f"{target:<14.0%} {sentences:>18}"
+        if show_pairs:
+            row += f" {observations if observations is not None else 'n/a':>16}"
+        click.echo(row)
+
+
+def report_paired_power(
     deltas: list[float], mean_delta: float, sentences_per_observation: int, alpha: float
 ) -> None:
-    click.echo(f"\nPower analysis (two-sided paired t-test, alpha = {alpha})")
+    click.echo(f"\nPaired improvement power (original vs. rewrite, two-sided t-test, alpha = {alpha})")
     if len(deltas) < 2:
         click.echo("Required sentence counts are unavailable with fewer than two score differences.")
         return
@@ -148,18 +165,35 @@ def report_power(
 
     magnitude = abs(effect)
     analysis = TTestPower()
-    show_pairs = sentences_per_observation == 2
-    header = f"{'Target power':<14} {'Required sentences':>18}"
-    if show_pairs:
-        header += f" {'Required pairs':>16}"
-    click.echo(header)
-    for target in (0.80, 0.90, 0.95, 0.99):
-        observations = required_observations(analysis, magnitude, alpha, target)
-        sentences = observations * sentences_per_observation if observations is not None else "n/a"
-        row = f"{target:<14.0%} {sentences:>18}"
-        if show_pairs:
-            row += f" {observations if observations is not None else 'n/a':>16}"
-        click.echo(row)
+    report_power_table(
+        lambda target: required_observations(analysis, magnitude, alpha, target),
+        sentences_per_observation,
+    )
+
+
+def report_detection_power(
+    scores: list[float], null_sd: float, sentences_per_observation: int, alpha: float
+) -> None:
+    click.echo(f"\nBlind detection power (rewrite vs. zero, one-sided z-test, alpha = {alpha})")
+    if len(scores) < 2 or not null_sd:
+        click.echo("Required sentence counts need at least two scores and positive null variance.")
+        return
+
+    mean = fmean(scores)
+    observed_sd = stdev(scores)
+    if mean <= 0 or not observed_sd:
+        click.echo("Required sentence counts need a positive mean rewrite score and positive score variance.")
+        return
+
+    click.echo(f"Null SD per detection score = {null_sd:.6f}")
+
+    def required_count(target: float) -> int | None:
+        estimate = normal_sample_size_one_tail(
+            diff=mean, power=target, alpha=alpha, std_null=null_sd, std_alternative=observed_sd
+        )
+        return max(1, math.ceil(estimate)) if math.isfinite(estimate) else None
+
+    report_power_table(required_count, sentences_per_observation)
 
 
 @dataclass
@@ -169,6 +203,7 @@ class Selection:
     original_scores: list[float]
     rewritten_scores: list[float]
     null_sd: float
+    rewrite_null_sd: float
 
 
 def select_ordinary(sentences: list[Sentence], dimensions: int) -> Selection:
@@ -181,9 +216,8 @@ def select_ordinary(sentences: list[Sentence], dimensions: int) -> Selection:
         indexes.append(selected)
         original_scores.append(math.sumprod(sentence.original, sentence.direction))
         rewritten_scores.append(scores[selected])
-    return Selection(
-        "Sentence / ordinary", indexes, original_scores, rewritten_scores, 1 / math.sqrt(dimensions)
-    )
+    null_sd = 1 / math.sqrt(dimensions)
+    return Selection("Sentence / ordinary", indexes, original_scores, rewritten_scores, null_sd, null_sd)
 
 
 def select_contrastive(sentences: list[Sentence], dimensions: int) -> Selection:
@@ -191,6 +225,7 @@ def select_contrastive(sentences: list[Sentence], dimensions: int) -> Selection:
     original_scores = []
     rewritten_scores = []
     null_variances = []
+    rewrite_null_variances = []
     for first, second in batched(sentences, 2):
         direction = difference(first.direction, second.direction)
         original_difference = difference(first.original, second.original)
@@ -200,21 +235,75 @@ def select_contrastive(sentences: list[Sentence], dimensions: int) -> Selection:
         best_first = max(range(len(first_scores)), key=first_scores.__getitem__)
         best_second = min(range(len(second_scores)), key=second_scores.__getitem__)
         indexes.extend((best_first, best_second))
+        rewrite_difference = difference(first.candidates[best_first], second.candidates[best_second])
         original_scores.append(math.sumprod(original_difference, direction))
-        rewritten_scores.append(first_scores[best_first] - second_scores[best_second])
+        rewritten_scores.append(math.sumprod(rewrite_difference, direction))
         null_variances.append(contrast_null_variance(original_difference, dimensions))
+        rewrite_null_variances.append(contrast_null_variance(rewrite_difference, dimensions))
     null_sd = math.sqrt(fmean(null_variances)) if null_variances else 0.0
-    return Selection("Contrast pair / contrastive", indexes, original_scores, rewritten_scores, null_sd)
+    rewrite_null_sd = math.sqrt(fmean(rewrite_null_variances)) if rewrite_null_variances else 0.0
+    return Selection(
+        "Contrast pair / contrastive", indexes, original_scores, rewritten_scores,
+        null_sd, rewrite_null_sd,
+    )
 
 
-def report(selection: Selection, unpaired: bool, sentences_per_observation: int, alpha: float) -> None:
+def report_detection(
+    scores: list[float], null_sd: float, method: str, seed: int, alpha: float
+) -> None:
+    mean = fmean(scores)
+    sample_sd = f"{stdev(scores):.6f}" if len(scores) > 1 else "n/a"
+    null_mean_sd = null_sd / math.sqrt(len(scores))
+    unit_label = "sentence" if method == "ordinary" else "pair"
+    click.echo(f"Method = {method}, seed = {seed}")
+    click.echo(f"Scored {unit_label} count = {len(scores)}")
+    click.echo(f"Mean score = {mean:.6f}")
+    click.echo(f"Sample score SD = {sample_sd}")
+    click.echo("Null mean score = 0")
+    click.echo(f"Null SD of the mean = {null_mean_sd:.6f}")
+    click.echo(f"Alpha = {alpha}")
+    if null_mean_sd:
+        z_score = mean / null_mean_sd
+        p_value = 0.5 * math.erfc(z_score / math.sqrt(2))
+        click.echo(f"Z-score = {z_score:+.6f}")
+        click.echo(f"One-sided p-value (normal approximation) = {p_value:.6g}")
+        click.echo(f"Reject the null hypothesis = {'yes' if p_value <= alpha else 'no'}")
+    else:
+        click.echo("Z-score and p-value are unavailable with zero null variance.")
+
+
+def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> None:
+    if len(deltas) < 2:
+        click.echo("Paired t-test requires at least two score differences.")
+        return
+    delta_sd = stdev(deltas)
+    if not delta_sd:
+        click.echo("Paired t-test is unavailable with zero variance in paired differences.")
+        return
+
+    degrees_of_freedom = len(deltas) - 1
+    statistic = mean_delta / (delta_sd / math.sqrt(len(deltas)))
+    p_value = 2 * t.sf(abs(statistic), degrees_of_freedom)
+    click.echo(f"T-statistic = {statistic:+.6f} (df = {degrees_of_freedom})")
+    click.echo(f"Two-sided p-value = {p_value:.6g}")
+    click.echo(f"Reject equal mean scores = {'yes' if p_value <= alpha else 'no'}")
+
+
+def report_embedding(selection: Selection, unpaired: bool, method: str, seed: int, alpha: float) -> None:
     if selection.original_scores:
+        click.echo("Blind detection (rewrite vs. theoretical null, one-sided one-sample z-test)")
+        report_detection(selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha)
+        sentences_per_observation = 1 if method == "ordinary" else 2
+        report_detection_power(
+            selection.rewritten_scores, selection.rewrite_null_sd, sentences_per_observation, alpha
+        )
+
         deltas = [
             new - old
             for old, new in zip(selection.original_scores, selection.rewritten_scores, strict=True)
         ]
         mean_delta = fmean(deltas)
-        click.echo("Theoretical original mean = 0.")
+        click.echo(f"\nPaired comparison (rewrite vs. original, two-sided paired t-test, alpha = {alpha})")
         click.echo(
             f"{'Score / selection':<33} {'Count':>6} {'Original mean':>13} {'Original SD':>12} "
             f"{'Rewrite mean':>13} {'Rewrite SD':>12} {'Mean delta':>13} "
@@ -224,11 +313,76 @@ def report(selection: Selection, unpaired: bool, sentences_per_observation: int,
             selection.label, selection.original_scores, selection.rewritten_scores,
             selection.null_sd, mean_delta,
         )
-        report_power(deltas, mean_delta, sentences_per_observation, alpha)
+        report_paired_test(deltas, mean_delta, alpha)
+        report_paired_power(deltas, mean_delta, sentences_per_observation, alpha)
     else:
         click.echo("No complete sentence pairs to score.")
     if unpaired:
         click.echo("The final unpaired sentence was copied unchanged.")
+
+
+def sentence_spans(segmenter: pysbd.Segmenter, text: str) -> list[TextSpan]:
+    return [span for span in segmenter.segment(text) if span.sent.strip()]
+
+
+def sentence_bounds(span: TextSpan) -> tuple[int, int]:
+    return span.end - len(span.sent.lstrip()), span.start + len(span.sent.rstrip())
+
+
+def render_rewrites(
+    text: str, spans: list[TextSpan], rewrites: list[str]
+) -> tuple[str, list[tuple[int, int]]]:
+    parts = []
+    bounds = []
+    cursor = offset = 0
+    for span, rewrite in zip(spans, rewrites, strict=True):
+        start, end = sentence_bounds(span)
+        separator = text[cursor:start]
+        parts.extend((separator, rewrite))
+        offset += len(separator)
+        bounds.append((offset, offset + len(rewrite)))
+        offset += len(rewrite)
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts), bounds
+
+
+def choose_rewrites(
+    text: str, spans: list[TextSpan], embedded: list[Sentence], paraphrases: list[list[str]],
+    method: str, dimensions: int, language: str,
+) -> tuple[str, Selection]:
+    segmenter = pysbd.Segmenter(language=language, char_span=True)
+    originals = [span.sent.strip() for span in spans]
+    select = select_ordinary if method == "ordinary" else select_contrastive
+    discarded = 0
+    while True:
+        selection = select(embedded, dimensions)
+        rewrites = [
+            candidates[index]
+            for candidates, index in zip(paraphrases, selection.indexes, strict=True)
+        ]
+        rendered, expected = render_rewrites(text, spans, rewrites + originals[len(rewrites):])
+        actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
+        if actual == expected:
+            if discarded:
+                click.echo(f"Skipped {discarded} candidates to preserve sentence boundaries.", err=True)
+            return rendered, selection
+
+        mismatched = set(expected) - set(actual)
+        affected = [
+            index for index, rewrite in enumerate(rewrites)
+            if expected[index] in mismatched and rewrite != originals[index]
+        ]
+        if not affected:
+            raise click.ClickException("Could not preserve sentence boundaries in the rewritten text.")
+        for index in affected:
+            selected = selection.indexes[index]
+            paraphrases[index].pop(selected)
+            embedded[index].candidates.pop(selected)
+            discarded += 1
+            if not paraphrases[index]:
+                paraphrases[index].append(originals[index])
+                embedded[index].candidates.append(embedded[index].original)
 
 
 def read_sentences(text_file: Path, language: str) -> tuple[str, list[TextSpan]]:
@@ -241,7 +395,7 @@ def read_sentences(text_file: Path, language: str) -> tuple[str, list[TextSpan]]
         segmenter = pysbd.Segmenter(language=language, char_span=True)
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--language") from exc
-    spans = [span for span in segmenter.segment(text) if span.sent.strip()]
+    spans = sentence_spans(segmenter, text)
     if not spans:
         raise click.ClickException("The input contains no sentences.")
     return text, spans
@@ -345,9 +499,8 @@ def embed(
     """Watermark TEXT_FILE and report the change in scores."""
     text, spans = read_sentences(text_file, language)
     unpaired = method == "contrastive" and len(spans) % 2 == 1
-    if unpaired:
-        spans.pop()
-    sentences = [span.sent.strip() for span in spans]
+    scored_spans = spans[:-1] if unpaired else spans
+    sentences = [span.sent.strip() for span in scored_spans]
     api_key = read_api_key(api_key_file)
 
     try:
@@ -381,21 +534,16 @@ def embed(
     except (OpenAIError, OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
 
-    select = select_ordinary if method == "ordinary" else select_contrastive
-    selection = select(embedded, dimensions)
+    rendered, selection = choose_rewrites(
+        text, spans, embedded, paraphrases, method, dimensions, language
+    )
     try:
         with click.open_file(output_file.absolute(), "wb", atomic=True) as destination:
-            cursor = 0
-            for span, rewrites, selected in zip(spans, paraphrases, selection.indexes, strict=True):
-                start = span.end - len(span.sent.lstrip())
-                destination.write(text[cursor:start].encode("utf-8"))
-                destination.write(rewrites[selected].encode("utf-8"))
-                cursor = span.start + len(span.sent.rstrip())
-            destination.write(text[cursor:].encode("utf-8"))
+            destination.write(rendered.encode("utf-8"))
     except OSError as exc:
         raise click.ClickException(f"Could not write {output_file}: {exc}") from exc
 
-    report(selection, unpaired, 1 if method == "ordinary" else 2, alpha)
+    report_embedding(selection, unpaired, method, seed, alpha)
 
 
 @main.command()
@@ -435,7 +583,7 @@ def detect(
             math.sumprod(vector, direction)
             for vector, direction in zip(vectors, directions, strict=True)
         ]
-        null_variance = 1 / dimensions
+        null_sd = 1 / math.sqrt(dimensions)
     else:
         scores = []
         null_variances = []
@@ -445,26 +593,8 @@ def detect(
             embedding_difference = difference(first, second)
             scores.append(math.sumprod(embedding_difference, difference(r_first, r_second)))
             null_variances.append(contrast_null_variance(embedding_difference, dimensions))
-        null_variance = fmean(null_variances)
+        null_sd = math.sqrt(fmean(null_variances))
 
-    mean = fmean(scores)
-    sample_sd = f"{stdev(scores):.6f}" if len(scores) > 1 else "n/a"
-    null_mean_sd = math.sqrt(null_variance / len(scores))
-    unit_label = "sentence" if method == "ordinary" else "pair"
-    click.echo(f"Method = {method}, seed = {seed}")
-    click.echo(f"Scored {unit_label} count = {len(scores)}")
-    click.echo(f"Mean score = {mean:.6f}")
-    click.echo(f"Sample score SD = {sample_sd}")
-    click.echo("Null mean score = 0")
-    click.echo(f"Null SD of the mean = {null_mean_sd:.6f}")
-    click.echo(f"Alpha = {alpha}")
-    if null_mean_sd:
-        z_score = mean / null_mean_sd
-        p_value = 0.5 * math.erfc(z_score / math.sqrt(2))
-        click.echo(f"Z-score = {z_score:+.6f}")
-        click.echo(f"One-sided p-value (normal approximation) = {p_value:.6g}")
-        click.echo(f"Reject the null hypothesis = {'yes' if p_value <= alpha else 'no'}")
-    else:
-        click.echo("Z-score and p-value are unavailable with zero null variance.")
+    report_detection(scores, null_sd, method, seed, alpha)
     if unpaired:
         click.echo("The final unpaired sentence was excluded from detection.")

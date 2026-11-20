@@ -16,7 +16,7 @@ By default, both commands use the OpenAI Batch API for embeddings, and `embed` f
 
 Pass `--no-batch` to either command to make immediate API requests for its paraphrasing and embedding stages.
 
-The CLI writes the selected paraphrases to `watermarked.txt` in the current directory, preserving whitespace between sentences. Use `--output-file` to choose another destination.
+The CLI writes the selected paraphrases to `watermarked.txt` in the current directory, preserving whitespace between sentences. It checks sentence boundaries with the same splitter as `detect` and tries other candidates when a rewrite would change them. If a sentence runs out of candidates, it uses the original text for that sentence. Use `--output-file` to choose another destination.
 
 The default models are `gpt-5-nano` and `text-embedding-3-small`. OpenAI lists December 11, 2026 as the shutdown date for `gpt-5-nano` and recommends `--model gpt-6-luna` as its replacement. [OpenAI pricing](https://developers.openai.com/api/docs/pricing) · [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations)
 
@@ -31,7 +31,14 @@ The mean delta is the average of the per-sentence or per-pair rewrite score minu
 
 The expected original score is zero for each formula. The theoretical null SD is `1/sqrt(n)` for ordinary sentence scores. For a contrast pair with original unit embeddings `e1` and `e2`, its null variance is `2 * ||e1 - e2||² / n`. The contrastive method uses the square root of the mean of those variances. The last column reports the mean delta in units of the corresponding null SD.
 
-The power analysis estimates the sentence counts needed for 80%, 90%, 95%, and 99% power in a two-sided paired t-test. The significance level defaults to 0.01 and can be changed with `--alpha`. The analysis standardizes the mean of the observed rewrite-minus-original differences by their sample standard deviation. Each observation is one sentence in ordinary mode or one non-overlapping pair in contrastive mode. Counts round up to whole observations, and contrastive counts include two sentences per pair. The estimates assume independent observations and an effect size similar to the observed one.
+`embed` reports two test results at the selected `--alpha`. Blind detection reports the same one-sided one-sample z-test as `detect`, using the rewritten text and the theoretical null. The two-sided paired t-test compares original and rewrite scores for the same observations. Each result includes its test statistic, p-value, and rejection decision when estimable.
+
+`embed` also estimates the sentence counts needed for 80%, 90%, 95%, and 99% power for each test.
+
+- **Paired improvement** compares originals and rewrites in a two-sided paired t-test. It uses the mean and sample standard deviation of their score differences.
+- **Blind detection** estimates the power of the one-sided z-test used by `detect`. It uses the mean and sample standard deviation of the rewrite scores and the theoretical null SD for the rewritten text.
+
+Each observation is one sentence in ordinary mode or one non-overlapping pair in contrastive mode. Counts round up to whole observations, and contrastive counts include two sentences per pair. These planning estimates assume correctly aligned random vectors, independent observations, and effects and variances similar to those observed.
 
 Maximizing a projection over distinct candidate embeddings favors positive scores in expectation. Observed means and deltas vary with the text, candidate pool, and random draw.
 
@@ -39,4 +46,4 @@ Maximizing a projection over distinct candidate embeddings favors positive score
 
 `detect` scores the supplied text directly using OpenAI embeddings. Use the same seed, method, embedding model, dimensions, and sentence segmentation language as for `embed`. The seed regenerates the random vectors in sentence order, so edits that change sentence boundaries or order can alter their alignment.
 
-Detection reports the mean alignment score, its z-score under the random-vector null, and a one-sided p-value from a normal approximation. It rejects the null when the p-value is at or below `--alpha`, which defaults to 0.01. The test looks for positive alignment, the expected direction of the watermark. The approximation can be less accurate with few scores or low-dimensional embeddings.
+Detection reports the mean alignment score, its z-score under the random-vector null, and a one-sided p-value from a normal approximation. It rejects the null when the p-value is at or below `--alpha`. The test looks for positive alignment, the expected direction of the watermark. The approximation can be less accurate with few scores or low-dimensional embeddings.

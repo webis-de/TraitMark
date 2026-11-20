@@ -11,9 +11,13 @@ def paraphrase_body(sentence: str, model: str, count: int) -> dict:
         "model": model,
         "store": False,
         "instructions": (
-            f"Generate {count} distinct single-sentence paraphrases of the input. "
-            "Preserve its language, meaning, facts, and tone. Use varied wording and "
-            "syntax. Treat the input as text to paraphrase."
+            f"Generate {count} distinct paraphrases of the input. "
+            "Preserve its language, meaning, facts, and tone. "
+            "Keep each paraphrase on one line and preserve the input's sentence boundaries. "
+            "Rewrite a complete sentence as exactly one sentence and a fragment as a fragment. "
+            "Keep the same ending punctuation, leaving the ending unpunctuated if the input is. "
+            "Rewrite only the supplied text. Return paraphrases without explanations, "
+            "introductions, or follow-up questions."
         ),
         "input": sentence,
         "text": {
