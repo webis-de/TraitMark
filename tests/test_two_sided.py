@@ -1,0 +1,163 @@
+import io
+import json
+import math
+import unittest
+from contextlib import nullcontext, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import pysbd
+from click.testing import CliRunner
+from scipy.stats import norm
+
+from posthoc_watermarking import cli as c
+from posthoc_watermarking.detection import detection_statistics, render_detection
+
+
+class TwoSidedTests(unittest.TestCase):
+    def spans(self, text):
+        return c.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
+
+    def test_two_sided_p_values_are_symmetric_and_match_normal_reference(self):
+        for z in (-8., -2.576, -1., 0., 1., 2.576, 8.):
+            result = detection_statistics([z], 1., 'ordinary', 42, .01, two_sided=True)
+            self.assertAlmostEqual(result['p_value'], 2 * norm.sf(abs(z)))
+            self.assertEqual(result['z_score'], z)
+            self.assertEqual(result['rejected'], 2 * norm.sf(abs(z)) <= .01)
+            self.assertIn('Two-sided p-value', render_detection(result))
+        self.assertEqual(detection_statistics([0], 1., 'ordinary', 42, .01, two_sided=True)['p_value'], 1.)
+        missing = detection_statistics([], 0., 'contrastive', 42, .01, two_sided=True)
+        self.assertTrue(missing['two_sided'])
+        self.assertIsNone(missing['p_value'])
+
+    def test_negative_selection_and_boundary_filtering_preserve_input_candidates(self):
+        text = 'Original.'
+        candidates = [['Bad. Extra.', 'Negative.', 'Positive.']]
+        vectors = [(1., 0.), (-.9, math.sqrt(.19)), (.1, math.sqrt(.99))]
+        embedded = [c.Sentence((0., 1.), vectors.copy(), (1., 0.))]
+        rendered, selection = c.choose_rewrites(text, self.spans(text), embedded, candidates,
+                                                 'ordinary', 2, 'en', two_sided=True)
+        self.assertEqual(rendered, 'Negative.')
+        self.assertAlmostEqual(selection.rewritten_scores[0], -.9)
+        self.assertEqual(selection.original_scores, [0.])
+        self.assertEqual(candidates, [['Bad. Extra.', 'Negative.', 'Positive.']])
+        self.assertEqual(embedded[0].candidates, vectors)
+
+    def test_sign_is_document_wide_not_independently_selected_per_pair(self):
+        text = 'First. Second. Third. Fourth.'
+        embedded = [
+            c.Sentence((0., 1.), [(1., 0.), (-.1, math.sqrt(.99))], (1., 0.)),
+            c.Sentence((0., 1.), [(0., 1.)], (-1., 0.)),
+            c.Sentence((0., 1.), [(.1, math.sqrt(.99)), (-1., 0.)], (1., 0.)),
+            c.Sentence((0., 1.), [(0., 1.)], (-1., 0.)),
+        ]
+        candidates = [['First positive.', 'First negative.'], ['Second.'],
+                      ['Third positive.', 'Third negative.'], ['Fourth.']]
+        _, selection = c.choose_rewrites(text, self.spans(text), embedded, candidates,
+                                         'contrastive', 2, 'en', two_sided=True)
+        self.assertIn(selection.indexes, ([0, 0, 0, 0], [1, 0, 1, 0]))
+        self.assertNotEqual(selection.indexes, [0, 0, 1, 0])
+        self.assertAlmostEqual(abs(sum(selection.rewritten_scores)), 2.2)
+
+    def test_embed_detect_agree_for_both_methods_and_single_or_many_input(self):
+        for method in ('ordinary', 'contrastive'):
+            for many in (False, True):
+                with self.subTest(method=method, many=many), TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    source = root / ('input.jsonl' if many else 'input.txt')
+                    output = root / ('output.jsonl' if many else 'output.txt')
+                    text = 'First. Second.'
+                    source.write_text(json.dumps({'id': 'doc', 'text': text}) + '\n' if many else text)
+                    vectors = {
+                        'First.': (0., 1.), 'Second.': (0., -1.),
+                        'First plus.': (.2, math.sqrt(.96)), 'First minus.': (-.9, math.sqrt(.19)),
+                        'Second plus.': (0., -1.), 'Second minus.': (.9, math.sqrt(.19)),
+                    }
+                    def embeddings(client, texts, *args, **kwargs):
+                        return [vectors[item] for item in texts]
+                    arguments = ['--no-batch', '--two-sided', '--method', method, '-d', '2']
+                    embed_args = (['embed-many', str(source), str(output)] if many
+                                  else ['embed', str(source), '-o', str(output)])
+                    with patch.object(c, 'api_client', side_effect=lambda *args: nullcontext(None)), \
+                         patch.object(c, 'generate_paraphrases', return_value=[
+                             ['First plus.', 'First minus.'], ['Second plus.', 'Second minus.']]) as generate, \
+                         patch.object(c, 'embed_vectors', side_effect=embeddings):
+                        with patch.object(c, 'random_direction', side_effect=[(1., 0.), (-1., 0.)]):
+                            embedded = CliRunner().invoke(c.main, embed_args + arguments + ['-c', '2'])
+                        self.assertEqual(embedded.exit_code, 0, embedded.output)
+                        generate.assert_called_once()
+                        rewritten = json.loads(output.read_text())['text'] if many else output.read_text()
+                        self.assertEqual(rewritten, 'First minus. Second minus.')
+                        if many:
+                            reports = root / 'reports.jsonl'
+                            detect_args = ['detect-many', str(output), str(reports)]
+                        else:
+                            detect_args = ['detect', str(output)]
+                        with patch.object(c, 'random_direction', side_effect=[(1., 0.), (-1., 0.)]):
+                            detected = CliRunner().invoke(c.main, detect_args + arguments)
+                        self.assertEqual(detected.exit_code, 0, detected.output)
+                        self.assertIn('Two-sided p-value', detected.output)
+                        z_line = next(line for line in detected.output.splitlines() if line.startswith('Z-score ='))
+                        p_line = next(line for line in detected.output.splitlines() if line.startswith('Two-sided p-value'))
+                        self.assertIn(z_line, embedded.output)
+                        self.assertIn(p_line, embedded.output)
+                        self.assertLess(float(z_line.split(' = ')[1]), 0)
+                        if many:
+                            record = json.loads(reports.read_text())
+                            self.assertIs(record['two_sided'], True)
+                            self.assertEqual(record['id'], 'doc')
+                            self.assertIn('Test alternative = two-sided', detected.output)
+
+    def test_two_sided_power_accepts_negative_effect_and_uses_half_alpha(self):
+        with patch.object(c, 'normal_sample_size_one_tail', return_value=10.) as estimate, \
+             redirect_stdout(io.StringIO()) as output:
+            c.report_detection_power([-.1, -.2, -.3], .5, 2, .01, two_sided=True)
+        self.assertIn('two-sided z-test', output.getvalue())
+        self.assertEqual(estimate.call_count, 4)
+        self.assertAlmostEqual(estimate.call_args.kwargs['diff'], .2)
+        self.assertEqual(estimate.call_args.kwargs['alpha'], .005)
+
+    def test_two_sided_mode_is_inherited_by_all_commands(self):
+        for command in ('embed', 'detect', 'embed-many', 'detect-many'):
+            result = CliRunner().invoke(c.main, [command, '--help'])
+            self.assertEqual(result.exit_code, 0)
+            self.assertIn('--two-sided', result.output)
+
+    def test_resume_preserves_mode_and_rejects_mixing_test_alternatives(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, output = root / 'input.jsonl', root / 'output.jsonl'
+            source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n'
+                                      for key in ('first', 'second')))
+            args = ['detect-many', str(source), str(output), '--no-batch']
+            def interrupted(text_file, method, seed, alpha, two_sided, **options):
+                if text_file.read_text() == 'second':
+                    raise KeyboardInterrupt()
+                return detection_statistics([-1.], .1, method, seed, alpha, two_sided=two_sided)
+            with patch.object(c.detect, 'callback', side_effect=interrupted):
+                result = CliRunner().invoke(c.main, args + ['--two-sided'])
+            self.assertNotEqual(result.exit_code, 0)
+            saved = output.read_bytes()
+            with patch.object(c.detect, 'callback') as callback:
+                result = CliRunner().invoke(c.main, args, input='n\n')
+            self.assertNotEqual(result.exit_code, 0)
+            self.assertIn('Input or settings changed', result.output)
+            callback.assert_not_called()
+            self.assertEqual(output.read_bytes(), saved)
+            def complete(method, seed, alpha, two_sided, **options):
+                return detection_statistics([-1.], .1, method, seed, alpha, two_sided=two_sided)
+            with patch.object(c.detect, 'callback', side_effect=complete) as callback:
+                result = CliRunner().invoke(c.main, args + ['--two-sided', '-y'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            callback.assert_called_once()
+            self.assertTrue(all(json.loads(line)['two_sided'] for line in output.read_text().splitlines()))
+            self.assertIn('Null hypotheses rejected = 2/2 (100.0%)', result.output)
+
+    def test_saved_report_parser_recovers_two_sided_p_value(self):
+        from posthoc_watermarking.detection import detection_statistics_from_report
+        statistics = detection_statistics([-.3, -.5], .2, 'ordinary', 42, .01, two_sided=True)
+        recovered = detection_statistics_from_report(render_detection(statistics))
+        self.assertTrue(recovered['two_sided'])
+        self.assertLess(recovered['z_score'], 0)
+        self.assertAlmostEqual(recovered['p_value'], statistics['p_value'], places=7)
