@@ -1,0 +1,255 @@
+# Copyright 2026 Janek Bevendorff
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import math
+from collections.abc import Callable
+from statistics import fmean, stdev
+
+import click
+from scipy.stats import f, ncf, t
+from statsmodels.stats.power import TTestPower, normal_sample_size_one_tail
+
+from .detection import detection_statistics, render_detection
+from .lsh import metadata as lsh_metadata
+from .scoring import Selection
+
+
+def report_row(
+        label: str, original: list[float], rewritten: list[float], null_sd: float, delta: float
+) -> None:
+    original_sd = f'{stdev(original):.6f}' if len(original) > 1 else 'n/a'
+    rewritten_sd = f'{stdev(rewritten):.6f}' if len(rewritten) > 1 else 'n/a'
+    scaled_delta = f'{delta / null_sd:+.6f}' if null_sd else 'n/a'
+    click.echo(
+        f'{label:<33} {len(original):>6} {fmean(original):>13.6f} {original_sd:>12} '
+        f'{fmean(rewritten):>13.6f} {rewritten_sd:>12} {delta:>13.6f} '
+        f'{null_sd:>10.6f} {scaled_delta:>12}'
+    )
+
+
+def required_observations(
+        analysis: TTestPower, effect: float, alpha: float, target: float
+) -> int | None:
+    def power_at(observations: int) -> float:
+        power = analysis.power(effect, observations, alpha)
+        if math.isfinite(power):
+            return power
+        # Squaring the t statistic gives the equivalent noncentral F test.
+        df = observations - 1
+        return ncf.sf(f.isf(alpha, 1, df), 1, df, effect * effect * observations)
+
+    # Statsmodels evaluates sample sizes as floats. Search within the exact integer range.
+    lower, upper = 1, 2
+    while power_at(upper) < target and upper < 2 ** 53:
+        lower, upper = upper, upper * 2
+
+    if not power_at(upper) >= target:
+        return None
+
+    while upper - lower > 1:
+        middle = (lower + upper) // 2
+        if power_at(middle) >= target:
+            upper = middle
+        else:
+            lower = middle
+
+    return upper
+
+
+def report_power_table(
+        required_count: Callable[[float], int | None], sentences_per_observation: int
+) -> None:
+    show_pairs = sentences_per_observation == 2
+    header = f'{'Target power':<14} {'Required sentences':>18}'
+    if show_pairs:
+        header += f' {'Required pairs':>16}'
+    click.echo(header)
+
+    for target in (0.80, 0.90, 0.95, 0.99):
+        observations = required_count(target)
+        sentences = observations * sentences_per_observation if observations is not None else 'n/a'
+        row = f'{target:<14.0%} {sentences:>18}'
+        if show_pairs:
+            row += f' {observations if observations is not None else 'n/a':>16}'
+        click.echo(row)
+
+
+def report_paired_power(
+        deltas: list[float], mean_delta: float, sentences_per_observation: int, alpha: float
+) -> None:
+    click.echo(f'\nPaired improvement power (original vs. rewrite, two-sided t-test, alpha = {alpha})')
+    if len(deltas) < 2:
+        click.echo('Required sentence counts are unavailable with fewer than two score differences.')
+        return
+
+    delta_sd = stdev(deltas)
+    click.echo(f'SD of paired differences = {delta_sd:.6f}')
+    if delta_sd == 0:
+        click.echo('Required sentence counts are unavailable with zero variance in paired differences.')
+        return
+
+    effect = mean_delta / delta_sd
+    click.echo(f'Standardized paired effect (d_z) = {effect:+.6f}')
+    if effect == 0:
+        click.echo('A zero mean difference has no finite sample size for these power targets.')
+        return
+
+    magnitude = abs(effect)
+    analysis = TTestPower()
+    report_power_table(
+        lambda target: required_observations(analysis, magnitude, alpha, target),
+        sentences_per_observation,
+    )
+
+
+def report_detection_power(
+        scores: list[float], null_sd: float, sentences_per_observation: int, alpha: float,
+        two_sided: bool = True,
+) -> None:
+    alternative = 'two-sided' if two_sided else 'one-sided'
+    click.echo(f'\nBlind detection power (rewrite vs. zero, {alternative} z-test, alpha = {alpha})')
+    if len(scores) < 2 or not null_sd:
+        click.echo('Required sentence counts need at least two scores and positive null variance.')
+        return
+
+    mean = fmean(scores)
+    observed_sd = stdev(scores)
+    if (mean == 0 if two_sided else mean <= 0) or not observed_sd:
+        direction = 'nonzero' if two_sided else 'positive'
+        click.echo(f'Required sentence counts need a {direction} mean rewrite score and positive score variance.')
+        return
+
+    click.echo(f'Null SD per detection score = {null_sd:.6f}')
+
+    def required_count(target: float) -> int | None:
+        # For two-sided detection, planning for the signal's tail alone is conservative.
+        estimate = normal_sample_size_one_tail(
+            diff=abs(mean) if two_sided else mean, power=target, alpha=alpha / 2 if two_sided else alpha,
+            std_null=null_sd, std_alternative=observed_sd
+        )
+        return max(1, math.ceil(estimate)) if math.isfinite(estimate) else None
+
+    report_power_table(required_count, sentences_per_observation)
+
+
+def report_detection(
+        scores: list[float], null_sd: float, method: str, seed: int, alpha: float, two_sided: bool = True,
+) -> dict:
+    statistics = detection_statistics(scores, null_sd, method, seed, alpha, two_sided=two_sided)
+    click.echo(render_detection(statistics), nl=False)
+    return statistics
+
+
+def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> dict:
+    statistics = {
+        'count': len(deltas), 'mean_delta': mean_delta if deltas else None,
+        'delta_sd': stdev(deltas) if len(deltas) > 1 else None,
+        'd_z': None, 't_statistic': None, 'p_value': None, 'rejected': None,
+    }
+    if len(deltas) < 2:
+        click.echo('Paired t-test requires at least two score differences.')
+        return statistics
+
+    delta_sd = stdev(deltas)
+    if not delta_sd:
+        click.echo('Paired t-test is unavailable with zero variance in paired differences.')
+        return statistics
+
+    degrees_of_freedom = len(deltas) - 1
+    statistic = mean_delta / (delta_sd / math.sqrt(len(deltas)))
+    p_value = 2 * t.sf(abs(statistic), degrees_of_freedom)
+    statistics.update(d_z=mean_delta / delta_sd, t_statistic=statistic,
+                      p_value=float(p_value), rejected=bool(p_value <= alpha))
+    click.echo(f'T-statistic = {statistic:+.6f} (df = {degrees_of_freedom})')
+    click.echo(f'Two-sided p-value = {p_value:.6g}')
+    click.echo(f'Reject equal mean scores = {'yes' if p_value <= alpha else 'no'}')
+    return statistics
+
+
+def report_paired_comparison(selection: Selection, sentences_per_observation: int, alpha: float, lsh: bool) -> dict:
+    deltas = [
+        new - old
+        for old, new in zip(selection.original_scores, selection.rewritten_scores, strict=True)
+    ]
+    mean_delta = fmean(deltas)
+    paired_description = ('descriptive, dependent LSH scores' if lsh
+                          else f'two-sided paired t-test, alpha = {alpha}')
+    click.echo(f'\nPaired comparison (rewrite vs. original, {paired_description})')
+    click.echo(
+        f'{'Score / selection':<33} {'Count':>6} {'Original mean':>13} {'Original SD':>12} '
+        f'{'Rewrite mean':>13} {'Rewrite SD':>12} {'Mean delta':>13} '
+        f'{'Null SD':>10} {'Delta / SD':>12}'
+    )
+    report_row(
+        selection.label, selection.original_scores, selection.rewritten_scores,
+        selection.null_sd, mean_delta,
+    )
+    if lsh:
+        click.echo('Paired t-test and power estimates are unavailable for dependent LSH scores.')
+        return {
+            'count': len(deltas), 'mean_delta': mean_delta,
+            'delta_sd': stdev(deltas) if len(deltas) > 1 else None,
+            'd_z': None, 't_statistic': None, 'p_value': None, 'rejected': None,
+        }
+    statistics = report_paired_test(deltas, mean_delta, alpha)
+    report_paired_power(deltas, mean_delta, sentences_per_observation, alpha)
+    return statistics
+
+
+def report_embedding(selection: Selection, unpaired: bool, method: str, seed: int, alpha: float,
+                     two_sided: bool = True, skipped: int = 0, *, lsh: bool = False,
+                     lsh_bits: int = 3, lsh_margin: float = .02) -> dict:
+    statistics = {
+        'blind_detection': detection_statistics([], 0., method, seed, alpha, two_sided=two_sided),
+        'paired_comparison': None, 'original_mean': None, 'rewritten_mean': None,
+        'unpaired_sentence_copied': unpaired,
+    }
+    if selection.original_scores:
+        statistics.update(original_mean=fmean(selection.original_scores),
+                          rewritten_mean=fmean(selection.rewritten_scores))
+        sentences_per_observation = 1 if method == 'ordinary' else 2
+
+        statistics['paired_comparison'] = report_paired_comparison(selection, sentences_per_observation, alpha, lsh)
+
+        alternative = 'two-sided' if two_sided else 'one-sided'
+        click.echo(f'\nBlind detection (rewrite vs. theoretical null, {alternative} one-sample z-test)')
+        if lsh:
+            statistics['blind_detection'] = detection_statistics(
+                selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha, two_sided=two_sided,
+            )
+            statistics['blind_detection'].update(lsh_metadata(lsh_bits, lsh_margin, method))
+            click.echo(render_detection(statistics['blind_detection']), nl=False)
+            click.echo('Blind power estimates are unavailable for dependent LSH scores.')
+        else:
+            statistics['blind_detection'] = report_detection(
+                selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha, two_sided=two_sided,
+            )
+            report_detection_power(
+                selection.rewritten_scores, selection.rewrite_null_sd, sentences_per_observation, alpha,
+                two_sided=two_sided,
+            )
+
+    elif not skipped:
+        click.echo('No complete sentence pairs to score.')
+
+    if skipped:
+        unit_label = 'sentence' if method == 'ordinary' else 'adjacent pair' if lsh else 'pair'
+        statistics['blind_detection']['unavailable_score_count'] = skipped
+        click.echo(f'Unavailable embeddings left {skipped} {unit_label} score(s) uncounted.')
+    if unpaired:
+        click.echo('The final unpaired sentence was copied unchanged.')
+    if lsh:
+        statistics['blind_detection'].update(lsh_metadata(lsh_bits, lsh_margin, method))
+
+    return statistics

@@ -57,7 +57,7 @@ def render_detection(statistics: dict) -> str:
     ]
     if statistics.get('lsh', False):
         lines.insert(1, f'Seed synchronization = LSH ({statistics['lsh_bits']} bits, '
-                     f'margin = {statistics['lsh_margin']:g})')
+                        f'margin = {statistics['lsh_margin']:g})')
     alternative = 'Two-sided' if statistics.get('two_sided', True) else 'One-sided'
     if statistics['p_value'] is not None:
         lines.extend([
@@ -75,11 +75,12 @@ def render_detection(statistics: dict) -> str:
 
 
 def detection_statistics_from_report(report: str) -> dict | None:
-    '''Read legacy checkpoint reports; new results never need to parse rendered output.'''
+    '''Read legacy checkpoint reports that lack structured statistics.'''
     fields = dict(line.split(' = ', 1) for line in report.splitlines() if ' = ' in line)
     count = fields.get('Scored sentence count', fields.get('Scored pair count'))
     if count is None:
         return None
+
     statistics = {'count': int(count), 'mean_score': float(fields['Mean score'])}
     two_sided = 'Two-sided p-value (normal approximation)' in fields
     statistics['two_sided'] = two_sided
@@ -87,14 +88,17 @@ def detection_statistics_from_report(report: str) -> dict | None:
     for field, label in (('score_sd', 'Sample score SD'), ('null_mean_sd', 'Null SD of the mean'),
                          ('z_score', 'Z-score'), ('p_value', f'{alternative} p-value (normal approximation)')):
         statistics[field] = float(fields[label]) if fields.get(label, 'n/a') != 'n/a' else None
+
     statistics['rejected'] = (fields['Reject the null hypothesis'] == 'yes'
                               if 'Reject the null hypothesis' in fields else None)
     statistics['unpaired_sentence_excluded'] = 'The final unpaired sentence was excluded from detection.' in report
+
     if 'Method' in fields:
         method, _, seed = fields['Method'].partition(', seed = ')
         statistics['method'] = method
         if seed:
             statistics['seed'] = int(seed)
+
     if 'Alpha' in fields:
         statistics['alpha'] = float(fields['Alpha'])
     return statistics
@@ -106,13 +110,16 @@ def complete_detection_statistics(values: dict | None, options: dict) -> dict:
     statistics.update(values or {})
     statistics['score_unit'] = 'sentence' if statistics['method'] == 'ordinary' else 'pair'
     if statistics.get('lsh', options.get('lsh', False)):
-        statistics.update(lsh_metadata(statistics.get('lsh_bits', options.get('lsh_bits', 3)),
-                                       statistics.get('lsh_margin', options.get('lsh_margin', .02)),
-                                       statistics['method']))
+        statistics.update(lsh_metadata(
+            statistics.get('lsh_bits', options.get('lsh_bits', 3)),
+            statistics.get('lsh_margin', options.get('lsh_margin', .02)), statistics['method']))
+
     if statistics['null_sd'] is None and statistics['null_mean_sd'] is not None and statistics['count']:
         statistics['null_sd'] = statistics['null_mean_sd'] * math.sqrt(statistics['count'])
+
     for field in ('embedding_model', 'dimensions', 'language'):
         statistics[field] = options.get(field)
+
     return statistics
 
 

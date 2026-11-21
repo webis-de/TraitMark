@@ -16,6 +16,8 @@ except ImportError:
     import httpx
 
 from posthoc_watermarking import cli as c
+from posthoc_watermarking import provider
+from posthoc_watermarking import rewrites
 
 
 class CliTests(unittest.TestCase):
@@ -36,18 +38,18 @@ class CliTests(unittest.TestCase):
 
     def test_reading_sentence_and_key_files(self):
         self.source.write_bytes(b'\xef\xbb\xbfFirst.\r\nSecond.')
-        text, spans = c.read_sentences(self.source, 'en')
+        text, spans = rewrites.read_sentences(self.source, 'en')
         self.assertEqual(text, 'First.\r\nSecond.')
         self.assertEqual(len(spans), 2)
         with self.assertRaises(click.BadParameter):
-            c.read_sentences(self.source, 'not-a-language')
+            rewrites.read_sentences(self.source, 'not-a-language')
         for data in (b'', b'  \r\n', b'\xff'):
             self.source.write_bytes(data)
             with self.subTest(data=data), self.assertRaises(click.ClickException):
-                c.read_sentences(self.source, 'en')
+                rewrites.read_sentences(self.source, 'en')
         self.source.unlink()
         with self.assertRaisesRegex(click.ClickException, 'Could not read'):
-            c.read_sentences(self.source, 'en')
+            rewrites.read_sentences(self.source, 'en')
         self.assertIsNone(c.read_api_key(None))
         key = self.root / 'test.key'
         key.write_bytes(b'\xef\xbb\xbf test-key \n')
@@ -66,7 +68,7 @@ class CliTests(unittest.TestCase):
             seen.append((str(request.url), request.headers.get('Authorization')))
             return httpx.Response(200, json={'data': [], 'object': 'list'})
         factory = lambda **options: DefaultHttpxClient(transport=httpx.MockTransport(transport), **options)
-        with patch.dict(os.environ, {}, clear=True), patch.object(c, 'DefaultHttpxClient', side_effect=factory):
+        with patch.dict(os.environ, {}, clear=True), patch.object(provider, 'DefaultHttpxClient', side_effect=factory):
             with c.api_client(None, 'http://example.test/v1') as client:
                 client.models.list()
         self.assertEqual(seen, [('http://example.test/v1/models', None)])
@@ -111,7 +113,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(requests[0].input_count, 2)
             return [parse({'data': [{'index': 1, 'embedding': [0, 5]},
                                     {'index': 0, 'embedding': [3, 0]}]}, 2)]
-        with patch.object(c, 'run_batches', side_effect=run):
+        with patch.object(provider, 'run_batches', side_effect=run):
             self.assertEqual(c.embed_vectors(None, ['a', 'b'], 'model', 2), [(1, 0), (0, 1)])
 
     def test_embedding_content_rejection_leaves_a_placeholder_in_input_order(self):

@@ -13,6 +13,8 @@ import pysbd
 from click.testing import CliRunner
 
 from posthoc_watermarking import cli as c
+from posthoc_watermarking import rewrites
+from posthoc_watermarking import scoring
 from posthoc_watermarking.detection import detection_statistics
 from posthoc_watermarking.lsh import SemanticLSH, normalized
 
@@ -69,8 +71,8 @@ class BeamSearchTests(unittest.TestCase):
 
 class AdaptiveSamplingTests(unittest.TestCase):
     def setup_pools(self, text, paraphrases, vectors):
-        spans = c.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
-        embedded = [c.Sentence((1., 0.), pool.copy(), (1., 0.)) for pool in vectors]
+        spans = rewrites.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
+        embedded = [scoring.Sentence((1., 0.), pool.copy(), (1., 0.)) for pool in vectors]
         return spans, [pool.copy() for pool in paraphrases], embedded
 
     def replenish(self, text, spans, paraphrases, embedded, **options):
@@ -79,7 +81,7 @@ class AdaptiveSamplingTests(unittest.TestCase):
                         n_jobs=3, thinking_effort='none')
         settings.update(options)
         with redirect_stderr(io.StringIO()):
-            c.replenish_candidates(None, text, spans, paraphrases, embedded, **settings)
+            rewrites.replenish_candidates(None, text, spans, paraphrases, embedded, **settings)
 
     def test_only_deficient_sentence_is_replenished_and_stops_when_sufficient(self):
         for no_batch in (False, True):
@@ -89,9 +91,9 @@ class AdaptiveSamplingTests(unittest.TestCase):
                     text, [['Good.', 'Good.', 'Bad. Extra.'], ['Other.', 'Different.']],
                     [[(1., 0.)]*3, [(1., 0.)]*2])
                 # The third, unscored sentence must still participate in boundary validation.
-                with patch.object(c, 'generate_paraphrases', return_value=[
+                with patch.object(rewrites, 'generate_paraphrases', return_value=[
                          ['Good.', 'First.', 'New.', 'New.']]) as generate, \
-                     patch.object(c, 'embed_vectors', return_value=[(0., 1.)]) as embed:
+                     patch.object(rewrites, 'embed_vectors', return_value=[(0., 1.)]) as embed:
                     self.replenish(text, spans, paraphrases, embedded, no_batch=no_batch)
                 generate.assert_called_once()
                 self.assertEqual(generate.call_args.args[1], ['First.'])
@@ -109,8 +111,8 @@ class AdaptiveSamplingTests(unittest.TestCase):
         spans, paraphrases, embedded = self.setup_pools(text, [['Near.']], [[(0., 1.)]])
         hasher = SemanticLSH(42, 2, 1, .2)
         hasher.planes = ((1., 0.),)
-        with patch.object(c, 'generate_paraphrases', side_effect=[[['Stable.']], [['Another.']]]) as generate, \
-             patch.object(c, 'embed_vectors', side_effect=[[(1., 0.)], [(-1., 0.)]]) as embed:
+        with patch.object(rewrites, 'generate_paraphrases', side_effect=[[['Stable.']], [['Another.']]]) as generate, \
+             patch.object(rewrites, 'embed_vectors', side_effect=[[(1., 0.)], [(-1., 0.)]]) as embed:
             self.replenish(text, spans, paraphrases, embedded, hasher=hasher, max_candidate_sets=5)
         self.assertEqual(generate.call_count, 2)
         self.assertEqual(embed.call_count, 2)
@@ -120,13 +122,13 @@ class AdaptiveSamplingTests(unittest.TestCase):
     def test_cap_applies_to_initial_plus_extra_sets_and_duplicates_are_not_reembedded(self):
         text = 'Original. Next.'
         spans, paraphrases, embedded = self.setup_pools(text, [['Same.']], [[(1., 0.)]])
-        with patch.object(c, 'generate_paraphrases', return_value=[['Same.', 'Original.']]) as generate, \
-             patch.object(c, 'embed_vectors') as embed:
+        with patch.object(rewrites, 'generate_paraphrases', return_value=[['Same.', 'Original.']]) as generate, \
+             patch.object(rewrites, 'embed_vectors') as embed:
             self.replenish(text, spans, paraphrases, embedded, max_candidate_sets=3)
         self.assertEqual(generate.call_count, 2)
         embed.assert_not_called()
         self.assertEqual(paraphrases, [['Same.']])
-        with patch.object(c, 'generate_paraphrases') as generate, patch.object(c, 'embed_vectors') as embed:
+        with patch.object(rewrites, 'generate_paraphrases') as generate, patch.object(rewrites, 'embed_vectors') as embed:
             self.replenish(text, spans, paraphrases, embedded, max_candidate_sets=1)
         generate.assert_not_called()
         embed.assert_not_called()
@@ -134,15 +136,15 @@ class AdaptiveSamplingTests(unittest.TestCase):
     def test_contextually_merged_candidate_does_not_satisfy_target(self):
         text = 'Original. Next.'
         spans, paraphrases, embedded = self.setup_pools(text, [['Missing punctuation']], [[(1., 0.)]])
-        with patch.object(c, 'generate_paraphrases', return_value=[['Good.']]) as generate, \
-             patch.object(c, 'embed_vectors', return_value=[(1., 0.)]):
+        with patch.object(rewrites, 'generate_paraphrases', return_value=[['Good.']]) as generate, \
+             patch.object(rewrites, 'embed_vectors', return_value=[(1., 0.)]):
             self.replenish(text, spans, paraphrases, embedded, candidates=1, max_candidate_sets=2)
         generate.assert_called_once()
 
     def test_interruption_during_additional_sampling_propagates(self):
         text = 'Original.'
         spans, paraphrases, embedded = self.setup_pools(text, [[]], [[]])
-        with patch.object(c, 'generate_paraphrases', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+        with patch.object(rewrites, 'generate_paraphrases', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.replenish(text, spans, paraphrases, embedded)
 
 
@@ -185,6 +187,8 @@ class SearchCommandTests(unittest.TestCase):
                 with patch.object(c, 'api_client', side_effect=lambda *a: nullcontext(None)), \
                      patch.object(c, 'generate_paraphrases', side_effect=[pools, extra]) as generate, \
                      patch.object(c, 'embed_vectors', side_effect=embeddings) as embed, \
+                     patch.object(rewrites, 'generate_paraphrases', generate), \
+                     patch.object(rewrites, 'embed_vectors', embed), \
                      patch.object(c, 'choose_lsh_rewrites', wraps=c.choose_lsh_rewrites) as choose:
                     result = CliRunner().invoke(c.main, args + shared + [
                         '-c', '2', '--max-candidate-sets', '3', '--beams', '8'])

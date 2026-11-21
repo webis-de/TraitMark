@@ -12,12 +12,15 @@ from click.testing import CliRunner
 from scipy.stats import norm
 
 from posthoc_watermarking import cli as c
+from posthoc_watermarking import reporting
+from posthoc_watermarking import rewrites
+from posthoc_watermarking import scoring
 from posthoc_watermarking.detection import detection_statistics, render_detection
 
 
 class TwoSidedTests(unittest.TestCase):
     def spans(self, text):
-        return c.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
+        return rewrites.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
 
     def test_two_sided_p_values_are_symmetric_and_match_normal_reference(self):
         for z in (-8., -2.576, -1., 0., 1., 2.576, 8.):
@@ -43,9 +46,9 @@ class TwoSidedTests(unittest.TestCase):
             self.assertEqual(one_sided['rejected'], sign > 0)
 
     def test_one_sided_power_uses_full_alpha(self):
-        with patch.object(c, 'normal_sample_size_one_tail', return_value=10.) as estimate, \
+        with patch.object(reporting, 'normal_sample_size_one_tail', return_value=10.) as estimate, \
              redirect_stdout(io.StringIO()) as output:
-            c.report_detection_power([.1, .2, .3], .5, 2, .01, two_sided=False)
+            reporting.report_detection_power([.1, .2, .3], .5, 2, .01, two_sided=False)
         self.assertIn('one-sided z-test', output.getvalue())
         self.assertEqual(estimate.call_count, 4)
         self.assertAlmostEqual(estimate.call_args.kwargs['alpha'], .01)
@@ -54,7 +57,7 @@ class TwoSidedTests(unittest.TestCase):
         text = 'Original.'
         candidates = [['Bad. Extra.', 'Negative.', 'Positive.']]
         vectors = [(1., 0.), (-.9, math.sqrt(.19)), (.1, math.sqrt(.99))]
-        embedded = [c.Sentence((0., 1.), vectors.copy(), (1., 0.))]
+        embedded = [scoring.Sentence((0., 1.), vectors.copy(), (1., 0.))]
         rendered, selection = c.choose_rewrites(text, self.spans(text), embedded, candidates,
                                                  'ordinary', 2, 'en', two_sided=True)
         self.assertEqual(rendered, 'Negative.')
@@ -66,10 +69,10 @@ class TwoSidedTests(unittest.TestCase):
     def test_sign_is_document_wide_not_independently_selected_per_pair(self):
         text = 'First. Second. Third. Fourth.'
         embedded = [
-            c.Sentence((0., 1.), [(1., 0.), (-.1, math.sqrt(.99))], (1., 0.)),
-            c.Sentence((0., 1.), [(0., 1.)], (-1., 0.)),
-            c.Sentence((0., 1.), [(.1, math.sqrt(.99)), (-1., 0.)], (1., 0.)),
-            c.Sentence((0., 1.), [(0., 1.)], (-1., 0.)),
+            scoring.Sentence((0., 1.), [(1., 0.), (-.1, math.sqrt(.99))], (1., 0.)),
+            scoring.Sentence((0., 1.), [(0., 1.)], (-1., 0.)),
+            scoring.Sentence((0., 1.), [(.1, math.sqrt(.99)), (-1., 0.)], (1., 0.)),
+            scoring.Sentence((0., 1.), [(0., 1.)], (-1., 0.)),
         ]
         candidates = [['First positive.', 'First negative.'], ['Second.'],
                       ['Third positive.', 'Third negative.'], ['Fourth.']]
@@ -132,9 +135,9 @@ class TwoSidedTests(unittest.TestCase):
                                     self.assertIn('Test alternative = two-sided', detected.output)
 
     def test_two_sided_power_accepts_negative_effect_and_uses_half_alpha(self):
-        with patch.object(c, 'normal_sample_size_one_tail', return_value=10.) as estimate, \
+        with patch.object(reporting, 'normal_sample_size_one_tail', return_value=10.) as estimate, \
              redirect_stdout(io.StringIO()) as output:
-            c.report_detection_power([-.1, -.2, -.3], .5, 2, .01)
+            reporting.report_detection_power([-.1, -.2, -.3], .5, 2, .01)
         self.assertIn('two-sided z-test', output.getvalue())
         self.assertEqual(estimate.call_count, 4)
         self.assertAlmostEqual(estimate.call_args.kwargs['diff'], .2)

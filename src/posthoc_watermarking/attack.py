@@ -78,9 +78,11 @@ class BigramAttack:
                                       num_return_sequences=self.beams, repetition_penalty=1.03)
             candidates = self.tokenizer.batch_decode(ids, skip_special_tokens=True)
             _, _, f1 = self.scorer.score(candidates, [sentence] * len(candidates))
+
         candidates = [candidate.strip() for candidate in candidates]
         if any(not candidate for candidate in candidates):
             raise ValueError('Pegasus returned an empty candidate.')
+
         original_ids = self.overlap_tokenizer(sentence)['input_ids']
         candidate_ids = [self.overlap_tokenizer(candidate)['input_ids'] for candidate in candidates]
         return candidates[select_candidate(original_ids, candidate_ids, f1.tolist(), self.threshold)]
@@ -90,10 +92,12 @@ class BigramAttack:
         for span in self.segmenter.segment(text):
             if not span.sent.strip():
                 continue
+
             start = span.end - len(span.sent.lstrip())
             end = span.start + len(span.sent.rstrip())
             parts.extend((text[cursor:start], self.sentence(text[start:end])))
             cursor = end
+
         parts.append(text[cursor:])
         return ''.join(parts)
 
@@ -117,9 +121,11 @@ class FullParaphraseAttack:
             reason = getattr(details, 'reason', None)
             if reason == 'content_filter':
                 raise ContentFiltered('API filtered the paraphrase response.')
+
             hint = ' Try increasing --max-output-tokens.' if reason == 'max_output_tokens' else ''
             raise ValueError(f'API returned no completed paraphrase (status: {response.status}, '
                              f'reason: {reason or "not provided"}).{hint}')
+
         return result.strip()
 
 
@@ -135,6 +141,7 @@ def parallel_paraphrases(attack, documents, n_jobs):
                 key, text = next(pending_documents)
             except StopIteration:
                 return
+
             pending[executor.submit(attack.text, text)] = key
 
         for _ in range(n_jobs):
@@ -152,9 +159,11 @@ def parallel_paraphrases(attack, documents, n_jobs):
                         failure = ValueError(f'Document {key!r}: {exc}')
                 else:
                     yield key, result
+
             if failure is None:
                 for _ in done:
                     submit_one()
+
         if failure is not None:
             raise failure
 
@@ -190,7 +199,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
             beams, threshold, device, yes, n_jobs=10, max_output_tokens=None):
     from contextlib import ExitStack
     from openai import OpenAIError
-    from .cli import api_client, read_api_key
+    from .provider import api_client, read_api_key
     from .document_batches import atomic_text, confirm_overwrite, read_documents
 
     source, output = source.resolve(), output.resolve()
@@ -204,6 +213,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
     if many:
         if directory and output.exists() and not output.is_dir():
             raise click.ClickException('Directory input requires an output directory.')
+
         if not directory and (
                 source.suffix.lower() != '.jsonl' or output.suffix.lower() != '.jsonl' or output.is_dir()):
             raise click.ClickException('JSONL input requires an output JSONL file.')
@@ -213,6 +223,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
         if source.is_dir():
             raise click.ClickException('Single-document input must be a text file.')
         documents = [(None, source.read_text(encoding='utf-8-sig'))]
+
     if not documents:
         raise click.ClickException('No input documents found.')
 
@@ -236,6 +247,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
         if not documents:
             click.echo('All documents already completed.', err=True)
             return
+
         with ExitStack() as stack:
             if method == 'full':
                 client = stack.enter_context(api_client(read_api_key(api_key_file), endpoint))
@@ -259,6 +271,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
                 results = parallel_paraphrases(attack, documents, n_jobs)
             else:
                 results = ((key, attack.text(text)) for key, text in documents)
+
             for key, rewritten in tqdm(results, total=len(documents), desc='Attacking', unit='document'):
                 if directory:
                     atomic_text(output / key, rewritten)

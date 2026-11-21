@@ -13,6 +13,8 @@ import pysbd
 from click.testing import CliRunner
 
 from posthoc_watermarking import cli as c
+from posthoc_watermarking import rewrites
+from posthoc_watermarking import scoring
 from posthoc_watermarking.detection import complete_detection_statistics, detection_statistics
 from posthoc_watermarking.lsh import SemanticLSH, metadata, normalized
 
@@ -70,12 +72,12 @@ class SemanticLSHTests(unittest.TestCase):
                     expected = [math.sumprod(v, r) for v, r in zip(vectors, directions)]
                     terms = [(anchors[i], vectors[i]) for i in range(len(vectors))]
                 else:
-                    expected = [math.sumprod(c.difference(vectors[i-1], vectors[i]),
-                                             c.difference(directions[i-1], directions[i]))
+                    expected = [math.sumprod(scoring.difference(vectors[i-1], vectors[i]),
+                                             scoring.difference(directions[i-1], directions[i]))
                                 for i in range(1, len(vectors))]
                     terms = []
                     for i in range(1, len(vectors)):
-                        delta = c.difference(vectors[i-1], vectors[i])
+                        delta = scoring.difference(vectors[i-1], vectors[i])
                         terms.extend([(anchors[i-1], delta), (anchors[i], tuple(-x for x in delta))])
                 for anchor, coefficient in terms:
                     for j, value in enumerate(coefficient):
@@ -103,18 +105,18 @@ class SemanticLSHTests(unittest.TestCase):
         self.assertEqual(fallbacks, 1)
         for sign in (1, -1):
             indexes, chosen, _ = hasher.select([original]*2, [[selected], alternatives], 'contrastive', sign, beams=1)
-            objective = c.difference(hasher.direction(0), hasher.direction(None))
+            objective = scoring.difference(hasher.direction(0), hasher.direction(None))
             expected = max(range(2), key=lambda i: sign * math.sumprod(alternatives[i], objective))
             self.assertEqual(indexes, [0, expected])
 
     def test_boundary_rejection_recomputes_chain_and_preserves_candidate_pools(self):
         text = 'Original. Second.'
-        spans = c.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
+        spans = rewrites.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
         direction = SemanticLSH(42, 2).direction(None)
         opposite = tuple(-x for x in direction)
         paraphrases = [['Bad. Extra.', 'Good.'], ['Next.']]
-        embedded = [c.Sentence(opposite, [direction, opposite], (0., 0.)),
-                    c.Sentence(direction, [direction], (0., 0.))]
+        embedded = [scoring.Sentence(opposite, [direction, opposite], (0., 0.)),
+                    scoring.Sentence(direction, [direction], (0., 0.))]
         with redirect_stdout(io.StringIO()):
             rendered, selection = c.choose_lsh_rewrites(text, spans, embedded, paraphrases,
                                                         'ordinary', 2, 'en', 42, 3, 0., False)

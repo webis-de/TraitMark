@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Watermark or detect JSONL batches from the root of a PostMark checkout.
+"""
+Watermark or detect JSONL batches from the root of a PostMark checkout.
 
 Records contain id and text. Use '-' for standard input or output. Generation
-writes JSONL; detection writes CSV with PostMark's word-presence score.
+writes JSONL. Detection writes CSV with PostMark's word-presence score.
 """
+
 import argparse
 import csv
 from contextlib import ExitStack, redirect_stdout
@@ -61,13 +63,14 @@ def main():
     with redirect_stdout(sys.stderr):
         from models import Watermarker
         # The upstream constructor initializes a base LLM even when the input
-        # text is supplied directly; GPT-4 avoids loading an unused local model.
+        # text is supplied directly. GPT-4 avoids loading an unused local model.
         watermarker = Watermarker('gpt-4', args.embedder, args.inserter, ratio=args.ratio, iterate='v2')
         if args.detect:
             from utils import compute_presence
 
     with ExitStack() as stack:
-        output = sys.stdout if args.output == '-' else stack.enter_context(open(args.output, 'w', encoding='utf-8', newline=''))
+        output = sys.stdout if args.output == '-' else stack.enter_context(
+            open(args.output, 'w', encoding='utf-8', newline=''))
         writer = csv.writer(output, lineterminator='\n') if args.detect else None
         if writer:
             writer.writerow(['id', 'presence_score', 'watermark_words'])

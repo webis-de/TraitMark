@@ -52,8 +52,8 @@ class SemanticLSH:
     '''SemStamp-like public semantic partitions with separately derived watermark key vectors.
 
     Inputs are unit sentence embeddings. Only the previous emitted sentence's
-    partition seeds a key vector; no sentence index or recursively chained state
-    enters the seed, so an edit cannot desynchronize the rest of a document.
+    partition seeds a key vector. The seed uses local context to let synchronization
+    recover after edits.
     '''
 
     def __init__(self, seed: int, dimensions: int, bits: int = 3, margin: float = .02):
@@ -101,8 +101,7 @@ class SemanticLSH:
 
         Conditional on fixed text and public hashes, the score sum is a linear
         combination of independent isotropic key vectors. Combine all
-        coefficients for each hash before computing variance; treating collisions
-        or overlapping edges as independent would give incorrect standard errors.
+        coefficients for each hash before computing variance to account for collisions and overlapping edges.
         '''
         anchors, directions = self.chain(vectors)
         coefficients = defaultdict(lambda: [0.] * self.dimensions)
@@ -125,6 +124,7 @@ class SemanticLSH:
                 for j, value in enumerate(delta):
                     coefficients[anchors[i - 1]][j] += value
                     coefficients[anchors[i]][j] -= value
+
         variance_sum = sum(math.sumprod(value, value) for value in coefficients.values()) / self.dimensions
         # Effective per-observation SD: the existing detector divides this by sqrt(count).
         null_sd = math.sqrt(variance_sum / len(scores)) if scores else 0.
@@ -140,6 +140,7 @@ class SemanticLSH:
             objective = direction if method == 'ordinary' or not chosen else tuple(
                 a - b for a, b in zip(direction, previous_direction, strict=True))
             stable = [i for i, vector in enumerate(alternatives) if self.stable(vector)]
+
             if stable:
                 index = max(stable, key=lambda i: sign * math.sumprod(alternatives[i], objective))
                 vector = alternatives[index]
@@ -152,7 +153,7 @@ class SemanticLSH:
         return indexes, chosen, fallback
 
     def select(self, originals, candidates, method: str, sign: int, beams: int = 16):
-        '''Search candidate sequences; all key vectors still use only local hashes.
+        '''Search candidate sequences using key vectors derived from local hashes.
 
         Prefixes are ranked by signed score divided by their grouped null SD.
         Keep the greedy completion as a baseline because pruning is approximate.
@@ -163,6 +164,7 @@ class SemanticLSH:
         greedy = self._greedy_select(originals, candidates, method, sign)
         if beams == 1 or not originals:
             return greedy
+
         paths = [_Beam((), (), None, None, None, 0., {}, 0.)]
 
         def rank(path):
@@ -178,10 +180,12 @@ class SemanticLSH:
                     if self.stable(vector)]
             if not pool:
                 pool = [(-1, original, self.signature(original))]
+
             expanded = []
             for path in paths:
                 anchor = path.next_anchor
                 direction = self.direction(anchor)
+
                 for index, vector, next_anchor in pool:
                     total = path.total
                     updates = []
@@ -191,10 +195,11 @@ class SemanticLSH:
                     elif path.vectors and path.anchor != anchor:
                         delta = tuple(a - b for a, b in zip(path.vectors[-1], vector, strict=True))
                         total += math.sumprod(delta, tuple(a - b for a, b in
-                                                         zip(path.direction, direction, strict=True)))
+                                                           zip(path.direction, direction, strict=True)))
                         updates = [(path.anchor, delta), (anchor, tuple(-value for value in delta))]
                     coefficients = path.coefficients.copy()
                     squared_norm = path.squared_norm
+
                     for key, delta in updates:
                         old = coefficients.get(key, (0.,) * self.dimensions)
                         new = tuple(a + b for a, b in zip(old, delta, strict=True))

@@ -12,13 +12,15 @@ import pysbd
 from click.testing import CliRunner
 
 from posthoc_watermarking import cli as c
+from posthoc_watermarking import rewrites
+from posthoc_watermarking import scoring
 from posthoc_watermarking.detection import detection_statistics
 
 
 class BeamSearchTests(unittest.TestCase):
     def sentences(self, seed=1, count=4, dimensions=3):
         rng = random.Random(seed)
-        return [c.Sentence(c.random_direction(rng, dimensions),
+        return [scoring.Sentence(c.random_direction(rng, dimensions),
                            [c.random_direction(rng, dimensions) for _ in range(2)],
                            c.random_direction(rng, dimensions)) for _ in range(count)]
 
@@ -41,8 +43,8 @@ class BeamSearchTests(unittest.TestCase):
                     variance += 2 * sum(value*value for value in delta) / 3
                 return total / math.sqrt(variance) if variance else -math.inf
             exhaustive = max(oracle(indexes) for indexes in itertools.product(range(2), repeat=4))
-            result = c.select_contrastive(sentences, 3, beams=16)
-            greedy = c.select_contrastive(sentences, 3, beams=1)
+            result = scoring.select_contrastive(sentences, 3, beams=16)
+            greedy = scoring.select_contrastive(sentences, 3, beams=1)
             self.assertAlmostEqual(self.z_score(result), exhaustive)
             self.assertAlmostEqual(self.z_score(result), oracle(result.indexes))
             self.assertEqual(result.original_scores, greedy.original_scores)
@@ -50,8 +52,8 @@ class BeamSearchTests(unittest.TestCase):
 
     def test_lower_raw_score_can_produce_a_better_document_z_score(self):
         sentences = self.sentences()
-        greedy = c.select_contrastive(sentences, 3, beams=1)
-        searched = c.select_contrastive(sentences, 3, beams=16)
+        greedy = scoring.select_contrastive(sentences, 3, beams=1)
+        searched = scoring.select_contrastive(sentences, 3, beams=16)
         self.assertLess(sum(searched.rewritten_scores), sum(greedy.rewritten_scores))
         self.assertGreater(self.z_score(searched), self.z_score(greedy))
         self.assertLess(searched.rewrite_null_sd, greedy.rewrite_null_sd)
@@ -59,19 +61,19 @@ class BeamSearchTests(unittest.TestCase):
     def test_pruned_beam_retains_baseline_and_handles_empty_or_zero_variance(self):
         for seed in range(4):
             sentences = self.sentences(seed=seed, count=8)
-            self.assertGreaterEqual(self.z_score(c.select_contrastive(sentences, 3, beams=2)),
-                                    self.z_score(c.select_contrastive(sentences, 3, beams=1)))
-        self.assertEqual(c.select_contrastive([], 3, beams=16).indexes, [])
-        same = c.Sentence((1., 0.), [(1., 0.)], (1., 0.))
-        selected = c.select_contrastive([same, same], 2, beams=16)
+            self.assertGreaterEqual(self.z_score(scoring.select_contrastive(sentences, 3, beams=2)),
+                                    self.z_score(scoring.select_contrastive(sentences, 3, beams=1)))
+        self.assertEqual(scoring.select_contrastive([], 3, beams=16).indexes, [])
+        same = scoring.Sentence((1., 0.), [(1., 0.)], (1., 0.))
+        selected = scoring.select_contrastive([same, same], 2, beams=16)
         self.assertEqual(selected.indexes, [0, 0])
         self.assertEqual(selected.rewrite_null_sd, 0.)
         with self.assertRaises(ValueError):
-            c.select_contrastive([], 3, beams=0)
+            scoring.select_contrastive([], 3, beams=0)
 
     def test_ordinary_selection_is_independent_of_beam_width(self):
         text = 'First. Second.'
-        spans = c.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
+        spans = rewrites.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
         sentences = self.sentences(count=2)
         candidates = [['First option.', 'First other.'], ['Second option.', 'Second other.']]
         for two_sided in (False, True):
@@ -91,7 +93,7 @@ class BeamSearchTests(unittest.TestCase):
                     words = ('First', 'Second', 'Third', 'Fourth')
                     pools = [[f'{word} invalid. Extra.', f'{word} alternative.'] for word in words]
                     def embeddings(client, texts, *args, **kwargs):
-                        return [c.unit([random.Random(item + str(i)).gauss(0, 1) for i in range(8)])
+                        return [scoring.unit([random.Random(item + str(i)).gauss(0, 1) for i in range(8)])
                                 for item in texts]
                     args = ['--no-batch', '-d', '8'] + ([] if two_sided else ['--one-sided'])
                     embed_args = (['embed-many', str(source), str(output)] if many

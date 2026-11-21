@@ -109,6 +109,7 @@ def generate_paraphrases(
             if stopped.is_set():
                 raise CancelledError()
             request_body = body
+
             if failure is not None:
                 tqdm.write(
                     f'Paraphrasing sentence {index}: {failure} '
@@ -121,6 +122,7 @@ def generate_paraphrases(
                             'strings in the paraphrases array.'
                         ),
                     }
+
             try:
                 response = client.responses.create(**request_body)
             except APIStatusError as exc:
@@ -136,6 +138,7 @@ def generate_paraphrases(
                     return parse_paraphrases(response.model_dump(), count)
                 except (KeyError, TypeError, ValueError) as exc:
                     failure = exc
+
         tqdm.write(
             f'Paraphrasing sentence {index}: no usable output after {MAX_PARAPHRASE_ATTEMPTS} attempts '
             f'({failure}). Using the original sentence.', file=sys.stderr,
@@ -153,8 +156,10 @@ def generate_paraphrases(
                     index, sentence = jobs.get(timeout=.05)
                 except Empty:
                     continue
+
                 if stopped.is_set():
                     return
+
                 try:
                     body = paraphrase_body(sentence, model, count, thinking_effort=thinking_effort)
                     result = generate(index + 1, body)
@@ -170,8 +175,10 @@ def generate_paraphrases(
         try:
             for _ in workers:
                 jobs.put(next(remaining))
+
             for thread in workers:
                 thread.start()
+
             with tqdm(total=len(sentences), desc='Paraphrasing', unit='sentence') as progress:
                 for _ in sentences:
                     index, result, error = results.get()

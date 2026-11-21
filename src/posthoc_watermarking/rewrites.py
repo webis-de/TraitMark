@@ -1,0 +1,309 @@
+# Copyright 2026 Janek Bevendorff
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import math
+from bisect import bisect_left
+from itertools import islice
+from pathlib import Path
+from statistics import fmean
+
+import click
+import pysbd
+from pysbd.utils import TextSpan
+
+from .lsh import SemanticLSH
+from .paraphrasing import generate_paraphrases
+from .provider import embed_vectors
+from .scoring import Selection, Sentence, select_contrastive, select_ordinary
+
+
+def sentence_spans(segmenter: pysbd.Segmenter, text: str) -> list[TextSpan]:
+    return [span for span in segmenter.segment(text) if span.sent.strip()]
+
+
+def sentence_bounds(span: TextSpan) -> tuple[int, int]:
+    return span.end - len(span.sent.lstrip()), span.start + len(span.sent.rstrip())
+
+
+def render_rewrites(text: str, spans: list[TextSpan], rewrites: list[str]) -> tuple[str, list[tuple[int, int]]]:
+    parts = []
+    bounds = []
+    cursor = offset = 0
+    for span, rewrite in zip(spans, rewrites, strict=True):
+        start, end = sentence_bounds(span)
+        separator = text[cursor:start]
+        parts.extend((separator, rewrite))
+        offset += len(separator)
+        bounds.append((offset, offset + len(rewrite)))
+        offset += len(rewrite)
+        cursor = end
+    parts.append(text[cursor:])
+    return ''.join(parts), bounds
+
+
+def reselect_boundary_rewrites(
+        changed: list[int], expected: list[tuple[int, int]], actual: list[tuple[int, int]]
+) -> set[int]:
+    mismatched = set(expected) - set(actual)
+    indexes_to_reselect = {index for index in changed if expected[index] in mismatched}
+    if not indexes_to_reselect:
+        # If only unchanged sentences lost their boundaries, try the closest rewrites on either side.
+        for index, bounds in enumerate(expected):
+            if bounds in mismatched:
+                neighbor = bisect_left(changed, index)
+                indexes_to_reselect.update(changed[max(0, neighbor - 1):neighbor + 1])
+    return indexes_to_reselect
+
+
+def choose_rewrites(
+        text: str,
+        spans: list[TextSpan],
+        embedded: list[Sentence | None],
+        paraphrases: list[list[str]],
+        method: str,
+        dimensions: int,
+        language: str,
+        two_sided: bool = True,
+        beams: int = 16,
+) -> tuple[str, Selection]:
+    if two_sided:
+        choices = []
+        for sign in (1, -1):
+            # One sign for the whole document: each branch filters its own candidate copies.
+            branch = [Sentence(item.original, list(item.candidates), tuple(sign * value for value in item.direction))
+                      if item is not None else None for item in embedded]
+            rendered, selection = choose_rewrites(
+                text, spans, branch, [list(items) for items in paraphrases], method, dimensions, language,
+                two_sided=False, beams=beams,
+            )
+            selection.original_scores = [sign * value for value in selection.original_scores]
+            selection.rewritten_scores = [sign * value for value in selection.rewritten_scores]
+            choices.append((rendered, selection))
+
+        def strength(choice):
+            selection = choice[1]
+            if not selection.rewritten_scores or not selection.rewrite_null_sd:
+                return -math.inf
+            return abs(fmean(selection.rewritten_scores)) / selection.rewrite_null_sd
+
+        return max(choices, key=strength)
+
+    segmenter = pysbd.Segmenter(language=language, char_span=True)
+    originals = [span.sent.strip() for span in spans]
+    available = {index: sentence for index, sentence in enumerate(embedded) if sentence is not None}
+
+    if method != 'ordinary':
+        # Skip each incomplete pair in place, keeping the original pairing for later sentences.
+        available = {index: sentence for index, sentence in available.items() if (index ^ 1) in available}
+
+    for index in range(len(embedded)):
+        if index not in available:
+            paraphrases[index] = [originals[index]]
+
+    scored = list(available.values())
+    discarded = 0
+    while True:
+        if method == 'ordinary':
+            selection = select_ordinary(scored, dimensions)
+        else:
+            selection = select_contrastive(scored, dimensions, beams=beams)
+
+        selected = dict(zip(available, selection.indexes, strict=True))
+        selection.indexes = [selected.get(index, 0) for index in range(len(embedded))]
+        rewrites = [
+            candidates[index]
+            for candidates, index in zip(paraphrases, selection.indexes, strict=True)
+        ]
+        changed = [index for index, rewrite in enumerate(rewrites) if rewrite != originals[index]]
+        if changed:
+            rendered, expected = render_rewrites(text, spans, rewrites + originals[len(rewrites):])
+            actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
+        else:
+            # Reuse the source verbatim, even if its segmentation spans overlap.
+            rendered, expected, actual = text, [], []
+
+        if actual == expected:
+            if discarded:
+                click.echo(f'Skipped {discarded} candidates to preserve sentence boundaries.', err=True)
+            return rendered, selection
+
+        rewrite_indexes_to_reselect = reselect_boundary_rewrites(changed, expected, actual)
+        for index in rewrite_indexes_to_reselect:
+            choice = selection.indexes[index]
+            paraphrases[index].pop(choice)
+            available[index].candidates.pop(choice)
+            discarded += 1
+            if not paraphrases[index]:
+                paraphrases[index].append(originals[index])
+                available[index].candidates.append(available[index].original)
+
+        if not rewrite_indexes_to_reselect:
+            # Even an extra span can leave every expected boundary present.
+            for index in changed:
+                paraphrases[index] = [originals[index]]
+                available[index].candidates = [available[index].original]
+            discarded += len(changed)
+
+
+def choose_lsh_rewrites(
+        text: str, spans: list[TextSpan], embedded: list[Sentence | None], paraphrases: list[list[str]],
+        method: str, dimensions: int, language: str, seed: int, bits: int, margin: float, two_sided: bool,
+        beams: int = 16,
+) -> tuple[str, Selection]:
+    hasher = SemanticLSH(seed, dimensions, bits, margin)
+    segmenter = pysbd.Segmenter(language=language, char_span=True)
+    originals = [span.sent.strip() for span in spans]
+    original_vectors = [item.original if item is not None else None for item in embedded]
+    original_scores, null_sd = hasher.score(original_vectors, method)
+    label = 'Sentence / LSH ordinary' if method == 'ordinary' else 'Adjacent pair / LSH contrastive'
+
+    if any(item is None for item in embedded):
+        click.echo('Kept original text because an embedding needed for LSH selection is unavailable.', err=True)
+        return text, Selection(label, [-1] * len(embedded), original_scores, original_scores.copy(), null_sd, null_sd)
+
+    choices = []
+    for sign in ((1, -1) if two_sided else (1,)):
+        texts = [list(items) for items in paraphrases]
+        vectors = [list(item.candidates) for item in embedded if item is not None]
+        discarded = 0
+
+        while True:
+            indexes, chosen, fallback = hasher.select(original_vectors, vectors, method, sign, beams=beams)
+            rewrites = [originals[i] if index == -1 else texts[i][index] for i, index in enumerate(indexes)]
+            changed = [index for index, rewrite in enumerate(rewrites) if rewrite != originals[index]]
+            if changed:
+                rendered, expected = render_rewrites(text, spans, rewrites)
+                actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
+            else:
+                rendered, expected, actual = text, [], []
+
+            if actual == expected:
+                scores, rewrite_sd = hasher.score(chosen, method)
+                selection = Selection(label, indexes, original_scores, scores, null_sd, rewrite_sd)
+                strength = abs(fmean(scores)) / rewrite_sd if scores and rewrite_sd else -math.inf
+                choices.append((strength, rendered, selection, fallback, discarded))
+                break
+
+            for i in reselect_boundary_rewrites(changed, expected, actual) or changed:
+                texts[i].pop(indexes[i])
+                vectors[i].pop(indexes[i])
+                discarded += 1
+
+    _, rendered, selection, fallback, discarded = max(choices, key=lambda item: item[0])
+    if discarded:
+        click.echo(f'Skipped {discarded} candidates to preserve sentence boundaries.', err=True)
+    if fallback:
+        click.echo(f'Used {fallback} original sentences because no candidates passed the LSH margin.', err=True)
+
+    return rendered, selection
+
+
+def replenish_candidates(
+        client, text, spans, paraphrases, embedded, *, candidates, max_candidate_sets,
+        paraphrase_model, embedding_model, dimensions, language, no_batch, n_jobs, thinking_effort,
+        hasher=None,
+):
+    '''Top up only deficient pools, retaining distinct candidates across sets.'''
+    segmenter = pysbd.Segmenter(language=language, char_span=True)
+    originals = [span.sent.strip() for span in spans]
+    boundary_cache = {}
+
+    def usable_count(index):
+        usable = set()
+        for candidate, vector in zip(paraphrases[index], embedded[index].candidates, strict=True):
+            if candidate == originals[index] or candidate in usable or (hasher and not hasher.stable(vector)):
+                continue
+
+            key = (index, candidate)
+            if key not in boundary_cache:
+                rewrites = originals.copy()
+                rewrites[index] = candidate
+                rendered, expected = render_rewrites(text, spans, rewrites)
+                actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
+                boundary_cache[key] = actual == expected
+
+            if boundary_cache[key]:
+                usable.add(candidate)
+
+        return len(usable)
+
+    for round_number in range(2, max_candidate_sets + 1):
+        pending = [i for i, item in enumerate(embedded) if item is not None and usable_count(i) < candidates]
+        if not pending:
+            break
+
+        click.echo(f'Requesting candidate set {round_number}/{max_candidate_sets} '
+                   f'for {len(pending)} sentences with too few usable candidates.', err=True)
+        extra = generate_paraphrases(
+            client, [originals[i] for i in pending], paraphrase_model, candidates,
+            no_batch=no_batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
+        )
+        additions = []
+
+        for index, alternatives in zip(pending, extra, strict=True):
+            seen = {originals[index], *paraphrases[index]}
+            for candidate in alternatives:
+                if candidate not in seen:
+                    seen.add(candidate)
+                    additions.append((index, candidate))
+
+        if not additions:
+            continue
+        vectors = embed_vectors(client, [candidate for _, candidate in additions], embedding_model,
+                                dimensions, no_batch=no_batch)
+
+        for (index, candidate), vector in zip(additions, vectors, strict=True):
+            if vector is not None:
+                paraphrases[index].append(candidate)
+                embedded[index].candidates.append(vector)
+
+
+def read_sentences(input_file: Path, language: str) -> tuple[str, list[TextSpan]]:
+    try:
+        with input_file.open(encoding='utf-8-sig', newline='') as source:
+            text = source.read()
+    except (OSError, UnicodeError) as exc:
+        raise click.ClickException(f'Could not read {input_file}: {exc}') from exc
+
+    try:
+        segmenter = pysbd.Segmenter(language=language, char_span=True)
+    except ValueError as exc:
+        raise click.BadParameter(str(exc), param_hint='--language') from exc
+
+    spans = sentence_spans(segmenter, text)
+    if not spans:
+        raise click.ClickException('The input contains no sentences.')
+    return text, spans
+
+
+def align_candidates(sentences, paraphrases, vectors, key_vectors):
+    """Keep candidates and embeddings aligned when the provider skips an input."""
+    embedded = []
+    remaining_vectors = iter(vectors)
+    for index, (alternatives, direction) in enumerate(zip(paraphrases, key_vectors, strict=True)):
+        original = next(remaining_vectors)
+        valid = [(candidate, vector) for candidate, vector in zip(
+            alternatives, islice(remaining_vectors, len(alternatives)), strict=True
+        ) if vector is not None]
+
+        if original is None:
+            embedded.append(None)
+            continue
+
+        if not valid:
+            valid = [(sentences[index], original)]
+        paraphrases[index] = [candidate for candidate, _ in valid]
+        embedded.append(Sentence(original, [vector for _, vector in valid], direction))
+
+    return embedded

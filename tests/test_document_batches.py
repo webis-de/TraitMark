@@ -435,7 +435,7 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertEqual(output.read_text(), 'credential')
 
     def test_detection_summary_counts_rejections_and_unavailable_tests(self):
-        from posthoc_watermarking.cli import report_detection
+        from posthoc_watermarking.reporting import report_detection
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('positive', 'negative', 'zero', 'unscored')])
         output = self.root / 'results.jsonl'
         def callback(text_file, method, seed, alpha, **options):
@@ -462,7 +462,7 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertTrue(all('report' not in row and 'p_value' in row for row in self.records(output)))
 
     def test_resumed_detection_summary_includes_previously_completed_documents(self):
-        from posthoc_watermarking.cli import report_detection
+        from posthoc_watermarking.reporting import report_detection
         source = self.write_jsonl([{'id': 'first', 'text': 'first'}, {'id': 'second', 'text': 'second'}])
         output = self.root / 'results.jsonl'
         def first_run(text_file, method, seed, alpha, **options):
@@ -482,7 +482,7 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertIn('Documents processed = 2', result.output)
 
     def test_detection_summary_resumes_legacy_checkpoint(self):
-        from posthoc_watermarking.cli import report_detection
+        from posthoc_watermarking.reporting import report_detection
         source = self.write_jsonl([{'id': 'one', 'text': 'Text.'}])
         output = self.root / 'results.jsonl'
         def callback(method, seed, alpha, **options):
@@ -605,7 +605,8 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertEqual(self.records(output), expected)
 
     def test_embedding_summary_covers_both_tests_and_unscored_documents(self):
-        from posthoc_watermarking.cli import Selection, report_embedding
+        from posthoc_watermarking.reporting import report_embedding
+        from posthoc_watermarking.scoring import Selection
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('strong', 'weak', 'short')])
         output = self.root / 'watermarked.jsonl'
         def callback(text_file, output_file, method, seed, alpha, **options):
@@ -632,7 +633,8 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertTrue(all(set(row) == {'id', 'text'} for row in self.records(output)))
 
     def test_embedding_summary_includes_resumed_results(self):
-        from posthoc_watermarking.cli import Selection, report_embedding
+        from posthoc_watermarking.reporting import report_embedding
+        from posthoc_watermarking.scoring import Selection
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('first', 'second')])
         output = self.root / 'watermarked.jsonl'
         fail = True
@@ -655,7 +657,8 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertIn('Total scored pair count = 6', summary)
 
     def test_embedding_summary_restores_legacy_report_statistics(self):
-        from posthoc_watermarking.cli import Selection, report_embedding
+        from posthoc_watermarking.reporting import report_embedding
+        from posthoc_watermarking.scoring import Selection
         source = self.write_jsonl([{'id': 'first', 'text': 'Text.'}])
         output = self.root / 'watermarked.jsonl'
         def callback(output_file, method, seed, alpha, **options):

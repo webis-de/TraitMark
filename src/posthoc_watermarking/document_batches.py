@@ -25,10 +25,7 @@ from tempfile import TemporaryDirectory
 
 import click
 
-from .detection import (
-    complete_detection_statistics, detection_statistics_from_report, render_detection,
-    restore_detection_statistics,
-)
+from .detection import complete_detection_statistics, render_detection, restore_detection_statistics
 
 type DocumentId = str | int
 
@@ -46,8 +43,10 @@ def read_documents(source: Path) -> list[tuple[DocumentId, str]]:
                 with path.open(encoding='utf-8-sig', newline='') as stream:
                     documents.append((path.relative_to(source).as_posix(), stream.read()))
         return documents
+
     if source.suffix.lower() != '.jsonl':
         raise click.ClickException('Input must be a directory of text files or a JSONL file.')
+
     documents = []
     seen = set()
     with source.open(encoding='utf-8-sig') as stream:
@@ -58,14 +57,15 @@ def read_documents(source: Path) -> list[tuple[DocumentId, str]]:
                 record = json.loads(line)
             except ValueError as exc:
                 raise click.ClickException(f'JSONL line {line_number}: {exc}') from exc
+
             if (not isinstance(record, dict) or set(record) != {'id', 'text'}
                     or type(record['id']) not in (str, int) or not isinstance(record['text'], str)):
                 raise click.ClickException(
-                    f'JSONL line {line_number} must contain id (string or integer) and text (string).'
-                )
+                    f'JSONL line {line_number} must contain id (string or integer) and text (string).')
             token = json.dumps(record['id'])
             if token in seen:
                 raise click.ClickException(f'Duplicate input ID on JSONL line {line_number}: {token}')
+
             seen.add(token)
             documents.append((record['id'], record['text']))
     return documents
@@ -94,6 +94,7 @@ def report_statistic_table(rows: list[dict], fields: tuple[tuple[str, str], ...]
         values = [row[field] for row in rows if row.get(field) is not None]
         if not values:
             continue
+
         sd = f'{stdev(values):.6g}' if len(values) > 1 else 'n/a'
         click.echo(f'{label:<16} {fmean(values):>12.6g} {sd:>12} {median(values):>12.6g} '
                    f'{min(values):>12.6g} {max(values):>12.6g}')
@@ -126,6 +127,7 @@ def report_detection_summary(statistics: list[dict | None], method: str, alpha: 
 def restore_embedding_statistics(saved: str | None, report: str, options: dict) -> dict:
     if saved is not None:
         return json.loads(saved)
+
     # Older interrupted runs saved only the rendered embedding report.
     fields = dict(line.split(' = ', 1) for line in report.splitlines() if ' = ' in line)
     p_value = float(fields['Two-sided p-value']) if 'Two-sided p-value' in fields else None
@@ -160,7 +162,7 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
     rejected = sum(item['rejected'] for item in tested)
     dependent = any(item['blind_detection'].get('lsh', False) for item in statistics)
     if dependent:
-        click.echo('\nPaired improvement summary (descriptive; dependent LSH scores)')
+        click.echo('\nPaired improvement summary (descriptive, dependent LSH scores)')
     else:
         click.echo(f'\nPaired improvement summary (two-sided t-test, alpha = {alpha})')
     click.echo(f'Documents with estimable tests = {len(tested)}')
@@ -177,10 +179,7 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
                              title='Blind detection summary', two_sided=two_sided)
 
 
-def run_collection(command: click.Command, source: Path, output: Path, options: dict) -> None:
-    options = options.copy()
-    yes = options.pop('yes', False)
-    source, output = source.resolve(), output.resolve()
+def collection_inputs(source, output, api_key_file):
     directory = source.is_dir()
     if source == output or (directory and output.is_relative_to(source)):
         raise click.ClickException('Output must be separate from the input and outside its directory.')
@@ -188,25 +187,30 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
         raise click.ClickException('Directory input requires an output directory.')
     if not directory and (output.suffix.lower() != '.jsonl' or output.is_dir()):
         raise click.ClickException('JSONL input requires an output JSONL file.')
+
     documents = read_documents(source)
     if not documents:
         raise click.ClickException('No input documents found.')
 
     targets = [output / key for key, _ in documents] if directory else [output]
     inputs = {source / key for key, _ in documents} if directory else {source}
-    key_file = options.get('api_key_file')
-    if key_file is not None:
-        inputs.add(key_file.resolve())
+    if api_key_file is not None:
+        inputs.add(api_key_file.resolve())
     for target in targets:
-        if directory and not target.resolve().is_relative_to(output):
-            raise click.ClickException(f'Output path escapes the output directory: {target}')
+        if directory:
+            check_target(target, output)
         if target.resolve() in inputs:
             raise click.ClickException('Output must be distinct from input and API key files.')
 
-    operation = command.name
-    state = output / f'.~{operation}-batch.sqlite3' if directory else output.with_name(
-        f'.~{output.name}.{operation}-batch.sqlite3'
-    )
+    return documents, targets
+
+
+def check_target(target, output):
+    if not target.resolve().is_relative_to(output):
+        raise click.ClickException(f'Output path escapes the output directory: {target}')
+
+
+def checkpoint_signature(operation, source, output, options, documents):
     # Bind checkpoints to content and semantic options, never to credentials.
     settings = {key: value for key, value in options.items()
                 if key not in {'api_key_file', 'n_jobs', 'no_batch'}}
@@ -216,113 +220,150 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
     if settings.get('max_candidate_sets') == 1:
         settings.pop('max_candidate_sets')
     settings['endpoint'] = settings.get('endpoint') or os.environ.get('OPENAI_BASE_URL')
-    signature = json.dumps({
+    return json.dumps({
         'version': 1, 'operation': operation, 'source': str(source), 'output': str(output),
         'settings': settings,
         'documents': [(key, hashlib.sha256(text.encode()).hexdigest()) for key, text in documents],
     }, sort_keys=True)
+
+
+def prepare_checkpoint(db, signature, targets, output, yes):
+    # Hold the file lock across commits: two processes must not run the same batch.
+    db.execute('PRAGMA locking_mode=EXCLUSIVE')
+    db.execute('CREATE TABLE IF NOT EXISTS metadata (signature TEXT NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, text TEXT NOT NULL, report TEXT NOT NULL)')
+    if 'statistics' not in {row[1] for row in db.execute('PRAGMA table_info(results)')}:
+        db.execute('ALTER TABLE results ADD COLUMN statistics TEXT')
+    saved = db.execute('SELECT signature FROM metadata').fetchone()
+    restarting = saved is not None and saved[0] != signature
+    if restarting:
+        confirm_overwrite('Input or settings changed. Restart this batch and overwrite its outputs?', yes)
+        db.execute('DELETE FROM results')
+        db.execute('DELETE FROM metadata')
+        saved = None
+
+    existing = sum(target.exists() for target in targets)
+    if existing and not restarting:
+        confirm_overwrite(f'Overwrite {existing} existing output file(s) at {output}?', yes)
+    if not saved:
+        db.execute('INSERT INTO metadata VALUES (?)', (signature,))
+        db.commit()
+
+
+def render_document_detection(key, statistics):
+    return f'ID = {json.dumps(key, ensure_ascii=False)}\n{render_detection(statistics)}'
+
+
+def export_document(output, key, text):
+    target = output / key
+    check_target(target, output)
+    atomic_text(target, text)
+
+
+def restore_exports(db, documents, output, directory, operation, options):
+    # Replay any results committed before an interrupted export.
+    saved = {
+        token: (text, report, statistics)
+        for token, text, report, statistics in db.execute('SELECT id, text, report, statistics FROM results')
+    }
+    if directory:
+        for token, (text, report, statistics) in saved.items():
+            key = json.loads(token)
+            if operation == 'detect':
+                detection = restore_detection_statistics(statistics, report, options)
+                text = render_document_detection(key, detection)
+            export_document(output, key, text)
+        return set(saved)
+
+    with click.open_file(output, 'w', encoding='utf-8', atomic=True) as stream:
+        for key, _ in documents:
+            token = json.dumps(key)
+            if token not in saved:
+                continue
+            text, report, statistics = saved[token]
+            detection = restore_detection_statistics(statistics, report, options) if operation == 'detect' else None
+            stream.write(result_line(key, text, detection, operation))
+    return set(saved)
+
+
+def process_document(command, key, text, input_file, rewritten, options):
+    input_file.write_bytes(text.encode('utf-8'))
+    kwargs = {**options, 'input_file': input_file, 'yes': True}
+    if command.name == 'detect':
+        statistics = command.callback(**kwargs, render=False)
+        return text, '', complete_detection_statistics(statistics, options)
+
+    report = io.StringIO()
+    with redirect_stdout(report):
+        statistics = command.callback(**kwargs, output_file=rewritten)
+    report_text = f'ID = {json.dumps(key, ensure_ascii=False)}\n{report.getvalue()}'
+    return rewritten.read_bytes().decode('utf-8'), report_text, statistics
+
+
+def process_pending(db, command, documents, done, output, directory, options):
+    operation = command.name
+    with TemporaryDirectory(prefix='watermark-batch-') as temporary:
+        input_file = Path(temporary) / 'input.txt'
+        rewritten = Path(temporary) / 'rewritten.txt'
+        for index, (key, text) in enumerate(documents, start=1):
+            token = json.dumps(key)
+            if token in done:
+                continue
+
+            click.echo(f'Processing {key} ({index}/{len(documents)})', err=True)
+            try:
+                text, report, statistics = process_document(command, key, text, input_file, rewritten, options)
+            except click.ClickException as exc:
+                raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
+
+            db.execute('INSERT INTO results (id, text, report, statistics) VALUES (?, ?, ?, ?)',
+                       (token, text, report, json.dumps(statistics) if statistics is not None else None))
+            db.commit()
+
+            if not directory:
+                with output.open('a', encoding='utf-8', newline='') as stream:
+                    stream.write(result_line(key, text, statistics, operation))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+
+            if operation == 'detect':
+                report = render_document_detection(key, statistics)
+            if directory:
+                export_document(output, key, text if operation == 'embed' else report)
+            click.echo(f'\n{report}')
+
+
+def summarize_collection(db, operation, options):
+    if operation == 'detect':
+        restore, summarize = restore_detection_statistics, report_detection_summary
+    else:
+        restore, summarize = restore_embedding_statistics, report_embedding_summary
+    statistics = [restore(saved, report, options)
+                  for saved, report in db.execute('SELECT statistics, report FROM results')]
+    summarize(statistics, options['method'], options['alpha'], two_sided=options.get('two_sided', True))
+
+
+def run_collection(command: click.Command, source: Path, output: Path, options: dict) -> None:
+    options = options.copy()
+    yes = options.pop('yes', False)
+    source, output = source.resolve(), output.resolve()
+    directory = source.is_dir()
+    documents, targets = collection_inputs(source, output, options.get('api_key_file'))
+
+    operation = command.name
+    state = output / f'.~{operation}-batch.sqlite3' if directory else output.with_name(
+        f'.~{output.name}.{operation}-batch.sqlite3'
+    )
+    signature = checkpoint_signature(operation, source, output, options, documents)
     state.parent.mkdir(parents=True, exist_ok=True)
 
     with closing(sqlite3.connect(state, timeout=0)) as db:
-        # Hold the file lock across commits: two processes must not run the same batch.
-        db.execute('PRAGMA locking_mode=EXCLUSIVE')
-        db.execute('CREATE TABLE IF NOT EXISTS metadata (signature TEXT NOT NULL)')
-        db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, text TEXT NOT NULL, report TEXT NOT NULL)')
-        if 'statistics' not in {row[1] for row in db.execute('PRAGMA table_info(results)')}:
-            db.execute('ALTER TABLE results ADD COLUMN statistics TEXT')
-        saved = db.execute('SELECT signature FROM metadata').fetchone()
-        if saved and saved[0] != signature:
-            confirm_overwrite('Input or settings changed. Restart this batch and overwrite its outputs?', yes)
-            db.execute('DELETE FROM results')
-            db.execute('DELETE FROM metadata')
-            saved = None
-            restarting = True
-        else:
-            restarting = False
-        existing = sum(target.exists() for target in targets)
-        if existing and not restarting:
-            confirm_overwrite(f'Overwrite {existing} existing output file(s) at {output}?', yes)
-        if not saved:
-            db.execute('INSERT INTO metadata VALUES (?)', (signature,))
-            db.commit()
-
-        def target_for(key: str) -> Path:
-            target = output / key
-            if not target.resolve().is_relative_to(output):
-                raise click.ClickException(f'Output path escapes the output directory: {target}')
-            return target
-
-        # Recover a crash between committing a document and exporting its result.
-        if directory:
-            for token, text, report, saved in db.execute('SELECT id, text, report, statistics FROM results'):
-                if operation == 'detect':
-                    statistics = restore_detection_statistics(saved, report, options)
-                    report = f'ID = {json.dumps(json.loads(token), ensure_ascii=False)}\n{render_detection(statistics)}'
-                atomic_text(target_for(json.loads(token)), text if operation == 'embed' else report)
-        else:
-            with click.open_file(output.absolute(), 'w', encoding='utf-8', atomic=True) as stream:
-                for key, _ in documents:
-                    row = db.execute('SELECT text, report, statistics FROM results WHERE id = ?',
-                                     (json.dumps(key),)).fetchone()
-                    if row:
-                        statistics = restore_detection_statistics(row[2], row[1],
-                                                                  options) if operation == 'detect' else None
-                        stream.write(result_line(key, row[0], statistics, operation))
-
-        done = {row[0] for row in db.execute('SELECT id FROM results')}
+        prepare_checkpoint(db, signature, targets, output, yes)
+        done = restore_exports(db, documents, output, directory, operation, options)
         click.echo(f'{len(done)}/{len(documents)} documents already completed. Checkpoint: {state}', err=True)
-        with TemporaryDirectory(prefix='watermark-batch-') as temporary:
-            input_file = Path(temporary) / 'input.txt'
-            rewritten = Path(temporary) / 'rewritten.txt'
-            for index, (key, text) in enumerate(documents, start=1):
-                if json.dumps(key) in done:
-                    continue
-                click.echo(f'Processing {key} ({index}/{len(documents)})', err=True)
-                report = io.StringIO()
-                input_file.write_bytes(text.encode('utf-8'))
-                kwargs = {**options, 'input_file': input_file, 'yes': True}
-                if operation == 'embed':
-                    kwargs['output_file'] = rewritten
-                else:
-                    kwargs['render'] = False
-                try:
-                    if operation == 'embed':
-                        with redirect_stdout(report):
-                            statistics = command.callback(**kwargs)
-                    else:
-                        statistics = command.callback(**kwargs)
-                except click.ClickException as exc:
-                    raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
-                result = rewritten.read_bytes().decode('utf-8') if operation == 'embed' else text
-                if operation == 'detect':
-                    statistics = complete_detection_statistics(statistics, options)
-                report_text = f'ID = {json.dumps(key, ensure_ascii=False)}\n{report.getvalue()}' if operation == 'embed' else ''
-                db.execute('INSERT INTO results (id, text, report, statistics) VALUES (?, ?, ?, ?)',
-                           (json.dumps(key), result, report_text,
-                            json.dumps(statistics) if statistics is not None else None))
-                db.commit()
-                if directory:
-                    if operation == 'detect':
-                        report_text = f'ID = {json.dumps(key, ensure_ascii=False)}\n{render_detection(statistics)}'
-                    atomic_text(target_for(key), result if operation == 'embed' else report_text)
-                else:
-                    with output.open('a', encoding='utf-8', newline='') as stream:
-                        stream.write(result_line(key, result, statistics, operation))
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                if operation == 'detect':
-                    report_text = f'ID = {json.dumps(key, ensure_ascii=False)}\n{render_detection(statistics)}'
-                click.echo(f'\n{report_text}')
-        if operation == 'detect':
-            statistics = [restore_detection_statistics(saved, report, options)
-                          for saved, report in db.execute('SELECT statistics, report FROM results')]
-            report_detection_summary(statistics, options['method'], options['alpha'],
-                                     two_sided=options.get('two_sided', True))
-        else:
-            statistics = [restore_embedding_statistics(saved, report, options)
-                          for saved, report in db.execute('SELECT statistics, report FROM results')]
-            report_embedding_summary(statistics, options['method'], options['alpha'],
-                                     two_sided=options.get('two_sided', True))
+        process_pending(db, command, documents, done, output, directory, options)
+        summarize_collection(db, operation, options)
+
     remove_checkpoint(state)
     click.echo(f'Completed {len(documents)} documents. Output: {output}', err=True)
 

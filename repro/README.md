@@ -29,7 +29,7 @@ python semstamp_batch.py --detect watermarked.jsonl scores.csv
 ```
 
 Add `--mode k-semstamp` to both commands for k-SemStamp. Generation prompts the authors' OPT model with
-`Paraphrase: ` followed by the input; it is a continuation model and may not produce a faithful paraphrase.
+`Paraphrase: ` followed by the input. The model generates a continuation and may not produce a faithful paraphrase.
 The generated JSONL retains the prompt for detection. See `python semstamp_batch.py --help` for other settings.
 
 ## References

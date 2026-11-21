@@ -1,0 +1,125 @@
+# Copyright 2026 Janek Bevendorff
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import os
+from collections.abc import Sequence
+from itertools import batched, chain
+from pathlib import Path
+
+import click
+from openai import APIStatusError, DefaultHttpxClient, OpenAI, OpenAIError
+from tqdm import tqdm
+
+from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, is_content_rejection, run_batches
+from .scoring import Vector, unit
+
+DEFAULT_MODEL = 'gpt-6-luna'
+DEFAULT_EMBEDDING_MODEL = 'text-embedding-3-small'
+EMBEDDING_BATCH_SIZE = 32
+
+
+def read_api_key(api_key_file: Path | None) -> str | None:
+    if api_key_file is None:
+        return None
+    try:
+        api_key = api_key_file.read_text(encoding='utf-8-sig').strip()
+    except (OSError, UnicodeError) as exc:
+        raise click.BadParameter(
+            'Could not read the key file as UTF-8.', param_hint='--api-key'
+        ) from exc
+    if not api_key:
+        raise click.BadParameter('The key file is empty.', param_hint='--api-key')
+    return api_key
+
+
+def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
+    key = api_key or os.environ.get('OPENAI_API_KEY')
+    if endpoint and not key:
+        # The SDK requires a credential: remove its header before sending requests.
+        def remove_authorization(request):
+            request.headers.pop('Authorization', None)
+
+        return OpenAI(
+            api_key='not-needed', base_url=endpoint,
+            http_client=DefaultHttpxClient(event_hooks={'request': [remove_authorization]}),
+        )
+    return OpenAI(api_key=key, base_url=endpoint)
+
+
+def embed_vectors(
+        client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, no_batch: bool = False
+) -> list[Vector | None]:
+    requests = (
+        BatchRequest(
+            f'embeddings-{index}',
+            {'model': model, 'input': inputs, 'dimensions': dimensions, 'encoding_format': 'float'},
+            input_count=len(inputs),
+        )
+        for index, inputs in enumerate(batched(texts, EMBEDDING_BATCH_SIZE), start=1)
+    )
+
+    def parse_embeddings(body: dict, input_count: int) -> list[Vector | None]:
+        if is_content_rejection(body):
+            raise ContentRejected()
+        items = sorted(body['data'], key=lambda item: item['index'])
+
+        if [item['index'] for item in items] != list(range(input_count)):
+            raise ValueError('Embedding response did not contain one vector per input.')
+        if any(len(item['embedding']) != dimensions for item in items):
+            raise ValueError(f'Expected embeddings with {dimensions} dimensions.')
+
+        return [unit(item['embedding']) for item in items]
+
+    def immediate(request: BatchRequest, attempted: int = 0) -> list[Vector | None]:
+        if attempted and request.input_count > 1:
+            # Isolate inputs from a rejected request while keeping their original positions.
+            return [
+                immediate(BatchRequest(f'{request.custom_id}/{index}', {**request.body, 'input': (text,)}),
+                          attempted)[0]
+                for index, text in enumerate(request.body['input'], start=1)
+            ]
+        for attempt in range(attempted + 1, MAX_CONTENT_ATTEMPTS + 1):
+            try:
+                response = client.embeddings.create(**request.body)
+                return parse_embeddings(response.model_dump(), request.input_count)
+            except ContentRejected:
+                pass
+            except APIStatusError as exc:
+                if not is_content_rejection(exc):
+                    raise ValueError(f'Embedding request {request.custom_id}: {exc}') from exc
+            except (OpenAIError, KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f'Embedding request {request.custom_id}: {exc}') from exc
+
+            if request.input_count > 1:
+                return immediate(request, attempt)
+
+        click.echo(f'Embedding request {request.custom_id}: provider declined the content. '
+                   f'Skipping after {MAX_CONTENT_ATTEMPTS} attempts.', err=True)
+        return [None]
+
+    def recover(request: BatchRequest, failure: ValueError) -> list[Vector | None]:
+        if not isinstance(failure, ContentRejected):
+            raise failure
+        return immediate(request, attempted=1)
+
+    if not no_batch:
+        results = run_batches(client, '/v1/embeddings', 'Embedding', requests, parse_embeddings, recover=recover)
+        return list(chain.from_iterable(results))
+
+    vectors = []
+    with tqdm(total=len(texts), desc='Embedding', unit='text') as progress:
+        for request in requests:
+            vectors.extend(immediate(request))
+            progress.update(request.input_count)
+    return vectors
