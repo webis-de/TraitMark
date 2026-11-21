@@ -14,6 +14,7 @@
 
 import json
 import sys
+import re
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
@@ -69,9 +70,11 @@ class BigramAttack:
         self.segmenter = pysbd.Segmenter(language='en', char_span=True)
 
     def sentence(self, sentence):
+        tokens = self.tokenizer(sentence, verbose=False)['input_ids']
+        if len(tokens) > 60:
+            return self.long_sentence(sentence)
+
         batch = self.tokenizer([sentence], return_tensors='pt', padding=True)
-        if batch['input_ids'].shape[1] > 60:
-            raise ValueError('A sentence exceeds Pegasus’s 60-token input limit; split it before running the attack.')
         batch = {key: value.to(self.device) for key, value in batch.items()}
         with self.torch.inference_mode():
             ids = self.model.generate(**batch, max_length=60, num_beams=self.beams,
@@ -86,6 +89,29 @@ class BigramAttack:
         original_ids = self.overlap_tokenizer(sentence)['input_ids']
         candidate_ids = [self.overlap_tokenizer(candidate)['input_ids'] for candidate in candidates]
         return candidates[select_candidate(original_ids, candidate_ids, f1.tolist(), self.threshold)]
+
+    def long_sentence(self, sentence):
+        """Paraphrase long sentences in contiguous, whitespace-delimited chunks."""
+        parts = re.findall(r'\S+\s*', sentence)
+        output = []
+        start = 0
+        while start < len(parts):
+            end = start
+            for candidate_end in range(start + 1, len(parts) + 1):
+                chunk = ''.join(parts[start:candidate_end]).rstrip()
+                if len(self.tokenizer(chunk, verbose=False)['input_ids']) > 60:
+                    break
+                end = candidate_end
+            if end == start:
+                # A single oversized token cannot be safely paraphrased as a chunk.
+                output.append(parts[start])
+                start += 1
+                continue
+            chunk = ''.join(parts[start:end])
+            trailing_space = chunk[len(chunk.rstrip()):]
+            output.append(self.sentence(chunk.rstrip()) + trailing_space)
+            start = end
+        return ''.join(output)
 
     def text(self, text):
         parts, cursor = [], 0

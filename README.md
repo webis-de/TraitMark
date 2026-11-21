@@ -96,7 +96,7 @@ The attack follows the Pegasus variant of the SemStamp paper: it generates 25 be
 then minimizes OPT-token bigram overlap subject to a 10% relative BERTScore constraint. Models are downloaded
 on first use. A CUDA GPU is recommended.
 Use `--beams`, `--threshold`, or `--device` to adjust the defaults. Sentence splitting uses pySBD rather than
-the authors' NLTK tokenizer. Sentences exceeding 60 Pegasus tokens are rejected instead of silently truncated.
+the authors' NLTK tokenizer. Sentences exceeding 60 Pegasus tokens are paraphrased in smaller chunks.
 
 The attack processes each sentence separately and may change meaning. Review the output before use.
 

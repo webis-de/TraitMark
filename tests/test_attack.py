@@ -7,6 +7,17 @@ from posthoc_watermarking.attack import main, select_candidate
 
 
 class AttackTests(unittest.TestCase):
+    def test_long_sentence_chunks_preserve_all_text(self):
+        from posthoc_watermarking.attack import BigramAttack
+
+        attack = BigramAttack.__new__(BigramAttack)
+        attack.tokenizer = lambda text, **kwargs: {'input_ids': list(range(len(text.split()) + 1))}
+        attack.sentence = lambda text: '[' + text + ']'
+        sentence = ' '.join(str(i) for i in range(130))
+        result = attack.long_sentence(sentence)
+        self.assertEqual(result.replace('[', '').replace(']', ''), sentence)
+        self.assertEqual(result.count('['), 3)
+
     def test_overlap_quality_length_and_ties(self):
         original = [1, 2, 3, 4]
         candidates = [[1, 2, 3], [9, 8, 7], [9, 7, 8], [5, 6, 7, 8, 9, 10, 11]]
