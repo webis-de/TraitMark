@@ -171,7 +171,8 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
     rows = [{**item, **(item['paired_comparison'] or {})} for item in statistics]
     if any(row.get('original_mean') is not None for row in rows):
         report_statistic_table(rows, (('original_mean', 'Original mean'), ('rewritten_mean', 'Rewrite mean'),
-                                     ('mean_delta', 'Mean delta'), ('d_z', 'Paired effect'), ('p_value', 'Paired p-value')))
+                                      ('mean_delta', 'Mean delta'), ('d_z', 'Paired effect'),
+                                      ('p_value', 'Paired p-value')))
     report_detection_summary([item['blind_detection'] for item in statistics], method, alpha,
                              title='Blind detection summary', two_sided=two_sided)
 
@@ -261,9 +262,11 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
         else:
             with click.open_file(output.absolute(), 'w', encoding='utf-8', atomic=True) as stream:
                 for key, _ in documents:
-                    row = db.execute('SELECT text, report, statistics FROM results WHERE id = ?', (json.dumps(key),)).fetchone()
+                    row = db.execute('SELECT text, report, statistics FROM results WHERE id = ?',
+                                     (json.dumps(key),)).fetchone()
                     if row:
-                        statistics = restore_detection_statistics(row[2], row[1], options) if operation == 'detect' else None
+                        statistics = restore_detection_statistics(row[2], row[1],
+                                                                  options) if operation == 'detect' else None
                         stream.write(result_line(key, row[0], statistics, operation))
 
         done = {row[0] for row in db.execute('SELECT id FROM results')}
@@ -277,7 +280,7 @@ def run_collection(command: click.Command, source: Path, output: Path, options: 
                 click.echo(f'Processing {key} ({index}/{len(documents)})', err=True)
                 report = io.StringIO()
                 input_file.write_bytes(text.encode('utf-8'))
-                kwargs = {**options, 'text_file': input_file, 'yes': True}
+                kwargs = {**options, 'input_file': input_file, 'yes': True}
                 if operation == 'embed':
                     kwargs['output_file'] = rewritten
                 else:
@@ -335,7 +338,7 @@ def register_many_commands(group: click.Group, embed: click.Command, detect: cli
         parameters = [
             click.Argument(['input_path'], type=click.Path(exists=True, path_type=Path)),
             click.Argument(['output'], type=click.Path(path_type=Path)),
-            *(copy.copy(param) for param in command.params if param.name not in {'text_file', 'output_file'}),
+            *(copy.copy(param) for param in command.params if param.name not in {'input_file', 'output_file'}),
         ]
         group.add_command(click.Command(
             f'{command.name}-many', callback=callback, params=parameters,

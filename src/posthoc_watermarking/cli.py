@@ -665,12 +665,12 @@ def replenish_candidates(
                 embedded[index].candidates.append(vector)
 
 
-def read_sentences(text_file: Path, language: str) -> tuple[str, list[TextSpan]]:
+def read_sentences(input_file: Path, language: str) -> tuple[str, list[TextSpan]]:
     try:
-        with text_file.open(encoding='utf-8-sig', newline='') as source:
+        with input_file.open(encoding='utf-8-sig', newline='') as source:
             text = source.read()
     except (OSError, UnicodeError) as exc:
-        raise click.ClickException(f'Could not read {text_file}: {exc}') from exc
+        raise click.ClickException(f'Could not read {input_file}: {exc}') from exc
     try:
         segmenter = pysbd.Segmenter(language=language, char_span=True)
     except ValueError as exc:
@@ -803,7 +803,7 @@ def embed(
         lsh_margin: float = .02,
         beams: int = 16,
 ) -> dict:
-    '''Watermark TEXT_FILE and report the change in scores.'''
+    '''Watermark INPUT_FILE and report the change in scores.'''
     text, spans = read_sentences(input_file, language)
     unpaired = not lsh and method != 'ordinary' and len(spans) % 2 == 1
     scored_spans = spans[:-1] if unpaired else spans
@@ -908,7 +908,7 @@ def detect(
         lsh_bits: int = 3,
         lsh_margin: float = .02,
 ) -> dict:
-    '''Measure watermark alignment in TEXT_FILE.'''
+    '''Measure watermark alignment in INPUT_FILE.'''
     _, spans = read_sentences(input_file, language)
     unpaired = not lsh and method != 'ordinary' and len(spans) % 2 == 1
     if unpaired:
