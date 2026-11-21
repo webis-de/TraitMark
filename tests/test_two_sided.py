@@ -101,7 +101,7 @@ class TwoSidedTests(unittest.TestCase):
                             return [vectors[item] for item in texts]
                         arguments = ['--no-batch', '--method', method, '-d', '2'] + (['--one-sided'] if one_sided else [])
                         embed_args = (['embed-many', str(source), str(output)] if many
-                                      else ['embed', str(source), '-o', str(output)])
+                                      else ['embed', str(source), str(output)])
                         with patch.object(c, 'api_client', side_effect=lambda *args: nullcontext(None)), \
                              patch.object(c, 'generate_paraphrases', return_value=[
                                  ['First plus.', 'First minus.'], ['Second plus.', 'Second minus.']]) as generate, \
@@ -157,8 +157,8 @@ class TwoSidedTests(unittest.TestCase):
             source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n'
                                       for key in ('first', 'second')))
             args = ['detect-many', str(source), str(output), '--no-batch']
-            def interrupted(text_file, method, seed, alpha, two_sided, **options):
-                if text_file.read_text() == 'second':
+            def interrupted(input_file, method, seed, alpha, two_sided, **options):
+                if input_file.read_text() == 'second':
                     raise KeyboardInterrupt()
                 return detection_statistics([-1.], .1, method, seed, alpha, two_sided=two_sided)
             with patch.object(c.detect, 'callback', side_effect=interrupted):

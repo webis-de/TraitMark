@@ -148,7 +148,7 @@ class LSHCommandTests(unittest.TestCase):
                         if not two_sided:
                             args += ['--one-sided']
                         embed_args = (['embed-many', str(source), str(output)] if many
-                                      else ['embed', str(source), '-o', str(output)])
+                                      else ['embed', str(source), str(output)])
                         with patch.object(c, 'api_client', side_effect=lambda *a: nullcontext(None)), \
                              patch.object(c, 'generate_paraphrases', return_value=[
                                  [f'{word} option.', f'{word} alternative.'] for word in ('First', 'Second', 'Third')]), \
@@ -175,7 +175,7 @@ class LSHCommandTests(unittest.TestCase):
                             self.assertEqual(stats['id'], 7)
                             self.assertEqual(stats['score_unit'], unit)
                             self.assertEqual(stats['count'], count)
-                            self.assertEqual(stats['lsh_bits'], 3)
+                            self.assertEqual(stats['lsh_bits'], 2)
                             self.assertEqual(stats['lsh_margin'], 0.)
                             self.assertEqual(stats['null_variance_mode'], 'grouped-directions')
                             self.assertIn(f'Total scored {unit} count = {count}', detected.output)
@@ -201,8 +201,8 @@ class LSHCommandTests(unittest.TestCase):
             source, output = root / 'input.jsonl', root / 'output.jsonl'
             source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n' for key in ('first', 'second')))
             args = ['detect-many', str(source), str(output), '--no-batch', '--lsh', '--lsh-bits', '4']
-            def detect(text_file, method, seed, alpha, lsh_bits, lsh_margin, **options):
-                if text_file.read_text() == 'second':
+            def detect(input_file, method, seed, alpha, lsh_bits, lsh_margin, **options):
+                if input_file.read_text() == 'second':
                     raise KeyboardInterrupt()
                 stats = detection_statistics([.1], .5, method, seed, alpha)
                 stats.update(metadata(lsh_bits, lsh_margin, method))

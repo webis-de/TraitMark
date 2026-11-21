@@ -40,8 +40,8 @@ class DocumentBatchTests(unittest.TestCase):
         output = self.root / 'output.jsonl'
         calls = []
 
-        def rewrite(text_file, output_file, **options):
-            text = text_file.read_text()
+        def rewrite(input_file, output_file, **options):
+            text = input_file.read_text()
             calls.append(text)
             if text.startswith('second') and len(calls) == 2:
                 raise KeyboardInterrupt()
@@ -195,8 +195,8 @@ class DocumentBatchTests(unittest.TestCase):
         source.write_text('\ufeff\n' + json.dumps({'id': -4, 'text': 'café\ntext'}) + '\n\n')
         output = self.root / 'report.jsonl'
         seen = []
-        def callback(text_file, **options):
-            seen.append(text_file.read_text())
+        def callback(input_file, **options):
+            seen.append(input_file.read_text())
             click.echo('résultat')
         with patch.object(detect, 'callback', callback):
             result = self.invoke('detect-many', source, output)
@@ -232,10 +232,10 @@ class DocumentBatchTests(unittest.TestCase):
             with self.subTest(operation=operation):
                 output = self.root / operation
                 seen = []
-                def callback(text_file, output_file=None, **options):
-                    seen.append(text_file.read_bytes())
+                def callback(input_file, output_file=None, **options):
+                    seen.append(input_file.read_bytes())
                     if output_file:
-                        output_file.write_bytes(text_file.read_bytes())
+                        output_file.write_bytes(input_file.read_bytes())
                     click.echo('Report')
                 with patch.object(command, 'callback', callback):
                     with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
@@ -252,8 +252,8 @@ class DocumentBatchTests(unittest.TestCase):
     def test_document_error_keeps_completed_progress(self):
         source = self.write_jsonl([{'id': 'good', 'text': 'Good.'}, {'id': 'bad', 'text': 'Bad.'}])
         output = self.root / 'results.jsonl'
-        def callback(text_file, **options):
-            if text_file.read_text() == 'Bad.':
+        def callback(input_file, **options):
+            if input_file.read_text() == 'Bad.':
                 raise click.ClickException('provider rejected input')
             click.echo('Report')
         with patch.object(detect, 'callback', callback):
@@ -327,7 +327,7 @@ class DocumentBatchTests(unittest.TestCase):
                     output = self.root / (operation + ('-files' if source.is_dir() else '.jsonl'))
                     state = (output / f'.~{operation}-batch.sqlite3' if source.is_dir()
                              else output.with_name(f'.~{output.name}.{operation}-batch.sqlite3'))
-                    def callback(text_file, output_file=None, **options):
+                    def callback(input_file, output_file=None, **options):
                         self.assertTrue(state.exists())
                         if output_file:
                             output_file.write_text('Rewritten.')
@@ -381,7 +381,7 @@ class DocumentBatchTests(unittest.TestCase):
                         else:
                             target = output
                         target.write_text('old')
-                        def callback(text_file, output_file=None, **options):
+                        def callback(input_file, output_file=None, **options):
                             if output_file:
                                 output_file.write_text('New.')
                             click.echo('New report')
@@ -438,8 +438,8 @@ class DocumentBatchTests(unittest.TestCase):
         from posthoc_watermarking.reporting import report_detection
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('positive', 'negative', 'zero', 'unscored')])
         output = self.root / 'results.jsonl'
-        def callback(text_file, method, seed, alpha, **options):
-            text = text_file.read_text()
+        def callback(input_file, method, seed, alpha, **options):
+            text = input_file.read_text()
             if text == 'unscored':
                 click.echo('No complete sentence pairs to score.')
                 return None
@@ -465,8 +465,8 @@ class DocumentBatchTests(unittest.TestCase):
         from posthoc_watermarking.reporting import report_detection
         source = self.write_jsonl([{'id': 'first', 'text': 'first'}, {'id': 'second', 'text': 'second'}])
         output = self.root / 'results.jsonl'
-        def first_run(text_file, method, seed, alpha, **options):
-            if text_file.read_text() == 'second':
+        def first_run(input_file, method, seed, alpha, **options):
+            if input_file.read_text() == 'second':
                 raise KeyboardInterrupt()
             return report_detection([1, 1], .1, method, seed, alpha)
         with patch.object(detect, 'callback', first_run):
@@ -509,7 +509,8 @@ class DocumentBatchTests(unittest.TestCase):
     def test_summary_without_estimable_tests_and_legacy_zero_variance(self):
         import io
         from contextlib import redirect_stdout
-        from posthoc_watermarking.document_batches import report_detection_summary, detection_statistics_from_report
+        from posthoc_watermarking.detection import detection_statistics_from_report
+        from posthoc_watermarking.document_batches import report_detection_summary
         stream = io.StringIO()
         with redirect_stdout(stream):
             report_detection_summary([None, None], 'ordinary', .05)
@@ -529,8 +530,8 @@ class DocumentBatchTests(unittest.TestCase):
     def test_summary_rejection_uses_unrounded_p_values(self):
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('below', 'above')])
         output = self.root / 'results.jsonl'
-        def callback(text_file, alpha, **options):
-            p_value = alpha - 1e-10 if text_file.read_text() == 'below' else alpha + 1e-10
+        def callback(input_file, alpha, **options):
+            p_value = alpha - 1e-10 if input_file.read_text() == 'below' else alpha + 1e-10
             click.echo('A deliberately incomplete human-readable report')
             return {'count': 1, 'mean_score': .1, 'z_score': 2.326347874,
                     'p_value': p_value, 'rejected': p_value <= alpha}
@@ -609,8 +610,8 @@ class DocumentBatchTests(unittest.TestCase):
         from posthoc_watermarking.scoring import Selection
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('strong', 'weak', 'short')])
         output = self.root / 'watermarked.jsonl'
-        def callback(text_file, output_file, method, seed, alpha, **options):
-            key = text_file.read_text()
+        def callback(input_file, output_file, method, seed, alpha, **options):
+            key = input_file.read_text()
             output_file.write_text('Rewritten ' + key)
             original, rewritten = {'strong': ([-.1, -.2, -.3], [1., 1.1, 1.2]),
                                    'weak': ([.1], [.1]), 'short': ([], [])}[key]
@@ -638,8 +639,8 @@ class DocumentBatchTests(unittest.TestCase):
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('first', 'second')])
         output = self.root / 'watermarked.jsonl'
         fail = True
-        def callback(text_file, output_file, method, seed, alpha, **options):
-            if fail and text_file.read_text() == 'second':
+        def callback(input_file, output_file, method, seed, alpha, **options):
+            if fail and input_file.read_text() == 'second':
                 raise KeyboardInterrupt()
             output_file.write_text('Rewritten.')
             selection = Selection('Contrast pair / contrastive', [], [-.1, -.2, -.3], [1., 1.1, 1.2], .1, .1)
@@ -711,8 +712,8 @@ class DocumentBatchTests(unittest.TestCase):
                                                   for key in ('first', 'second')))
                         output = root / 'output.jsonl'
                         existing_output = output
-                    def first_run(text_file, output_file=None, **options):
-                        if text_file.read_text() == 'second':
+                    def first_run(input_file, output_file=None, **options):
+                        if input_file.read_text() == 'second':
                             raise KeyboardInterrupt()
                         if output_file:
                             output_file.write_text('Rewritten first')
@@ -731,8 +732,8 @@ class DocumentBatchTests(unittest.TestCase):
                         callback.assert_not_called()
                         self.assertEqual(existing_output.read_bytes(), contents)
                         self.assertTrue(state.exists())
-                    def complete(text_file, output_file=None, **options):
-                        self.assertEqual(text_file.read_text(), 'second')
+                    def complete(input_file, output_file=None, **options):
+                        self.assertEqual(input_file.read_text(), 'second')
                         if output_file:
                             output_file.write_text('Rewritten second')
                         return detection_result() if operation == 'detect' else None

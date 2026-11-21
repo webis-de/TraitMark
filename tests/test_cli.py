@@ -30,10 +30,10 @@ class CliTests(unittest.TestCase):
         self.output = self.root / 'output.txt'
         self.runner = CliRunner()
 
-    def invoke(self, operation, *options, input=None):
+    def invoke(self, operation, *options, input=None, output=None):
         args = [operation, str(self.source), '--no-batch', '-d', '2']
         if operation == 'embed':
-            args += ['-o', str(self.output)]
+            args.append(str(self.output if output is None else output))
         return self.runner.invoke(c.main, [*args, *options], input=input)
 
     def test_reading_sentence_and_key_files(self):
@@ -202,13 +202,16 @@ class CliTests(unittest.TestCase):
         key.write_text('credential')
         for output, extra in ((self.source, []), (key, ['-k', str(key)])):
             with self.subTest(output=output):
-                result = self.invoke('embed', '-o', str(output), *extra)
+                result = self.invoke('embed', *extra, output=output)
                 self.assertEqual(result.exit_code, 2, result.output)
                 self.assertIn('distinct from the input', result.output)
         self.output.write_text('existing')
-        with patch.object(Path, 'samefile', side_effect=OSError('check failed')):
+        with patch.object(Path, 'samefile', side_effect=OSError('check failed')), \
+             patch.object(c, 'api_client') as client:
             result = self.invoke('embed')
-        self.assertIn('Could not check output file', result.output)
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertEqual(self.output.read_text(), 'existing')
+        client.assert_not_called()
         self.source.write_text('Only one sentence.')
         with patch.object(c.click, 'open_file', side_effect=OSError('disk full')):
             result = self.invoke('embed', '-y')
@@ -238,7 +241,7 @@ class CliTests(unittest.TestCase):
                     self.assertNotIn('Overwrite', result.output)
 
     def test_yes_does_not_override_input_and_key_protection(self):
-        result = self.invoke('embed', '-o', str(self.source), '-y')
+        result = self.invoke('embed', '-y', output=self.source)
         self.assertEqual(result.exit_code, 2, result.output)
         self.assertIn('distinct from the input', result.output)
         self.source.write_text('Only one sentence.')

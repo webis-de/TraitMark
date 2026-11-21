@@ -183,7 +183,7 @@ class SearchCommandTests(unittest.TestCase):
                 extra = [[f'{word} another.'] for word in ('First', 'Second', 'Third')]
                 shared = ['--no-batch', '--lsh', '--lsh-margin', '0', '-d', '8']
                 args = (['embed-many', str(source), str(output)] if many
-                        else ['embed', str(source), '-o', str(output)])
+                        else ['embed', str(source), str(output)])
                 with patch.object(c, 'api_client', side_effect=lambda *a: nullcontext(None)), \
                      patch.object(c, 'generate_paraphrases', side_effect=[pools, extra]) as generate, \
                      patch.object(c, 'embed_vectors', side_effect=embeddings) as embed, \
@@ -213,8 +213,8 @@ class SearchCommandTests(unittest.TestCase):
                 source, output = root / 'input.jsonl', root / 'output.jsonl'
                 source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n' for key in ('first', 'second')))
                 args = ['embed-many', str(source), str(output), '--no-batch', '--lsh']
-                def callback(text_file, output_file, **options):
-                    if text_file.read_text() == 'second':
+                def callback(input_file, output_file, **options):
+                    if input_file.read_text() == 'second':
                         raise KeyboardInterrupt()
                     output_file.write_text('Rewritten.')
                     return {'blind_detection': detection_statistics([.1], .5, 'contrastive', 42, .01),

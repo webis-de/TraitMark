@@ -97,7 +97,7 @@ class BeamSearchTests(unittest.TestCase):
                                 for item in texts]
                     args = ['--no-batch', '-d', '8'] + ([] if two_sided else ['--one-sided'])
                     embed_args = (['embed-many', str(source), str(output)] if many
-                                  else ['embed', str(source), '-o', str(output)])
+                                  else ['embed', str(source), str(output)])
                     with patch.object(c, 'api_client', side_effect=lambda *a: nullcontext(None)), \
                          patch.object(c, 'generate_paraphrases', return_value=pools), \
                          patch.object(c, 'embed_vectors', side_effect=embeddings), \
@@ -123,8 +123,8 @@ class BeamSearchTests(unittest.TestCase):
                 source, output = root / 'input.jsonl', root / 'output.jsonl'
                 source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n' for key in ('first', 'second')))
                 args = ['embed-many', str(source), str(output), '--no-batch']
-                def callback(text_file, output_file, **options):
-                    if text_file.read_text() == 'second':
+                def callback(input_file, output_file, **options):
+                    if input_file.read_text() == 'second':
                         raise KeyboardInterrupt()
                     output_file.write_text('Rewritten.')
                     return {'blind_detection': detection_statistics([.1], .5, 'contrastive', 42, .01),
