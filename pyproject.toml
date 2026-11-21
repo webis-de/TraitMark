@@ -13,12 +13,17 @@ dependencies = [
     "openai>=2.0",
     "pysbd>=0.3.4",
     "scipy>=1.11",
+    "scipy-stubs~=1.18.1",
     "statsmodels>=0.14",
     "tqdm>=4",
 ]
 
 [project.scripts]
 posthoc-watermarking = "posthoc_watermarking.cli:main"
+watermark-attack = "posthoc_watermarking.attack:main"
+
+[project.optional-dependencies]
+attack = ["torch>=2.7", "transformers>=4.41,<5", "bert-score>=0.3.13", "sentencepiece>=0.2"]
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]
