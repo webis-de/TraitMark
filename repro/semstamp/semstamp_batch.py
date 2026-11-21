@@ -45,12 +45,16 @@ def main():
                         default=Path(__file__).resolve().parent / 'centroids/c4-cluster_8_centers.pt')
     parser.add_argument('--max-new-tokens', type=int, default=205)
     parser.add_argument('--min-new-tokens', type=int, default=195)
+    parser.add_argument('--generation-attempts', type=int, default=3,
+                        help='Maximum attempts for an empty continuation (default: 3)')
     args = parser.parse_args()
 
     if args.input != '-' and args.output != '-' and Path(args.input).resolve() == Path(args.output).resolve():
         parser.error('input and output paths must differ')
     if not args.detect and not (0 <= args.min_new_tokens <= args.max_new_tokens and args.max_new_tokens >= 2):
         parser.error('require 0 <= min-new-tokens <= max-new-tokens and max-new-tokens >= 2')
+    if args.generation_attempts < 1:
+        parser.error('generation-attempts must be at least 1')
     if args.mode == 'k-semstamp' and not args.centers.is_file():
         parser.error(f'cluster centers not found: {args.centers}')
     try:
@@ -79,6 +83,8 @@ def main():
         for record in tqdm(records, desc='Detecting' if args.detect else 'Generating', file=sys.stderr):
             with torch.inference_mode(), redirect_stdout(quiet):
                 result = process(record)
+            if result is None:
+                continue
             if writer:
                 writer.writerow(result)
             else:
@@ -127,6 +133,7 @@ def create_detector(mode, embedder, centers):
 
 
 def create_generator(args, embedder, centers):
+    from nltk.tokenize import sent_tokenize
     from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
     from sampling_lsh_utils import lsh_reject_completion
     from sampling_kmeans_utils import kmeans_reject_completion
@@ -138,17 +145,38 @@ def create_generator(args, embedder, centers):
                               do_sample=True, temperature=0.7, top_k=0, repetition_penalty=1.05)
 
     def generate(record):
-        prompt = 'Paraphrase: ' + record['text']
-        if args.mode == 'semstamp':
-            result = lsh_reject_completion(prompt, model, tokenizer, config, embedder, 3,
-                                           lmbd=0.25, device='cuda', margin=0.02)
-        else:
-            result = kmeans_reject_completion(prompt, model, tokenizer, config, embedder,
-                                              lmbd=0.25, cluster_centers=centers, k_dim=8,
-                                              device='cuda', margin=0.02)
-        if not result.startswith(prompt):
-            raise ValueError(f"upstream output did not preserve prompt for id {record['id']!r}")
-        return {'id': record['id'], 'text': result[len(prompt):].strip(), 'prompt': prompt}
+        title, _, article = record['text'].partition('\n')
+        title = title.strip()
+        if not title:
+            raise ValueError(f"empty title on first line for id {record['id']!r}")
+        sentences = sent_tokenize(article.strip())
+        if not sentences:
+            raise ValueError(f"missing article sentence for id {record['id']!r}")
+        prompt = f'Archived news article:\n{title}\n\n{sentences[0]}'
+        prompt_tokens = len(tokenizer.encode(prompt))
+        context_limit = model.config.max_position_embeddings
+        if prompt_tokens + args.max_new_tokens > context_limit:
+            print(f"Document {record['id']!r}: prompt ({prompt_tokens} tokens) and requested continuation "
+                  f'exceed the model context limit ({context_limit}). Skipping.', file=sys.stderr)
+            return None
+
+        for _ in range(args.generation_attempts):
+            if args.mode == 'semstamp':
+                result = lsh_reject_completion(prompt, model, tokenizer, config, embedder, 3,
+                                               lmbd=0.25, device='cuda', margin=0.02)
+            else:
+                result = kmeans_reject_completion(prompt, model, tokenizer, config, embedder,
+                                                  lmbd=0.25, cluster_centers=centers, k_dim=8,
+                                                  device='cuda', margin=0.02)
+            if not result.startswith(prompt):
+                raise ValueError(f"upstream output did not preserve prompt for id {record['id']!r}")
+            response = result[len(prompt):].strip()
+            if response:
+                return {'id': record['id'], 'text': response, 'prompt': prompt}
+
+        print(f"Document {record['id']!r}: no continuation after {args.generation_attempts} attempts. Skipping.",
+              file=sys.stderr)
+        return None
 
     return generate
 

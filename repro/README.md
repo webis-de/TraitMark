@@ -16,7 +16,6 @@ python postmark_batch.py --detect watermarked.jsonl scores.csv
 ```
 
 Detection reports word-presence scores. The default OpenAI embedder and inserter use paid API requests.
-See `python postmark_batch.py --help` for other settings.
 
 ## SemStamp
 
@@ -28,9 +27,8 @@ python semstamp_batch.py input.jsonl watermarked.jsonl
 python semstamp_batch.py --detect watermarked.jsonl scores.csv
 ```
 
-Add `--mode k-semstamp` to both commands for k-SemStamp. Generation prompts the authors' OPT model with
-`Paraphrase: ` followed by the input. The model generates a continuation and may not produce a faithful paraphrase.
-The generated JSONL retains the prompt for detection. See `python semstamp_batch.py --help` for other settings.
+Add `--mode k-semstamp` to both commands for k-SemStamp. Generation uses the first line of the input as the title in
+the prompt `Archived news article:\nTITLE\n\nFIRST SENTENCE`.
 
 ## References
 
