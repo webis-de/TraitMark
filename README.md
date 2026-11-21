@@ -119,7 +119,8 @@ written in completion order. Local Pegasus attacks run sequentially.
 Detection writes text reports for directory input and structured statistics for JSONL input. Both `-many` commands
 print a final summary, including rejection rates across documents.
 
-Interrupted runs retain checkpoints. Rerun the same command to skip completed documents and restart the interrupted
+Interrupted runs retain checkpoints. Rerun the same command and choose whether to resume or restart. Resuming skips
+completed documents and restarts the interrupted
 document. Checkpoints are removed after successful completion. The `-many` commands process document collections
 independently of whether the provider's Batch API is used.
 

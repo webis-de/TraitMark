@@ -693,56 +693,49 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertEqual(summary.count('Null hypotheses rejected = 0/0 (n/a)'), 2)
         self.assertEqual((output / 'one.txt').read_text(), 'Only one sentence.')
 
-    def test_resume_confirms_before_overwriting_existing_outputs(self):
+    def test_resume_or_restart_existing_batch(self):
         for operation, command in (('embed', embed), ('detect', detect)):
             for directory in (False, True):
-                with self.subTest(operation=operation, directory=directory):
-                    root = self.root / f'{operation}-{directory}'
-                    root.mkdir()
-                    if directory:
-                        source = root / 'input'
-                        source.mkdir()
-                        (source / 'first.txt').write_text('first')
-                        (source / 'second.txt').write_text('second')
-                        output = root / 'output'
-                        existing_output = output / 'first.txt'
-                    else:
-                        source = root / 'input.jsonl'
-                        source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n'
-                                                  for key in ('first', 'second')))
-                        output = root / 'output.jsonl'
-                        existing_output = output
-                    def first_run(input_file, output_file=None, **options):
-                        if input_file.read_text() == 'second':
-                            raise KeyboardInterrupt()
-                        if output_file:
-                            output_file.write_text('Rewritten first')
-                        return detection_result() if operation == 'detect' else None
-                    with patch.object(command, 'callback', first_run):
-                        result = self.invoke(operation + '-many', source, output)
-                    self.assertNotEqual(result.exit_code, 0)
-                    contents = existing_output.read_bytes()
-                    state = (output / f'.~{operation}-batch.sqlite3' if directory
-                             else output.with_name(f'.~output.jsonl.{operation}-batch.sqlite3'))
-                    for reply in ('n\n', None):
-                        with patch.object(command, 'callback') as callback:
+                for reply, expected in (('\n', ['second']), ('y\n', ['second']),
+                                        ('n\n', ['first', 'second'])):
+                    with self.subTest(operation=operation, directory=directory, reply=reply):
+                        root = self.root / f'{operation}-{directory}-{ord(reply[0])}'
+                        root.mkdir()
+                        if directory:
+                            source = root / 'input'
+                            source.mkdir()
+                            (source / 'first.txt').write_text('first')
+                            (source / 'second.txt').write_text('second')
+                            output = root / 'output'
+                        else:
+                            source = root / 'input.jsonl'
+                            source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n'
+                                                      for key in ('first', 'second')))
+                            output = root / 'output.jsonl'
+
+                        def first_run(input_file, output_file=None, **options):
+                            if input_file.read_text() == 'second':
+                                raise KeyboardInterrupt()
+                            if output_file:
+                                output_file.write_text('Rewritten first')
+                            return detection_result() if operation == 'detect' else None
+
+                        with patch.object(command, 'callback', first_run):
+                            self.assertNotEqual(self.invoke(operation + '-many', source, output).exit_code, 0)
+
+                        processed = []
+                        def complete(input_file, output_file=None, **options):
+                            processed.append(input_file.read_text())
+                            if output_file:
+                                output_file.write_text('Rewritten ' + processed[-1])
+                            return detection_result() if operation == 'detect' else None
+
+                        with patch.object(command, 'callback', side_effect=complete):
                             result = self.invoke(operation + '-many', source, output, input=reply)
-                        self.assertNotEqual(result.exit_code, 0)
-                        self.assertIn('Overwrite', result.output)
-                        callback.assert_not_called()
-                        self.assertEqual(existing_output.read_bytes(), contents)
-                        self.assertTrue(state.exists())
-                    def complete(input_file, output_file=None, **options):
-                        self.assertEqual(input_file.read_text(), 'second')
-                        if output_file:
-                            output_file.write_text('Rewritten second')
-                        return detection_result() if operation == 'detect' else None
-                    with patch.object(command, 'callback', side_effect=complete) as callback:
-                        result = self.invoke(operation + '-many', source, output, input='y\n')
-                    self.assertEqual(result.exit_code, 0, result.output)
-                    self.assertEqual(result.output.count('Overwrite'), 1)
-                    callback.assert_called_once()
-                    self.assertFalse(state.exists())
+                        self.assertEqual(result.exit_code, 0, result.output)
+                        self.assertEqual(processed, expected)
+                        self.assertEqual(result.output.count('Resume interrupted batch?'), 1)
+                        self.assertNotIn('Overwrite', result.output)
 
 
 if __name__ == '__main__':

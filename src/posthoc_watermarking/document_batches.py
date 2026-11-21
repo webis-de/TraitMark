@@ -240,12 +240,18 @@ def prepare_checkpoint(db, signature, targets, output, yes):
     restarting = saved is not None and saved[0] != signature
     if restarting:
         confirm_overwrite('Input or settings changed. Restart this batch and overwrite its outputs?', yes)
+    elif saved:
+        resume = yes or click.confirm('Resume interrupted batch? Choose no to restart and overwrite output.',
+                                      default=True)
+        restarting = not resume
+
+    if restarting:
         db.execute('DELETE FROM results')
         db.execute('DELETE FROM metadata')
         saved = None
 
     existing = sum(target.exists() for target in targets)
-    if existing and not restarting:
+    if existing and not saved and not restarting:
         confirm_overwrite(f'Overwrite {existing} existing output file(s) at {output}?', yes)
     if not saved:
         db.execute('INSERT INTO metadata VALUES (?)', (signature,))
