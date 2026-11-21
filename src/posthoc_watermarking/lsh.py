@@ -43,16 +43,16 @@ def normalized(values):
 
 @lru_cache(maxsize=32)
 def hyperplanes(dimensions: int, bits: int) -> tuple:
-    # Public and independent of the secret seed, keeping anchors independent of directions.
+    # Public and independent of the secret seed, keeping anchors independent of key vectors.
     rng = random.Random(f'posthoc-watermarking:lsh-planes:v1:{dimensions}:{bits}')
     return tuple(normalized([rng.gauss(0, 1) for _ in range(dimensions)]) for _ in range(bits))
 
 
 class SemanticLSH:
-    '''SemStamp-like public semantic partitions with separately keyed watermark directions.
+    '''SemStamp-like public semantic partitions with separately derived watermark key vectors.
 
     Inputs are unit sentence embeddings. Only the previous emitted sentence's
-    partition seeds a direction; no sentence index or recursively chained state
+    partition seeds a key vector; no sentence index or recursively chained state
     enters the seed, so an edit cannot desynchronize the rest of a document.
     '''
 
@@ -100,7 +100,7 @@ class SemanticLSH:
         '''Return local scores and an SD accounting for their shared randomness.
 
         Conditional on fixed text and public hashes, the score sum is a linear
-        combination of independent isotropic keyed directions. Combine all
+        combination of independent isotropic key vectors. Combine all
         coefficients for each hash before computing variance; treating collisions
         or overlapping edges as independent would give incorrect standard errors.
         '''
@@ -152,7 +152,7 @@ class SemanticLSH:
         return indexes, chosen, fallback
 
     def select(self, originals, candidates, method: str, sign: int, beams: int = 16):
-        '''Search candidate sequences; all directions still use only local hashes.
+        '''Search candidate sequences; all key vectors still use only local hashes.
 
         Prefixes are ranked by signed score divided by their grouped null SD.
         Keep the greedy completion as a baseline because pruning is approximate.

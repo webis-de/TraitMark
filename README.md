@@ -1,7 +1,7 @@
 # Post-hoc Watermarking
 
 Embed and detect a statistical watermark in existing text. The tool generates sentence paraphrases and selects
-candidates whose embeddings align with seeded random directions. Detection checks that alignment without needing
+candidates whose embeddings align with seeded random key vectors. Detection checks that alignment without needing
 the original text.
 
 The default method scores consecutive sentence pairs (`contrastive`); an alternative scores individual sentences
@@ -28,7 +28,7 @@ both tails. Use `--one-sided` on both embedding and detection to select positive
 one-sided detection, including the `-many` commands.
 
 Use `--lsh` on both commands for [SemStamp-style semantic anchoring](https://aclanthology.org/2024.naacl-long.226/):
-the previous emitted sentence's embedding is hashed with random hyperplanes to seed the next direction.
+the previous emitted sentence's embedding is hashed with random hyperplanes to select the next key vector.
 Candidates close to hash boundaries are discarded; if none remain, the original sentence is kept. Defaults are
 3 hash bits and a cosine margin of 0.02. Contrastive scoring then uses overlapping adjacent pairs, allowing
 synchronization to recover after an insertion or boundary edit once unchanged sentence context resumes.
@@ -136,7 +136,7 @@ A significant paired improvement does not necessarily imply successful blind det
 length, paraphrase quality, and candidate diversity. Power estimates give approximate document lengths needed for
 reliable detection under effects similar to those observed.
 
-With `--lsh`, blind detection accounts for reused directions and overlapping pairs in its null variance. P-values
+With `--lsh`, blind detection accounts for reused key vectors and overlapping pairs in its null variance. P-values
 remain a normal approximation; check calibration on unwatermarked texts. Paired comparisons are descriptive and
 power estimates are omitted because the scores are dependent.
 

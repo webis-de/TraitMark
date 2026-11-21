@@ -724,7 +724,7 @@ def validate_lsh_margin(_ctx: click.Context, _param: click.Parameter, value: flo
 def text_options(command):
     '''Options needed to score a text with the same settings in either command.'''
     options = (
-        click.argument('text_file', type=click.Path(exists=True, dir_okay=False, path_type=Path)),
+        click.argument('input_file', type=click.Path(exists=True, dir_okay=False, path_type=Path)),
         click.option('-m', '--method', type=click.Choice(['ordinary', 'contrastive']),
                      default='contrastive', show_default=True, help='Watermark scoring method.'),
         click.option('-k', '--api-key', 'api_key_file',
@@ -746,11 +746,11 @@ def text_options(command):
         click.option('--no-batch', is_flag=True, help='Use immediate requests instead of the Batch API.'),
         click.option('-y', '--yes', is_flag=True, help='Overwrite existing output files without asking.'),
         click.option('-d', '--dimensions', type=click.IntRange(min=1), default=128, show_default=True,
-                     help='Dimension of the embeddings and random vectors.'),
+                     help='Dimension of the embeddings and random key vectors.'),
         click.option('-l', '--language', default='en', show_default=True,
                      help='PySBD sentence segmentation language code.'),
         click.option('-s', '--seed', type=int, default=42, show_default=True,
-                     help='Seed for the random vectors.'),
+                     help='Seed for the random key vectors.'),
         click.option('-a', '--alpha', type=float, default=0.01, show_default=True, callback=validate_alpha,
                      help='Significance level for power analysis or detection.'),
     )
@@ -766,9 +766,7 @@ def main() -> None:
 
 @main.command()
 @text_options
-@click.option('-o', '--output-file', type=click.Path(dir_okay=False, writable=True, path_type=Path),
-              default='watermarked.txt', show_default=True, help='Write the selected paraphrases to FILE.',
-              metavar='FILE')
+@click.argument('output_file', type=click.Path(dir_okay=False, writable=True, path_type=Path))
 @click.option('-p', '--paraphrase-model', default=DEFAULT_MODEL, show_default=True,
               help='Paraphrase model with Structured Outputs support.')
 @click.option('-c', '--candidates', type=click.IntRange(min=1), default=10, show_default=True,
@@ -782,7 +780,7 @@ def main() -> None:
 @click.option('--thinking-effort', type=click.Choice(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']),
               default='low', show_default=True, help='Paraphrasing reasoning effort.')
 def embed(
-        text_file: Path,
+        input_file: Path,
         method: str,
         output_file: Path,
         api_key_file: Path | None,
@@ -806,7 +804,7 @@ def embed(
         beams: int = 16,
 ) -> dict:
     '''Watermark TEXT_FILE and report the change in scores.'''
-    text, spans = read_sentences(text_file, language)
+    text, spans = read_sentences(input_file, language)
     unpaired = not lsh and method != 'ordinary' and len(spans) % 2 == 1
     scored_spans = spans[:-1] if unpaired else spans
     sentences = [span.sent.strip() for span in scored_spans]
@@ -814,7 +812,7 @@ def embed(
 
     try:
         if output_file.exists() and any(
-                output_file.samefile(path) for path in (text_file, api_key_file) if path is not None
+                output_file.samefile(path) for path in (input_file, api_key_file) if path is not None
         ):
             raise click.BadParameter(
                 'Choose an output file distinct from the input and API key files.',
@@ -893,7 +891,7 @@ def embed(
 @main.command()
 @text_options
 def detect(
-        text_file: Path,
+        input_file: Path,
         method: str,
         api_key_file: Path | None,
         endpoint: str | None,
@@ -911,7 +909,7 @@ def detect(
         lsh_margin: float = .02,
 ) -> dict:
     '''Measure watermark alignment in TEXT_FILE.'''
-    _, spans = read_sentences(text_file, language)
+    _, spans = read_sentences(input_file, language)
     unpaired = not lsh and method != 'ordinary' and len(spans) % 2 == 1
     if unpaired:
         spans.pop()
