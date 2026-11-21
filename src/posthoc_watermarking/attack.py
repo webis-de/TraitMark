@@ -222,7 +222,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
     else:
         if source.is_dir():
             raise click.ClickException('Single-document input must be a text file.')
-        documents = [(None, source.read_text(encoding='utf-8-sig'))]
+        documents = [(None, source.read_text())]
 
     if not documents:
         raise click.ClickException('No input documents found.')
@@ -262,7 +262,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
                         needs_newline = existing.read(1) != b'\n'
                 else:
                     needs_newline = False
-                stream = stack.enter_context(output.open('a', encoding='utf-8', newline=''))
+                stream = stack.enter_context(output.open('a', newline=''))
                 if needs_newline:
                     stream.write('\n')
                     stream.flush()

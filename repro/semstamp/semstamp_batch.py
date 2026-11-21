@@ -17,6 +17,8 @@ import sys
 def read_records(stream):
     seen = set()
     for number, line in enumerate(stream, 1):
+        if number == 1:
+            line = line.removeprefix('\ufeff')
         if not line.strip():
             continue
         try:
@@ -53,7 +55,7 @@ def main():
         parser.error(f'cluster centers not found: {args.centers}')
     try:
         with ExitStack() as stack:
-            source = sys.stdin if args.input == '-' else stack.enter_context(open(args.input, encoding='utf-8-sig'))
+            source = sys.stdin if args.input == '-' else stack.enter_context(open(args.input, ))
             records = list(read_records(source))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -69,7 +71,7 @@ def main():
     with ExitStack() as stack:
         quiet = stack.enter_context(open(os.devnull, 'w'))
         output = sys.stdout if args.output == '-' else stack.enter_context(
-            open(args.output, 'w', encoding='utf-8', newline=''))
+            open(args.output, 'w', newline=''))
         writer = csv.writer(output, lineterminator='\n') if args.detect else None
         if writer:
             writer.writerow(['id', 'z_score', 'tested_transitions'])

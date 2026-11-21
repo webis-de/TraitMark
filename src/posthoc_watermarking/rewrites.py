@@ -271,8 +271,8 @@ def replenish_candidates(
 
 def read_sentences(input_file: Path, language: str) -> tuple[str, list[TextSpan]]:
     try:
-        with input_file.open(encoding='utf-8-sig', newline='') as source:
-            text = source.read()
+        with input_file.open(newline='') as source:
+            text = source.read().removeprefix('\ufeff')
     except (OSError, UnicodeError) as exc:
         raise click.ClickException(f'Could not read {input_file}: {exc}') from exc
 

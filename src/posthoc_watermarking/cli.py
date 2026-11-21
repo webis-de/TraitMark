@@ -86,7 +86,7 @@ def text_options(command):
 
 @click.group(context_settings={'help_option_names': ['-h', '--help']})
 def main() -> None:
-    '''Embed or detect a watermark in a UTF-8 text file.'''
+    '''Embed or detect a watermark in a text file.'''
 
 
 def load_candidates(
@@ -199,8 +199,8 @@ def embed(
             beams=beams,
         )
     try:
-        with click.open_file(output_file.absolute(), 'wb', atomic=True) as destination:
-            destination.write(rendered.encode('utf-8'))
+        with click.open_file(output_file.absolute(), 'w', atomic=True) as destination:
+            destination.write(rendered)
     except OSError as exc:
         raise click.ClickException(f'Could not write {output_file}: {exc}') from exc
 

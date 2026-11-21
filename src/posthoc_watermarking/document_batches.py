@@ -40,8 +40,8 @@ def read_documents(source: Path) -> list[tuple[DocumentId, str]]:
         documents = []
         for path in sorted(source.rglob('*')):
             if path.is_file() and path.suffix.lower() == '.txt':
-                with path.open(encoding='utf-8-sig', newline='') as stream:
-                    documents.append((path.relative_to(source).as_posix(), stream.read()))
+                with path.open(newline='') as stream:
+                    documents.append((path.relative_to(source).as_posix(), stream.read().removeprefix('\ufeff')))
         return documents
 
     if source.suffix.lower() != '.jsonl':
@@ -49,8 +49,10 @@ def read_documents(source: Path) -> list[tuple[DocumentId, str]]:
 
     documents = []
     seen = set()
-    with source.open(encoding='utf-8-sig') as stream:
+    with source.open() as stream:
         for line_number, line in enumerate(stream, start=1):
+            if line_number == 1:
+                line = line.removeprefix('\ufeff')
             if not line.strip():
                 continue
             try:
@@ -73,7 +75,7 @@ def read_documents(source: Path) -> list[tuple[DocumentId, str]]:
 
 def atomic_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with click.open_file(path.absolute(), 'w', encoding='utf-8', atomic=True) as stream:
+    with click.open_file(path.absolute(), 'w', atomic=True) as stream:
         stream.write(text)
 
 
@@ -275,7 +277,7 @@ def restore_exports(db, documents, output, directory, operation, options):
             export_document(output, key, text)
         return set(saved)
 
-    with click.open_file(output, 'w', encoding='utf-8', atomic=True) as stream:
+    with click.open_file(output, 'w', atomic=True) as stream:
         for key, _ in documents:
             token = json.dumps(key)
             if token not in saved:
@@ -287,7 +289,8 @@ def restore_exports(db, documents, output, directory, operation, options):
 
 
 def process_document(command, key, text, input_file, rewritten, options):
-    input_file.write_bytes(text.encode('utf-8'))
+    with input_file.open('w', newline='') as stream:
+        stream.write(text)
     kwargs = {**options, 'input_file': input_file, 'yes': True}
     if command.name == 'detect':
         statistics = command.callback(**kwargs, render=False)
@@ -297,7 +300,8 @@ def process_document(command, key, text, input_file, rewritten, options):
     with redirect_stdout(report):
         statistics = command.callback(**kwargs, output_file=rewritten)
     report_text = f'ID = {json.dumps(key, ensure_ascii=False)}\n{report.getvalue()}'
-    return rewritten.read_bytes().decode('utf-8'), report_text, statistics
+    with rewritten.open(newline='') as stream:
+        return stream.read(), report_text, statistics
 
 
 def process_pending(db, command, documents, done, output, directory, options):
@@ -321,7 +325,7 @@ def process_pending(db, command, documents, done, output, directory, options):
             db.commit()
 
             if not directory:
-                with output.open('a', encoding='utf-8', newline='') as stream:
+                with output.open('a', newline='') as stream:
                     stream.write(result_line(key, text, statistics, operation))
                     stream.flush()
                     os.fsync(stream.fileno())

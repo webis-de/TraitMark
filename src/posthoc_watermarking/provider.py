@@ -33,10 +33,10 @@ def read_api_key(api_key_file: Path | None) -> str | None:
     if api_key_file is None:
         return None
     try:
-        api_key = api_key_file.read_text(encoding='utf-8-sig').strip()
+        api_key = api_key_file.read_text().removeprefix('\ufeff').strip()
     except (OSError, UnicodeError) as exc:
         raise click.BadParameter(
-            'Could not read the key file as UTF-8.', param_hint='--api-key'
+            'Could not read the key file.', param_hint='--api-key'
         ) from exc
     if not api_key:
         raise click.BadParameter('The key file is empty.', param_hint='--api-key')
