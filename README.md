@@ -83,6 +83,39 @@ input requires unique IDs and one text per record; watermarked JSONL output uses
 {"id": "document-1", "text": "The text to watermark."}
 ```
 
+## Paraphrase attacks
+
+Install the optional local model dependencies with `uv sync --extra attack`, then run:
+
+```sh
+uv run --extra attack watermark-attack attack watermarked.txt -o attacked.txt
+uv run --extra attack watermark-attack attack-many watermarked.jsonl attacked.jsonl
+```
+
+The attack follows the Pegasus variant of the SemStamp paper: it generates 25 beam candidates per sentence,
+then minimizes OPT-token bigram overlap subject to a 10% relative BERTScore constraint. Models are downloaded
+on first use; a CUDA GPU is recommended.
+Use `--beams`, `--threshold`, or `--device` to adjust the defaults. Sentence splitting uses pySBD rather than
+the authors' NLTK tokenizer. Sentences exceeding 60 Pegasus tokens are rejected instead of silently truncated.
+
+The attack processes each sentence separately and may change meaning; review output before use.
+
+For a whole-document API paraphrase instead, use `--method api`. It sends `Paraphrase: ` followed by the
+document, using immediate requests and `gpt-6-luna` by default. The local model dependencies are not needed:
+
+```sh
+uv run watermark-attack attack input.txt -o attacked.txt --method api
+uv run watermark-attack attack-many texts.jsonl attacked.jsonl --method api \
+  --endpoint http://localhost:8000/v1 --paraphrase-model MODEL
+```
+
+Use `--api-key FILE` or `OPENAI_API_KEY` for credentials, as with the main CLI. Single-file output requires
+confirmation before overwriting unless `--yes` is supplied. Batch attacks save each result as it completes;
+rerunning skips IDs already in the output JSONL or files already in the output directory. Resume does not check
+whether inputs or settings changed; use a new output path to start over.
+API batch attacks run up to 10 concurrent requests by default; use `--n-jobs` to adjust this. Results may be
+written in completion order. Local Pegasus attacks run sequentially.
+
 Detection writes text reports for directory input and structured statistics for JSONL input. Both `-many` commands
 print a final summary, including rejection rates across documents.
 

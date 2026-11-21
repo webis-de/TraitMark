@@ -1,0 +1,122 @@
+import unittest
+from unittest.mock import patch
+
+from click.testing import CliRunner
+
+from posthoc_watermarking.attack import main, select_candidate
+
+
+class AttackTests(unittest.TestCase):
+    def test_overlap_quality_length_and_ties(self):
+        original = [1, 2, 3, 4]
+        candidates = [[1, 2, 3], [9, 8, 7], [9, 7, 8], [5, 6, 7, 8, 9, 10, 11]]
+        self.assertEqual(select_candidate(original, candidates, [1.0, 0.89, 0.95, 1.0], 0.1), 2)
+        self.assertEqual(select_candidate(original, candidates[:2], [1.0, 0.95], 0.1), 1)
+
+    def test_long_candidate_can_win(self):
+        self.assertEqual(select_candidate([1, 2, 3], [[1, 2, 3], [4, 5, 6, 7, 8]], [1.0, 0.95], 0.1), 1)
+
+    def test_jsonl_batch_preserves_ids(self):
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            with open('in.jsonl', 'w') as f:
+                f.write('{"id": 3, "text": "First."}\n{"id": "x", "text": "Second."}\n')
+            with patch('posthoc_watermarking.attack.BigramAttack') as attack:
+                attack.return_value.text.side_effect = lambda text: text.upper()
+                result = runner.invoke(main, ['attack-many', 'in.jsonl', 'out.jsonl'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            with open('out.jsonl') as f:
+                import json
+                self.assertEqual([json.loads(line) for line in f], [
+                    {'id': 3, 'text': 'FIRST.'}, {'id': 'x', 'text': 'SECOND.'}])
+
+    def test_api_prompt_and_model(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from posthoc_watermarking.attack import FullParaphraseAttack
+        client = Mock()
+        client.responses.create.return_value = SimpleNamespace(status='completed', output_text='Rewritten.')
+        self.assertEqual(FullParaphraseAttack(client, 'gpt-6-luna').text('Source text.'), 'Rewritten.')
+        client.responses.create.assert_called_once_with(model='gpt-6-luna', input='Paraphrase: Source text.')
+
+    def test_incomplete_response_reports_reason_and_token_limit(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from posthoc_watermarking.attack import FullParaphraseAttack
+        client = Mock()
+        client.responses.create.return_value = SimpleNamespace(
+            status='incomplete', output_text='partial',
+            incomplete_details=SimpleNamespace(reason='max_output_tokens'))
+        with self.assertRaisesRegex(ValueError, 'max_output_tokens.*--max-output-tokens'):
+            FullParaphraseAttack(client, 'model', 4096).text('text')
+        client.responses.create.assert_called_once_with(model='model', input='Paraphrase: text', max_output_tokens=4096)
+
+    def test_parallel_paraphrases_and_failure_drain(self):
+        from threading import Barrier
+        from posthoc_watermarking.attack import parallel_paraphrases
+        barrier = Barrier(2, timeout=3)
+
+        class Attack:
+            def text(self, value):
+                barrier.wait()
+                if value == 'bad':
+                    raise ValueError('failed')
+                return value.upper()
+
+        results = []
+        with self.assertRaisesRegex(ValueError, 'failed'):
+            for result in parallel_paraphrases(Attack(), [(1, 'good'), (2, 'bad')], 2):
+                results.append(result)
+        self.assertEqual(results, [(1, 'GOOD')])
+
+    def test_content_filter_skips_record_and_continues(self):
+        from posthoc_watermarking.attack import ContentFiltered, parallel_paraphrases
+
+        class Attack:
+            def text(self, value):
+                if value == 'filtered':
+                    raise ContentFiltered('filtered')
+                return value.upper()
+
+        self.assertEqual(list(parallel_paraphrases(Attack(), [(1, 'filtered'), (2, 'good')], 1)), [(2, 'GOOD')])
+
+    def test_interrupted_batch_resumes_completed_ids(self):
+        import json
+        from pathlib import Path
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            Path('in.jsonl').write_text('{"id": 1, "text": "first"}\n{"id": 2, "text": "second"}\n')
+            with patch('posthoc_watermarking.attack.BigramAttack') as attack:
+                attack.return_value.text.side_effect = ['FIRST', RuntimeError('interrupted')]
+                result = runner.invoke(main, ['attack-many', 'in.jsonl', 'out.jsonl'])
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertEqual(json.loads(Path('out.jsonl').read_text()), {'id': 1, 'text': 'FIRST'})
+                attack.return_value.text.side_effect = ['SECOND']
+                result = runner.invoke(main, ['attack-many', 'in.jsonl', 'out.jsonl'])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(attack.return_value.text.call_args.args, ('second',))
+            self.assertEqual([json.loads(line) for line in Path('out.jsonl').read_text().splitlines()],
+                             [{'id': 1, 'text': 'FIRST'}, {'id': 2, 'text': 'SECOND'}])
+
+    def test_directory_batch(self):
+        from pathlib import Path
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            Path('input/nested').mkdir(parents=True)
+            Path('input/nested/a.txt').write_text('hello')
+            with patch('posthoc_watermarking.attack.BigramAttack') as attack:
+                attack.return_value.text.return_value = 'rewritten'
+                result = runner.invoke(main, ['attack-many', 'input', 'output'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(Path('output/nested/a.txt').read_text(), 'rewritten')
+
+    def test_refuses_same_path(self):
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            with open('text.txt', 'w') as f:
+                f.write('Text.')
+            self.assertNotEqual(runner.invoke(main, ['attack', 'text.txt', '-o', 'text.txt']).exit_code, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
