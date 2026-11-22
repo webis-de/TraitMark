@@ -209,6 +209,30 @@ def choose_lsh_rewrites(
     return rendered, selection
 
 
+def add_candidate_set(client, originals, pending, paraphrases, embedded, *, candidates,
+                      paraphrase_model, embedding_model, dimensions, no_batch, n_jobs, thinking_effort,
+                      generate=generate_paraphrases, embed=embed_vectors):
+    """Request and embed new, distinct paraphrases for selected sentences."""
+    extra = generate(client, [originals[index] for index in pending], paraphrase_model, candidates,
+                     no_batch=no_batch, n_jobs=n_jobs, thinking_effort=thinking_effort)
+    additions = []
+    for index, alternatives in zip(pending, extra, strict=True):
+        seen = {originals[index], *paraphrases[index]}
+        for candidate in alternatives:
+            if candidate not in seen:
+                seen.add(candidate)
+                additions.append((index, candidate))
+    if not additions:
+        return
+
+    vectors = embed(client, [candidate for _, candidate in additions], embedding_model,
+                    dimensions, no_batch=no_batch)
+    for (index, candidate), vector in zip(additions, vectors, strict=True):
+        if vector is not None:
+            paraphrases[index].append(candidate)
+            embedded[index].candidates.append(vector)
+
+
 def replenish_candidates(
         client, text, spans, paraphrases, embedded, *, candidates, max_candidate_sets,
         paraphrase_model, embedding_model, dimensions, language, no_batch, n_jobs, thinking_effort,
@@ -245,28 +269,10 @@ def replenish_candidates(
 
         click.echo(f'Requesting candidate set {round_number}/{max_candidate_sets} '
                    f'for {len(pending)} sentences with too few usable candidates.', err=True)
-        extra = generate_paraphrases(
-            client, [originals[i] for i in pending], paraphrase_model, candidates,
-            no_batch=no_batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
-        )
-        additions = []
-
-        for index, alternatives in zip(pending, extra, strict=True):
-            seen = {originals[index], *paraphrases[index]}
-            for candidate in alternatives:
-                if candidate not in seen:
-                    seen.add(candidate)
-                    additions.append((index, candidate))
-
-        if not additions:
-            continue
-        vectors = embed_vectors(client, [candidate for _, candidate in additions], embedding_model,
-                                dimensions, no_batch=no_batch)
-
-        for (index, candidate), vector in zip(additions, vectors, strict=True):
-            if vector is not None:
-                paraphrases[index].append(candidate)
-                embedded[index].candidates.append(vector)
+        add_candidate_set(client, originals, pending, paraphrases, embedded, candidates=candidates,
+                          paraphrase_model=paraphrase_model, embedding_model=embedding_model,
+                          dimensions=dimensions, no_batch=no_batch, n_jobs=n_jobs,
+                          thinking_effort=thinking_effort, generate=generate_paraphrases, embed=embed_vectors)
 
 
 def read_sentences(input_file: Path, language: str) -> tuple[str, list[TextSpan]]:

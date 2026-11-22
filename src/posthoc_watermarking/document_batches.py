@@ -264,7 +264,12 @@ def prepare_checkpoint(db, signature, targets, output, yes):
 
 
 def render_document_detection(key, statistics):
-    return f'ID = {json.dumps(key, ensure_ascii=False)}\n{render_detection(statistics)}'
+    if statistics.get('method') == 'semstamp':
+        from .semstamp import render
+        report = render(statistics)
+    else:
+        report = render_detection(statistics)
+    return f'ID = {json.dumps(key, ensure_ascii=False)}\n{report}'
 
 
 def export_document(output, key, text):
@@ -349,6 +354,21 @@ def process_pending(db, command, documents, done, output, directory, options):
 
 
 def summarize_collection(db, operation, options):
+    if options['method'] == 'semstamp':
+        statistics = [json.loads(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
+        if operation == 'embed':
+            measured = [item for item in statistics if item.get('no_green_candidate_count') is not None]
+            missing = sum(item['no_green_candidate_count'] for item in measured)
+            positions = sum(item['candidate_position_count'] for item in measured)
+            rate = f'{missing / positions:.1%}' if positions else 'n/a'
+            click.echo(f'Positions without a green paraphrase = {missing}/{positions} ({rate})')
+            if len(measured) != len(statistics):
+                click.echo(f'Documents without candidate availability counts = {len(statistics) - len(measured)}')
+            statistics = [item['blind_detection'] for item in statistics]
+        report_detection_summary(statistics, 'semstamp', options['alpha'], two_sided=False)
+        click.echo('P-values use the nominal independent-transition approximation. '
+                   'Calibrate on unwatermarked texts.')
+        return
     if operation == 'detect':
         restore, summarize = restore_detection_statistics, report_detection_summary
     else:

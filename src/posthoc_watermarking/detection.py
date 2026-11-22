@@ -108,7 +108,8 @@ def complete_detection_statistics(values: dict | None, options: dict) -> dict:
     statistics = detection_statistics([], 0., options['method'], options['seed'], options['alpha'],
                                       two_sided=options.get('two_sided', True))
     statistics.update(values or {})
-    statistics['score_unit'] = 'sentence' if statistics['method'] == 'ordinary' else 'pair'
+    statistics['score_unit'] = ('transition' if statistics['method'] == 'semstamp' else
+                                'sentence' if statistics['method'] == 'ordinary' else 'pair')
     if statistics.get('lsh', options.get('lsh', False)):
         statistics.update(lsh_metadata(
             statistics.get('lsh_bits', options.get('lsh_bits', 3)),
