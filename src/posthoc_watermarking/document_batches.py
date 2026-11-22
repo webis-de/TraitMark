@@ -107,6 +107,11 @@ def lock_checkpoint(state):
         try:
             yield
         finally:
+            if state.exists():
+                with closing(sqlite3.connect(state)) as db:
+                    cancelled = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'cancel_requested'").fetchone()
+                if cancelled:
+                    remove_checkpoint(state)
             lock_path.unlink(missing_ok=True)
 
 
@@ -222,7 +227,8 @@ def checkpoint_signature(operation, source, output, options, documents):
     settings['endpoint'] = settings.get('endpoint') or os.environ.get('OPENAI_BASE_URL')
     return json.dumps({
         'version': 1, 'operation': operation, 'source': str(source), 'output': str(output),
-        'settings': settings,
+        'settings': settings, 'organization': os.environ.get('OPENAI_ORG_ID'),
+        'project': os.environ.get('OPENAI_PROJECT_ID'),
         'documents': [(key, hashlib.sha256(text.encode()).hexdigest()) for key, text in documents],
     }, sort_keys=True)
 
@@ -262,12 +268,9 @@ def prepare_checkpoint(db, signature, targets, output, yes, options=None):
         db.commit()
 
     if options and options.get('batch', False):
-        from .batch_tracking import invocation_id, tracking_path
+        from .batch_tracking import tracking_path
         path = tracking_path()
         if path is not None:
-            db.execute('CREATE TABLE IF NOT EXISTS batch_identity (invocation TEXT NOT NULL)')
-            db.execute('DELETE FROM batch_identity')
-            db.execute('INSERT INTO batch_identity VALUES (?)', (invocation_id(),))
             db.execute('DELETE FROM batch_session')
             db.execute('INSERT INTO batch_session VALUES (?, ?, ?)',
                        (str(path), str(options['api_key_file']) if options.get('api_key_file') else None,

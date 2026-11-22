@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
 
 from click.testing import CliRunner
+from openai import OpenAIError
 
 from posthoc_watermarking import batch_tracking, batches, cli, collection_batch, document_batches, provider
 
@@ -41,7 +42,9 @@ class BatchTrackingTests(unittest.TestCase):
                 with sqlite3.connect(state) as db:
                     self.assertEqual(db.execute('SELECT id FROM api_batches').fetchall(), [('batch-1',)])
                 with patch.object(batches, 'wait_for_batches', return_value=[job('batch-1', 'completed')]):
-                    result = runner.invoke(cli.main, args, input='y\n')
+                    equivalent = ['detect-many', str(Path('input').resolve()), str(Path('output').resolve()),
+                                  '--batch', '--method', 'ordinary', '-d', '2', '--lsh-bits', '9']
+                    result = runner.invoke(cli.main, equivalent, input='y\n')
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(submit.call_count, 1)
             client.batches.retrieve.assert_called_once_with('batch-1')
@@ -123,14 +126,16 @@ class BatchTrackingTests(unittest.TestCase):
             client.batches.retrieve.return_value = job('batch-1', 'in_progress')
             client.batches.cancel.return_value = job('batch-1', 'cancelling')
             with document_batches.lock_checkpoint(state), sqlite3.connect(state) as db:
-                db.execute('CREATE TABLE api_batches (id TEXT PRIMARY KEY, invocation TEXT, request_hash TEXT)')
-                db.execute('INSERT INTO api_batches VALUES (?, ?, ?)', ('batch-1', 'invocation', 'hash'))
+                db.execute('CREATE TABLE api_batches (id TEXT PRIMARY KEY, request_hash TEXT)')
+                db.execute('INSERT INTO api_batches VALUES (?, ?)', ('batch-1', 'hash'))
                 db.commit()
-                with patch.object(batch_tracking, 'invocation_id', return_value='invocation'), \
+                with patch.object(batch_tracking, 'matches_checkpoint', return_value=True), \
                         patch.object(provider, 'api_client', return_value=nullcontext(client)):
                     result = runner.invoke(cli.main, ['detect-many', 'input', 'output', '--batch', '--cancel'])
             self.assertEqual(result.exit_code, 0, result.output)
             client.batches.cancel.assert_called_once_with('batch-1')
+            self.assertFalse(state.exists())
+            self.assertIn('active process will remove its checkpoint', result.output)
 
     def test_cancel_matches_command_and_requests_cancellation(self):
         runner = CliRunner()
@@ -145,12 +150,16 @@ class BatchTrackingTests(unittest.TestCase):
                     patch.object(batches, 'submit_batch', return_value=job('batch-1', 'in_progress')), \
                     patch.object(batches, 'wait_for_batches', side_effect=KeyboardInterrupt()):
                 self.assertNotEqual(runner.invoke(cli.main, args).exit_code, 0)
+                state = Path('.~output.detect-batch.sqlite3')
+                self.assertTrue(state.exists())
                 different = runner.invoke(cli.main, args + ['--seed', '99', '--cancel'])
                 self.assertIn('No submitted batches found', different.output)
                 result = runner.invoke(cli.main, args + ['--cancel'])
             self.assertEqual(result.exit_code, 0, result.output)
             client.batches.cancel.assert_called_once_with('batch-1')
             self.assertIn('cancelling', result.output)
+            self.assertFalse(state.exists())
+            self.assertIn('Removed cancelled batch checkpoint', result.output)
 
     def test_changed_checkpoint_cancels_old_batch_only_after_restart_confirmed(self):
         runner = CliRunner()
@@ -174,6 +183,24 @@ class BatchTrackingTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(submit.call_count, 2)
             client.batches.cancel.assert_called_once_with('batch-old')
+
+    def test_failed_cancellation_retains_checkpoint(self):
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            Path('input').write_text('First. Second.')
+            client = client_with_results()
+            args = ['detect', 'input', 'output', '--batch', '--method', 'ordinary', '-d', '2']
+            client.batches.retrieve.return_value = job('batch-1', 'in_progress')
+            client.batches.cancel.side_effect = OpenAIError('Cancellation failed')
+            with patch.object(cli, 'api_client', return_value=nullcontext(client)), \
+                    patch.object(provider, 'api_client', return_value=nullcontext(client)), \
+                    patch.object(batches, 'submit_batch', return_value=job('batch-1', 'in_progress')), \
+                    patch.object(batches, 'wait_for_batches', side_effect=KeyboardInterrupt()):
+                self.assertNotEqual(runner.invoke(cli.main, args).exit_code, 0)
+                result = runner.invoke(cli.main, args + ['--cancel'])
+            self.assertNotEqual(result.exit_code, 0)
+            self.assertIn('Cancellation failed', result.output)
+            self.assertTrue(Path('.~output.detect-batch.sqlite3').exists())
 
     def test_single_changed_signature_cancels_old_batch(self):
         runner = CliRunner()
