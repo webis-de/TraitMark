@@ -27,6 +27,7 @@ from statistics import fmean, median, stdev
 from tempfile import TemporaryDirectory
 
 import click
+from tqdm import tqdm
 
 from .detection import complete_detection_statistics, render_detection
 
@@ -362,10 +363,12 @@ def process_pending(db, command, documents, done, output, directory, options):
     with TemporaryDirectory(prefix='watermark-batch-') as temporary:
         input_file = Path(temporary) / 'input.txt'
         rewritten = Path(temporary) / 'rewritten.txt'
-        for index, (key, text) in enumerate(documents, start=1):
+        remaining = ((index, document) for index, document in enumerate(documents, start=1)
+                     if json.dumps(document[0]) not in done)
+        if batch_mode and pending:
+            remaining = tqdm(remaining, total=len(pending), desc='Scoring', unit='document')
+        for index, (key, text) in remaining:
             token = json.dumps(key)
-            if token in done:
-                continue
 
             if not batch_mode:
                 click.echo(f'Processing {key} ({index}/{len(documents)})', err=True)
