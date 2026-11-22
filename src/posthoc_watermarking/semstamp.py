@@ -63,8 +63,7 @@ class Partitions:
 
 def render(stats):
     return (render_detection(stats) + f"Green transitions = {stats['green_count']}/{stats['count']}\n"
-                                      f"Nominal green rate = {stats['green_rate']:.6f}\n"
-                                      'P-value uses the SemStamp independent-transition approximation. Calibrate on unwatermarked texts.\n')
+                                      f"Nominal green rate = {stats['green_rate']:.6f}\n")
 
 
 def choose(text, spans, embedded, paraphrases, partitions, language, beams):
