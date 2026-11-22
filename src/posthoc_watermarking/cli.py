@@ -19,7 +19,8 @@ import click
 from openai import OpenAIError
 
 from .api_errors import describe_api_error
-from .batch_tracking import cancel_current_batches, clear_batches
+from .batch_tracking import cancel_current_batches
+from .single_checkpoint import checkpointed
 from .bertscore import bertscore, bertscore_many
 from .detection import detection_statistics, render_detection
 from .document_batches import confirm_overwrite, register_many_commands
@@ -144,6 +145,7 @@ def load_candidates(
               help='Maximum simultaneous immediate paraphrasing requests.')
 @click.option('--thinking-effort', type=click.Choice(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']),
               default='low', show_default=True, help='Paraphrasing reasoning effort.')
+@checkpointed
 def embed(
         input_file: Path,
         method: str,
@@ -249,21 +251,19 @@ def embed(
         raise click.ClickException(f'Could not write {output_file}: {exc}') from exc
 
     if method == 'semstamp':
-        if batch and prepared is None:
-            clear_batches()
         return statistics
 
     observations = observation_count(len(sentences), method, lsh)
     result = report_embedding(selection, unpaired, method, seed, alpha, one_sided=one_sided,
                               skipped=observations - len(selection.original_scores),
                               lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin)
-    if batch and prepared is None:
-        clear_batches()
     return result
 
 
 @main.command()
 @text_options
+@click.argument('output_file', required=False, type=click.Path(dir_okay=False, writable=True, path_type=Path))
+@checkpointed
 def detect(
         input_file: Path,
         method: str,
@@ -285,13 +285,30 @@ def detect(
         semstamp_margin: float = .002,
         prepared=None,
         cancel: bool = False,
+        output_file: Path | None = None,
 ) -> dict:
     '''Measure watermark alignment in INPUT_FILE.'''
+    if batch and output_file is None and prepared is None:
+        raise click.UsageError('--batch requires an output file.')
     if cancel:
         cancel_current_batches(api_key_file, endpoint, batch)
         return
 
     _, spans = read_sentences(input_file, language)
+    if output_file is not None:
+        if output_file.resolve() == input_file.resolve() or (api_key_file and
+                                                              output_file.resolve() == api_key_file.resolve()):
+            raise click.BadParameter('Choose an output file distinct from the input and API key files.',
+                                     param_hint='output_file')
+        if output_file.is_file():
+            confirm_overwrite(f'Overwrite {output_file}?', yes)
+
+    def output_report(report):
+        if output_file is not None:
+            with click.open_file(output_file.absolute(), 'w', atomic=not output_file.exists() or output_file.is_file()) as stream:
+                stream.write(report)
+        if render:
+            click.echo(report, nl=False)
     if method == 'semstamp' and lsh:
         raise click.UsageError('--lsh cannot be combined with --method semstamp.')
     unpaired = not lsh and method == 'contrastive' and len(spans) % 2 == 1
@@ -302,8 +319,7 @@ def detect(
     if not spans:
         statistics = detection_statistics([], 0., method, seed, alpha, unpaired, one_sided=one_sided)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
-        if render:
-            click.echo(render_detection(statistics), nl=False)
+        output_report(render_detection(statistics))
         return statistics
 
     sentences = [span.sent.strip() for span in spans]
@@ -325,10 +341,7 @@ def detect(
         statistics = partitions.statistics(vectors, alpha)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language,
                           semstamp_bits=semstamp_bits, semstamp_margin=semstamp_margin)
-        if render:
-            click.echo(semstamp.render(statistics), nl=False)
-        if batch and prepared is None:
-            clear_batches()
+        output_report(semstamp.render(statistics))
 
         return statistics
 
@@ -347,11 +360,8 @@ def detect(
     observations = observation_count(len(sentences), method, lsh)
     if len(scores) != observations:
         statistics['unavailable_score_count'] = observations - len(scores)
-    if render:
-        click.echo(render_detection(statistics), nl=False)
+    output_report(render_detection(statistics))
 
-    if batch and prepared is None:
-        clear_batches()
 
     return statistics
 

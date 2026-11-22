@@ -14,12 +14,13 @@
 
 import copy
 import csv
+import fcntl
 import hashlib
 import io
 import json
 import os
 import sqlite3
-from contextlib import closing, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stdout
 from pathlib import Path
 from statistics import fmean, median, stdev
 from tempfile import TemporaryDirectory
@@ -92,6 +93,21 @@ def remove_checkpoint(state: Path) -> None:
         Path(str(state) + suffix).unlink(missing_ok=True)
 
 
+@contextmanager
+def lock_checkpoint(state):
+    state.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = state.with_name(state.name + '.lock')
+    with lock_path.open('a+b') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise click.ClickException('Another process is using this checkpoint.') from exc
+        try:
+            yield
+        finally:
+            lock_path.unlink(missing_ok=True)
+
+
 def report_statistic_table(rows: list[dict], fields: tuple[tuple[str, str], ...]) -> None:
     click.echo('Per-document statistics (each document has equal weight)')
     click.echo(f'{'Statistic':<16} {'Mean':>12} {'SD':>12} {'Median':>12} {'Min':>12} {'Max':>12}')
@@ -157,8 +173,8 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
                              title='Blind detection summary', one_sided=one_sided)
 
 
-def collection_inputs(source, output, api_key_file, operation='embed'):
-    directory = source.is_dir() and (output.is_dir() or (not output.exists() and operation == 'embed'))
+def collection_inputs(source, output, api_key_file, operation='embed', batch=False):
+    directory = source.is_dir() and not batch and (output.is_dir() or (not output.exists() and operation == 'embed'))
     if source == output or (source.is_dir() and output.is_relative_to(source)):
         raise click.ClickException('Output must be separate from the input and outside its directory.')
     if directory and output.exists() and not output.is_dir():
@@ -206,12 +222,11 @@ def checkpoint_signature(operation, source, output, options, documents):
 
 
 def prepare_checkpoint(db, signature, targets, output, yes, options=None):
-    # Hold the file lock across commits: two processes must not run the same batch.
-    db.execute('PRAGMA locking_mode=EXCLUSIVE')
     db.execute('CREATE TABLE IF NOT EXISTS metadata (signature TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS batch_session (path TEXT, api_key_file TEXT, endpoint TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, text TEXT NOT NULL, '
                'report TEXT NOT NULL, statistics TEXT NOT NULL)')
+    db.commit()
     saved = db.execute('SELECT signature FROM metadata').fetchone()
     restarting = saved is not None and saved[0] != signature
     if restarting:
@@ -227,6 +242,7 @@ def prepare_checkpoint(db, signature, targets, output, yes, options=None):
             from .batch_tracking import cancel_batches
             path, api_key_file, endpoint = session
             cancel_batches(Path(path), Path(api_key_file) if api_key_file else None, endpoint)
+            db.execute('DELETE FROM api_batches')
         db.execute('DELETE FROM results')
         db.execute('DELETE FROM metadata')
         db.execute('DELETE FROM batch_session')
@@ -248,6 +264,10 @@ def prepare_checkpoint(db, signature, targets, output, yes, options=None):
                        (str(path), str(options['api_key_file']) if options.get('api_key_file') else None,
                         options.get('endpoint') or os.environ.get('OPENAI_BASE_URL')))
             db.commit()
+    else:
+        db.execute('PRAGMA locking_mode=EXCLUSIVE')
+        db.execute('UPDATE metadata SET signature = signature')
+        db.commit()
 
 
 def render_document_detection(key, statistics):
@@ -413,6 +433,10 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
     options = options.copy()
     yes = options.pop('yes', False)
 
+    if options.get('batch') and output is None:
+        raise click.UsageError('--batch requires an output file.')
+    if options.get('batch') and output.is_dir():
+        raise click.UsageError('--batch requires an output file.')
     if options.pop('cancel', False):
         from .batch_tracking import cancel_current_batches
         cancel_current_batches(options.get('api_key_file'), options.get('endpoint'), options['batch'])
@@ -430,34 +454,28 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
                        'statistics TEXT)')
             process_pending(db, command, documents, set(), None, source.is_dir(), options)
             summarize_collection(db, command.name, options)
-        if options.get('batch', False):
-            from .batch_tracking import clear_batches
-            clear_batches()
         click.echo(f'Completed {len(documents)} documents.', err=True)
         return
 
     source, output = source.resolve(), output.resolve()
-    directory = source.is_dir() and (output.is_dir() or (not output.exists() and command.name == 'embed'))
-    documents, targets = collection_inputs(source, output, options.get('api_key_file'), command.name)
+    directory = source.is_dir() and not options.get('batch', False) and (
+        output.is_dir() or (not output.exists() and command.name == 'embed'))
+    documents, targets = collection_inputs(source, output, options.get('api_key_file'), command.name,
+                                           options.get('batch', False))
 
     operation = command.name
     state = output / f'.~{operation}-batch.sqlite3' if directory else output.with_name(
         f'.~{output.name}.{operation}-batch.sqlite3'
     )
     signature = checkpoint_signature(operation, source, output, options, documents)
-    state.parent.mkdir(parents=True, exist_ok=True)
-
-    with closing(sqlite3.connect(state, timeout=0)) as db:
-        prepare_checkpoint(db, signature, targets, output, yes, options)
-        done = restore_exports(db, documents, output, directory, operation)
-        click.echo(f'{len(done)}/{len(documents)} documents already completed. Checkpoint: {state}', err=True)
-        process_pending(db, command, documents, done, output, directory, options)
-        summarize_collection(db, operation, options)
-
-    remove_checkpoint(state)
-    if options.get('batch', False):
-        from .batch_tracking import clear_batches
-        clear_batches()
+    with lock_checkpoint(state):
+        with closing(sqlite3.connect(state, timeout=0)) as db:
+            prepare_checkpoint(db, signature, targets, output, yes, options)
+            done = restore_exports(db, documents, output, directory, operation)
+            click.echo(f'{len(done)}/{len(documents)} documents already completed. Checkpoint: {state}', err=True)
+            process_pending(db, command, documents, done, output, directory, options)
+            summarize_collection(db, operation, options)
+        remove_checkpoint(state)
     click.echo(f'Completed {len(documents)} documents. Output: {output}', err=True)
 
 

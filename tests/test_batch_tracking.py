@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
@@ -7,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from click.testing import CliRunner
 
-from posthoc_watermarking import batches, cli, collection_batch, provider
+from posthoc_watermarking import batch_tracking, batches, cli, collection_batch, document_batches, provider
 
 
 def job(batch_id, status):
@@ -36,37 +37,84 @@ class BatchTrackingTests(unittest.TestCase):
                     patch.object(batches, 'submit_batch', return_value=job('batch-1', 'in_progress')) as submit:
                 with patch.object(batches, 'wait_for_batches', side_effect=KeyboardInterrupt()):
                     self.assertNotEqual(runner.invoke(cli.main, args).exit_code, 0)
+                state = Path('.~output.detect-batch.sqlite3')
+                with sqlite3.connect(state) as db:
+                    self.assertEqual(db.execute('SELECT id FROM api_batches').fetchall(), [('batch-1',)])
                 with patch.object(batches, 'wait_for_batches', return_value=[job('batch-1', 'completed')]):
                     result = runner.invoke(cli.main, args, input='y\n')
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(submit.call_count, 1)
             client.batches.retrieve.assert_called_once_with('batch-1')
             self.assertIn('Reconnected to embedding batch batch-1', result.output)
+            self.assertFalse(state.exists())
 
     def test_single_command_reconnects_completed_batch(self):
         runner = CliRunner()
         with runner.isolated_filesystem():
             Path('input').write_text('First. Second.')
             client = client_with_results()
-            args = ['detect', 'input', '--batch', '--method', 'ordinary', '-d', '2']
+            args = ['detect', 'input', 'output', '--batch', '--method', 'ordinary', '-d', '2']
             with patch.object(cli, 'api_client', return_value=nullcontext(client)), \
                     patch.object(batches, 'submit_batch', return_value=job('batch-1', 'in_progress')) as submit:
                 with patch.object(batches, 'wait_for_batches', side_effect=KeyboardInterrupt()):
                     self.assertNotEqual(runner.invoke(cli.main, args).exit_code, 0)
+                state = Path('.~output.detect-batch.sqlite3')
+                self.assertTrue(state.exists())
                 client.batches.retrieve.return_value = job('batch-1', 'completed')
                 with patch.object(batches, 'wait_for_batches', side_effect=lambda client, jobs, *args: jobs):
-                    result = runner.invoke(cli.main, args)
+                    result = runner.invoke(cli.main, args, input='y\n')
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(submit.call_count, 1)
             client.batches.retrieve.assert_called_once_with('batch-1')
             self.assertIn('Reconnected to embedding batch batch-1', result.output)
+            self.assertFalse(state.exists())
+
+    def test_batch_detection_requires_output(self):
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            Path('input').write_text('First. Second.')
+            for command in ('detect', 'detect-many'):
+                result = runner.invoke(cli.main, [command, 'input', '--batch'])
+                self.assertIn('--batch requires an output file', result.output)
+            Path('output-dir').mkdir()
+            result = runner.invoke(cli.main, ['detect-many', 'input', 'output-dir', '--batch'])
+            self.assertIn('--batch requires an output file', result.output)
+
+    def test_batch_directory_input_uses_file_output(self):
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            source = Path('inputs').resolve()
+            source.mkdir()
+            (source / 'one.txt').write_text('First. Second.')
+            output = Path('output').resolve()
+            documents, targets = document_batches.collection_inputs(source, output, None, batch=True)
+            self.assertEqual(documents, [('one.txt', 'First. Second.')])
+            self.assertEqual(targets, [output])
+
+    def test_cancel_can_access_sidecar_while_checkpoint_is_locked(self):
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            Path('input').write_text('{"id":"one","text":"First. Second."}\n')
+            state = Path('.~output.detect-batch.sqlite3').resolve()
+            client = client_with_results()
+            client.batches.retrieve.return_value = job('batch-1', 'in_progress')
+            client.batches.cancel.return_value = job('batch-1', 'cancelling')
+            with document_batches.lock_checkpoint(state), sqlite3.connect(state) as db:
+                db.execute('CREATE TABLE api_batches (id TEXT PRIMARY KEY, invocation TEXT, request_hash TEXT)')
+                db.execute('INSERT INTO api_batches VALUES (?, ?, ?)', ('batch-1', 'invocation', 'hash'))
+                db.commit()
+                with patch.object(batch_tracking, 'invocation_id', return_value='invocation'), \
+                        patch.object(provider, 'api_client', return_value=nullcontext(client)):
+                    result = runner.invoke(cli.main, ['detect-many', 'input', 'output', '--batch', '--cancel'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            client.batches.cancel.assert_called_once_with('batch-1')
 
     def test_cancel_matches_command_and_requests_cancellation(self):
         runner = CliRunner()
         with runner.isolated_filesystem():
             Path('input').write_text('First. Second.')
             client = client_with_results()
-            args = ['detect', 'input', '--batch', '--method', 'ordinary', '-d', '2']
+            args = ['detect', 'input', 'output', '--batch', '--method', 'ordinary', '-d', '2']
             client.batches.retrieve.return_value = job('batch-1', 'in_progress')
             client.batches.cancel.return_value = job('batch-1', 'cancelling')
             with patch.object(cli, 'api_client', return_value=nullcontext(client)), \
@@ -103,3 +151,27 @@ class BatchTrackingTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(submit.call_count, 2)
             client.batches.cancel.assert_called_once_with('batch-old')
+
+    def test_single_changed_signature_cancels_old_batch(self):
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            Path('input').write_text('First. Second.')
+            client = client_with_results()
+            args = ['detect', 'input', 'output', '--batch', '--method', 'ordinary', '-d', '2']
+            client.batches.retrieve.return_value = job('batch-old', 'in_progress')
+            client.batches.cancel.return_value = job('batch-old', 'cancelling')
+            with patch.object(cli, 'api_client', return_value=nullcontext(client)), \
+                    patch.object(provider, 'api_client', return_value=nullcontext(client)), \
+                    patch.object(batches, 'submit_batch', side_effect=[job('batch-old', 'in_progress'),
+                                                                       job('batch-new', 'completed')]):
+                with patch.object(batches, 'wait_for_batches', side_effect=KeyboardInterrupt()):
+                    self.assertNotEqual(runner.invoke(cli.main, args).exit_code, 0)
+                declined = runner.invoke(cli.main, args + ['--seed', '99'], input='n\n')
+                self.assertNotEqual(declined.exit_code, 0)
+                client.batches.cancel.assert_not_called()
+                with patch.object(batches, 'wait_for_batches', side_effect=lambda client, jobs, *args: jobs):
+                    result = runner.invoke(cli.main, args + ['--seed', '99'], input='y\n')
+            self.assertEqual(result.exit_code, 0, result.output)
+            client.batches.cancel.assert_called_once_with('batch-old')
+            self.assertTrue(Path('output').is_file())
+            self.assertFalse(Path('.~output.detect-batch.sqlite3').exists())

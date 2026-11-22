@@ -45,9 +45,9 @@ Use `--beams 1` for greedy selection.
 
 Requests run immediately by default. Use `--batch` to submit requests through the OpenAI Batch API.
 For collections, requests are combined across documents. Batch mode cannot be used with
-`--max-candidate-sets` greater than 1. Rerun the same command to reconnect to submitted batches, or add
-`--cancel` to request their cancellation. Batch tracking is stored in the current working directory.
-When restarting a checkpoint with changed settings, the previous tracked batches are cancelled first.
+`--max-candidate-sets` greater than 1. Batch mode requires an output file. Rerun the same command to reconnect
+to submitted batches, or add `--cancel` to request their cancellation. When restarting a checkpoint with changed
+settings, the previous tracked batches are cancelled first.
 
 Use `--endpoint` and select suitable models to work with an OpenAI-compatible server:
 

@@ -156,7 +156,6 @@ cython_debug/
 *.key
 
 # State databases
-.posthoc-watermarking-batches/
 *.sqlite
 *.sqlite3-journal
 .~*
