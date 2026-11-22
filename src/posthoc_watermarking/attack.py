@@ -27,6 +27,7 @@ from tqdm import tqdm
 
 def select_candidate(original_ids, candidate_ids, scores, threshold):
     """Select the minimum-overlap candidate satisfying the paper's score constraint."""
+
     if not candidate_ids or len(candidate_ids) != len(scores):
         raise ValueError('Expected candidates and one score per candidate.')
     original_bigrams = set(zip(original_ids, original_ids[1:]))
@@ -51,6 +52,8 @@ class BigramAttack:
     """SemStamp's bigram paraphrase attack."""
 
     def __init__(self, beams, threshold, device):
+        """Initialize the attack and its model dependencies."""
+
         try:
             import torch
             from bert_score import BERTScorer
@@ -71,6 +74,8 @@ class BigramAttack:
         self.segmenter = pysbd.Segmenter(language='en', char_span=True)
 
     def sentence(self, sentence):
+        """Paraphrase a sentence and select an attack candidate."""
+
         tokens = self.tokenizer(sentence, verbose=False)['input_ids']
         if len(tokens) > 60:
             return self.long_sentence(sentence)
@@ -92,6 +97,7 @@ class BigramAttack:
 
     def long_sentence(self, sentence):
         """Paraphrase long sentences in contiguous, whitespace-delimited chunks."""
+
         parts = re.findall(r'\S+\s*', sentence)
         output = []
         start = 0
@@ -114,6 +120,8 @@ class BigramAttack:
         return ''.join(output)
 
     def text(self, text):
+        """Apply the attack to a complete text."""
+
         parts, cursor = [], 0
         for span in self.segmenter.segment(text):
             if not span.sent.strip():
@@ -134,11 +142,15 @@ class ContentFiltered(ValueError):
 
 class FullParaphraseAttack:
     def __init__(self, client, model, max_output_tokens=None):
+        """Initialize the attack and its model dependencies."""
+
         self.client = client
         self.model = model
         self.max_output_tokens = max_output_tokens
 
     def text(self, text):
+        """Apply the attack to a complete text."""
+
         options = {'max_output_tokens': self.max_output_tokens} if self.max_output_tokens is not None else {}
         response = self.client.responses.create(model=self.model, input=f'Paraphrase: {text}', **options)
         result = response.output_text
@@ -159,6 +171,8 @@ class BigramOpenAIAttack:
     """Generate sentence paraphrases through the API and select by bigram overlap."""
 
     def __init__(self, client, model, candidates, threshold, device, max_output_tokens):
+        """Initialize the attack and its model dependencies."""
+
         try:
             import torch
             from bert_score import BERTScorer
@@ -176,6 +190,8 @@ class BigramOpenAIAttack:
         self.scoring_lock = Lock()
 
     def sentence(self, sentence, context):
+        """Paraphrase a sentence and select an attack candidate."""
+
         prompt = (f'Previous context: {context} \n'
                   f' Paraphrase in {self.candidates} different ways and return a numbered list : {sentence}')
         options = {'max_output_tokens': self.max_output_tokens} if self.max_output_tokens is not None else {}
@@ -208,6 +224,8 @@ class BigramOpenAIAttack:
             return candidates[select_candidate(original_ids, candidate_ids, scores, self.threshold)]
 
     def text(self, text):
+        """Apply the attack to a complete text."""
+
         segmenter = pysbd.Segmenter(language='en', char_span=True)
         parts, context, cursor = [], [], 0
         for span in segmenter.segment(text):
@@ -225,12 +243,15 @@ class BigramOpenAIAttack:
 
 def parallel_paraphrases(attack, documents, n_jobs):
     """Yield completed requests promptly, draining in-flight successes on failure."""
+
     pending_documents = iter(documents)
     failure = None
     with ThreadPoolExecutor(max_workers=n_jobs) as executor:
         pending = {}
 
         def submit_one():
+            """Submit one document for paraphrasing."""
+
             try:
                 key, text = next(pending_documents)
             except StopIteration:
@@ -263,6 +284,8 @@ def parallel_paraphrases(attack, documents, n_jobs):
 
 
 def attack_options(command):
+    """Add shared attack options to a command."""
+
     options = (
         click.option('-m', '--method', type=click.Choice(['bigram', 'bigram-openai', 'full']), default='bigram', show_default=True),
         click.option('-p', '--paraphrase-model', default='gpt-6-luna', show_default=True,
@@ -293,6 +316,8 @@ def main():
 
 def process(source, output, *, many, method, paraphrase_model, api_key_file, endpoint,
             beams, threshold, device, yes, n_jobs=10, max_output_tokens=None, candidates=10):
+    """Apply an attack to one text or a collection."""
+
     from contextlib import ExitStack
     from openai import OpenAIError
     from .provider import api_client, describe_api_error, read_api_key
@@ -400,6 +425,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
 @attack_options
 def attack_one(text_file, output_file, **options):
     """Attack TEXT_FILE and write a rewritten text file."""
+
     process(text_file, output_file, many=False, **options)
 
 
@@ -411,4 +437,5 @@ def attack_one(text_file, output_file, **options):
 @attack_options
 def attack_many(input_path, output, **options):
     """Attack a directory of .txt files or an id/text JSONL file."""
+
     process(input_path, output, many=True, **options)

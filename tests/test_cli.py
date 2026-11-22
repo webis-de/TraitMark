@@ -22,6 +22,8 @@ from posthoc_watermarking import rewrites
 
 class CliTests(unittest.TestCase):
     def setUp(self):
+        """Set up the test fixture."""
+
         self.temporary = TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -31,13 +33,19 @@ class CliTests(unittest.TestCase):
         self.runner = CliRunner()
 
     def invoke(self, operation, *options, input=None, output=None):
+        """Provide invoke for the test."""
+
         args = [operation, str(self.source), '-d', '2']
         if operation == 'embed':
             args.append(str(self.output if output is None else output))
         return self.runner.invoke(c.main, [*args, *options], input=input)
 
     def test_overlapping_pairing_embed_detect_roundtrip(self):
+        """Check that overlapping pairing embed detect roundtrip."""
+
         def embeddings(client, texts, *args, **kwargs):
+            """Provide embeddings for the test."""
+
             return [(1., 0.) if 'cat' in text else (0., 1.) if 'dog' in text else (-1., 0.)
                     for text in texts]
         with patch.object(c, 'api_client', return_value=nullcontext(None)), \
@@ -54,17 +62,23 @@ class CliTests(unittest.TestCase):
             self.assertIn(line, embedded.output)
 
     def test_lsh_rejects_non_overlapping_pairing(self):
+        """Check that lsh rejects non overlapping pairing."""
+
         for command in ('embed', 'detect'):
             result = self.invoke(command, '--lsh', '--pairing', 'non-overlapping')
             self.assertIn('--lsh requires overlapping', result.output)
 
     def test_pairing_requires_contrastive_method(self):
+        """Check that pairing requires contrastive method."""
+
         for command in ('embed', 'detect'):
             for method in ('ordinary', 'semstamp'):
                 result = self.invoke(command, '--method', method, '--pairing', 'overlapping')
                 self.assertIn('--pairing requires --method contrastive', result.output)
 
     def test_reading_sentence_and_key_files(self):
+        """Check that reading sentence and key files."""
+
         self.source.write_bytes(b'\xef\xbb\xbfFirst.\r\nSecond.')
         text, spans = rewrites.read_sentences(self.source, 'en')
         self.assertEqual(text, 'First.\r\nSecond.')
@@ -91,8 +105,12 @@ class CliTests(unittest.TestCase):
             c.read_api_key(key)
 
     def test_authentication_headers_and_key_precedence(self):
+        """Check that authentication headers and key precedence."""
+
         seen = []
         def transport(request):
+            """Provide transport for the test."""
+
             seen.append((str(request.url), request.headers.get('Authorization')))
             return httpx.Response(200, json={'data': [], 'object': 'list'})
         factory = lambda **options: DefaultHttpxClient(transport=httpx.MockTransport(transport), **options)
@@ -111,8 +129,12 @@ class CliTests(unittest.TestCase):
             c.api_client(None, None)
 
     def test_embedding_requests_chunk_reorder_and_normalize(self):
+        """Check that embedding requests chunk reorder and normalize."""
+
         client = MagicMock()
         def create(**body):
+            """Provide create for the test."""
+
             return NS(model_dump=lambda: {'data': [
                 {'index': i, 'embedding': [3, 4]} for i in reversed(range(len(body['input'])))]})
         client.embeddings.create.side_effect = create
@@ -123,6 +145,8 @@ class CliTests(unittest.TestCase):
         self.assertEqual(c.embed_vectors(client, [], 'model', 2, batch=False), [])
 
     def test_embedding_response_and_provider_errors(self):
+        """Check that embedding response and provider errors."""
+
         for body in ({}, {'data': []}, {'data': [{'index': 1, 'embedding': [1, 0]}]},
                      {'data': [{'index': 0, 'embedding': [1]}]},
                      {'data': [{'index': 0, 'embedding': [0, 0]}]}):
@@ -135,7 +159,11 @@ class CliTests(unittest.TestCase):
             c.embed_vectors(client, ['text'], 'model', 2, batch=False)
 
     def test_embedding_provider_batch_parses_and_flattens(self):
+        """Check that embedding provider batch parses and flattens."""
+
         def run(client, endpoint, stage, requests, parse, *, recover):
+            """Provide run for the test."""
+
             requests = list(requests)
             self.assertEqual(endpoint, '/v1/embeddings')
             self.assertEqual(requests[0].input_count, 2)
@@ -145,11 +173,15 @@ class CliTests(unittest.TestCase):
             self.assertEqual(c.embed_vectors(None, ['a', 'b'], 'model', 2, batch=True), [(1, 0), (0, 1)])
 
     def test_embedding_content_rejection_leaves_a_placeholder_in_input_order(self):
+        """Check that embedding content rejection leaves a placeholder in input order."""
+
         client = MagicMock()
         error = BadRequestError('Filtered', response=NS(request=None, status_code=400, headers={}),
                                 body={'code': 'content_filter'})
 
         def create(**body):
+            """Provide create for the test."""
+
             if 'filtered' in body['input']:
                 raise error
             return NS(model_dump=lambda: {'data': [{'index': 0, 'embedding': [1, 0]}]})
@@ -161,6 +193,8 @@ class CliTests(unittest.TestCase):
         self.assertEqual(calls, [['first', 'filtered', 'last'], ['first'], ['filtered'], ['filtered'], ['last']])
 
     def test_embed_and_detect_skip_the_same_unavailable_pair(self):
+        """Check that embed and detect skip the same unavailable pair."""
+
         self.source.write_text('The cat sleeps. The dog runs. A bird flies. A fox stops.')
         originals = ['The cat sleeps.', 'The dog runs.', 'A bird flies.', 'A fox stops.']
         candidates = ['A cat rests.', 'The dog races.', 'A bird soars.', 'A fox pauses.']
@@ -168,6 +202,8 @@ class CliTests(unittest.TestCase):
                                                      (1, 0), (0, -1), (-1, 0), (0, 1)], strict=True))
 
         def embeddings(client, texts, *args, **kwargs):
+            """Provide embeddings for the test."""
+
             return [table[text] for text in texts]
 
         with patch.object(c, 'api_client', return_value=nullcontext(None)), \
@@ -186,6 +222,8 @@ class CliTests(unittest.TestCase):
         self.assertIn(embed_z, detected.output)
 
     def test_cli_option_validation(self):
+        """Check that cli option validation."""
+
         for option, value in (('--alpha', '0'), ('--alpha', '1'), ('--alpha', 'nan'),
                               ('--dimensions', '0'), ('--n-jobs', '0'), ('--candidates', '0')):
             with self.subTest(option=option), patch.object(c, 'api_client') as client:
@@ -197,6 +235,8 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
 
     def test_single_unpaired_sentence_needs_no_api(self):
+        """Check that single unpaired sentence needs no api."""
+
         self.source.write_text('Only one sentence.')
         with patch.object(c, 'api_client') as client:
             embedded = self.invoke('embed')
@@ -209,6 +249,8 @@ class CliTests(unittest.TestCase):
         client.assert_not_called()
 
     def test_detection_methods_unpaired_and_api_errors(self):
+        """Check that detection methods unpaired and api errors."""
+
         for method, count in (('ordinary', 3), ('contrastive', 2)):
             with self.subTest(method=method), patch.object(c, 'api_client', return_value=nullcontext(None)) as factory, \
                  patch.object(c, 'embed_vectors', side_effect=lambda client, texts, *args, **kw: [(1, 0)] * len(texts)) as vectors:
@@ -226,6 +268,8 @@ class CliTests(unittest.TestCase):
             self.assertIn('provider down', result.output)
 
     def test_output_protection_and_filesystem_errors(self):
+        """Check that output protection and filesystem errors."""
+
         key = self.root / 'key'
         key.write_text('credential')
         for output, extra in ((self.source, []), (key, ['-k', str(key)])):
@@ -248,6 +292,8 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.output.read_text(), 'existing')
 
     def test_overwrite_prompt_declines_before_api_and_preserves_output(self):
+        """Check that overwrite prompt declines before api and preserves output."""
+
         self.output.write_text('keep')
         for reply in ('n\n', '\n', None):
             with self.subTest(reply=reply), patch.object(c, 'api_client') as client:
@@ -258,6 +304,8 @@ class CliTests(unittest.TestCase):
                 client.assert_not_called()
 
     def test_overwrite_confirmation_and_yes_flag(self):
+        """Check that overwrite confirmation and yes flag."""
+
         self.source.write_text('Only one sentence.')
         for flag, reply in (([], 'y\n'), (['-y'], None), (['--yes'], None)):
             self.output.write_text('old')
@@ -269,6 +317,8 @@ class CliTests(unittest.TestCase):
                     self.assertNotIn('Overwrite', result.output)
 
     def test_yes_does_not_override_input_and_key_protection(self):
+        """Check that yes does not override input and key protection."""
+
         result = self.invoke('embed', '-y', output=self.source)
         self.assertEqual(result.exit_code, 2, result.output)
         self.assertIn('distinct from the input', result.output)
@@ -277,9 +327,13 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
 
     def test_paraphrasing_fallback_preserves_embedding_alignment(self):
+        """Check that paraphrasing fallback preserves embedding alignment."""
+
         self.source.write_text('The cat sleeps. The dog runs.')
         client = MagicMock()
         def create(**body):
+            """Provide create for the test."""
+
             candidates = [] if body['input'] == 'The cat sleeps.' else ['The dog naps.'] * 10
             return NS(model_dump=lambda: {
                 'status': 'completed', 'output': [{'type': 'message', 'content': [
@@ -302,6 +356,8 @@ class CliTests(unittest.TestCase):
         self.assertIn('original sentences retained after failed attempts = 1', result.output)
 
     def test_thinking_effort_option_is_forwarded_and_validated(self):
+        """Check that thinking effort option is forwarded and validated."""
+
         for command in ('embed', 'embed-many'):
             help_result = self.runner.invoke(c.main, [command, '--help'])
             self.assertEqual(help_result.exit_code, 0)

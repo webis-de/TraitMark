@@ -21,6 +21,8 @@ from posthoc_watermarking.lsh import SemanticLSH, normalized
 
 class BeamSearchTests(unittest.TestCase):
     def test_wide_beam_matches_exhaustive_document_scores_for_both_signs_and_methods(self):
+        """Check that wide beam matches exhaustive document scores for both signs and methods."""
+
         rng = random.Random(13)
         originals = [normalized([rng.gauss(0, 1) for _ in range(3)]) for _ in range(4)]
         candidates = [[normalized([rng.gauss(0, 1) for _ in range(3)]) for _ in range(2)]
@@ -30,6 +32,8 @@ class BeamSearchTests(unittest.TestCase):
         for method in ('ordinary', 'contrastive'):
             for sign in (1, -1):
                 def strength(vectors):
+                    """Provide strength for the test."""
+
                     scores, sd = hasher.score(vectors, method)
                     return sign * sum(scores) / (sd * math.sqrt(len(scores))) if scores and sd else -math.inf
                 exhaustive = max(strength(vectors) for vectors in itertools.product(*candidates))
@@ -44,6 +48,8 @@ class BeamSearchTests(unittest.TestCase):
         self.assertGreater(improvements, 0)
 
     def test_pruned_search_keeps_greedy_baseline_and_handles_fallbacks(self):
+        """Check that pruned search keeps greedy baseline and handles fallbacks."""
+
         rng = random.Random(21)
         for method in ('ordinary', 'contrastive'):
             for sign in (1, -1):
@@ -71,11 +77,15 @@ class BeamSearchTests(unittest.TestCase):
 
 class AdaptiveSamplingTests(unittest.TestCase):
     def setup_pools(self, text, paraphrases, vectors):
+        """Provide setup pools for the test."""
+
         spans = rewrites.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
         embedded = [scoring.Sentence((1., 0.), pool.copy(), (1., 0.)) for pool in vectors]
         return spans, [pool.copy() for pool in paraphrases], embedded
 
     def replenish(self, text, spans, paraphrases, embedded, **options):
+        """Provide replenish for the test."""
+
         settings = dict(candidates=2, max_candidate_sets=4, paraphrase_model='paraphraser',
                         embedding_model='embedder', dimensions=2, language='en', batch=False,
                         n_jobs=3, thinking_effort='none')
@@ -84,6 +94,8 @@ class AdaptiveSamplingTests(unittest.TestCase):
             rewrites.replenish_candidates(None, text, spans, paraphrases, embedded, **settings)
 
     def test_only_deficient_sentence_is_replenished_and_stops_when_sufficient(self):
+        """Check that only deficient sentence is replenished and stops when sufficient."""
+
         for batch in (False,):
             with self.subTest(batch=batch):
                 text = 'First. Second. Third.'
@@ -107,6 +119,8 @@ class AdaptiveSamplingTests(unittest.TestCase):
                 self.assertEqual(paraphrases[1], ['Other.', 'Different.'])
 
     def test_margin_filter_triggers_extra_sets_and_preserves_vector_alignment(self):
+        """Check that margin filter triggers extra sets and preserves vector alignment."""
+
         text = 'Original.'
         spans, paraphrases, embedded = self.setup_pools(text, [['Near.']], [[(0., 1.)]])
         hasher = SemanticLSH(42, 2, 1, .2)
@@ -120,6 +134,8 @@ class AdaptiveSamplingTests(unittest.TestCase):
         self.assertEqual(embedded[0].candidates, [(0., 1.), (1., 0.), (-1., 0.)])
 
     def test_cap_applies_to_initial_plus_extra_sets_and_duplicates_are_not_reembedded(self):
+        """Check that cap applies to initial plus extra sets and duplicates are not reembedded."""
+
         text = 'Original. Next.'
         spans, paraphrases, embedded = self.setup_pools(text, [['Same.']], [[(1., 0.)]])
         with patch.object(rewrites, 'generate_paraphrases', return_value=[['Same.', 'Original.']]) as generate, \
@@ -134,6 +150,8 @@ class AdaptiveSamplingTests(unittest.TestCase):
         embed.assert_not_called()
 
     def test_contextually_merged_candidate_does_not_satisfy_target(self):
+        """Check that contextually merged candidate does not satisfy target."""
+
         text = 'Original. Next.'
         spans, paraphrases, embedded = self.setup_pools(text, [['Missing punctuation']], [[(1., 0.)]])
         with patch.object(rewrites, 'generate_paraphrases', return_value=[['Good.']]) as generate, \
@@ -142,6 +160,8 @@ class AdaptiveSamplingTests(unittest.TestCase):
         generate.assert_called_once()
 
     def test_interruption_during_additional_sampling_propagates(self):
+        """Check that interruption during additional sampling propagates."""
+
         text = 'Original.'
         spans, paraphrases, embedded = self.setup_pools(text, [[]], [[]])
         with patch.object(rewrites, 'generate_paraphrases', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
@@ -150,6 +170,8 @@ class AdaptiveSamplingTests(unittest.TestCase):
 
 class SearchCommandTests(unittest.TestCase):
     def test_embed_commands_have_options_and_reject_nonpositive_values_before_api(self):
+        """Check that embed commands have options and reject nonpositive values before api."""
+
         for command in ('embed', 'embed-many'):
             result = CliRunner().invoke(c.main, [command, '--help'])
             self.assertIn('--beams', result.output)
@@ -169,6 +191,8 @@ class SearchCommandTests(unittest.TestCase):
                     api.assert_not_called()
 
     def test_adaptive_embedding_and_detection_roundtrip_for_single_and_many(self):
+        """Check that adaptive embedding and detection roundtrip for single and many."""
+
         for many in (False, True):
             with self.subTest(many=many), TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -177,6 +201,8 @@ class SearchCommandTests(unittest.TestCase):
                 text = 'First. Second. Third.'
                 source.write_text(json.dumps({'id': 'doc', 'text': text}) + '\n' if many else text)
                 def embeddings(client, texts, *args, **kwargs):
+                    """Provide embeddings for the test."""
+
                     return [normalized([random.Random(item + str(i)).gauss(0, 1) for i in range(8)])
                             for item in texts]
                 pools = [[f'{word} option.'] for word in ('First', 'Second', 'Third')]
@@ -207,6 +233,8 @@ class SearchCommandTests(unittest.TestCase):
                     self.assertIn(line, result.output)
 
     def test_resume_rejects_changed_search_or_sampling_settings(self):
+        """Check that resume rejects changed search or sampling settings."""
+
         for option in ('--beams', '--max-candidate-sets'):
             with self.subTest(option=option), TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -214,6 +242,8 @@ class SearchCommandTests(unittest.TestCase):
                 source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n' for key in ('first', 'second')))
                 args = ['embed-many', str(source), str(output), '--lsh']
                 def callback(input_file, output_file, **options):
+                    """Provide callback for the test."""
+
                     if input_file.read_text() == 'second':
                         raise KeyboardInterrupt()
                     output_file.write_text('Rewritten.')

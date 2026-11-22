@@ -36,6 +36,8 @@ class _Beam:
 
 
 def normalized(values):
+    """Normalize an LSH vector."""
+
     norm = math.hypot(*values)
     if not norm or not math.isfinite(norm):
         raise ValueError('LSH requires finite, nonzero embeddings.')
@@ -44,7 +46,8 @@ def normalized(values):
 
 @lru_cache(maxsize=32)
 def hyperplanes(dimensions: int, bits: int) -> tuple:
-    # Public and independent of the secret seed, keeping anchors independent of key vectors.
+    """Generate public LSH hyperplanes independently of the secret key."""
+
     rng = random.Random(f'posthoc-watermarking:lsh-planes:v1:{dimensions}:{bits}')
     return tuple(normalized([rng.gauss(0, 1) for _ in range(dimensions)]) for _ in range(bits))
 
@@ -58,6 +61,8 @@ class SemanticLSH:
     '''
 
     def __init__(self, seed: int, dimensions: int, bits: int = 3, margin: float = .02):
+        """Initialize the LSH key and partition settings."""
+
         if dimensions < 1 or not 1 <= bits <= 64 or not math.isfinite(margin) or not 0 <= margin <= 1:
             raise ValueError('Invalid LSH dimensions, bit count, or margin.')
         self.seed, self.dimensions, self.bits, self.margin = seed, dimensions, bits, margin
@@ -65,18 +70,26 @@ class SemanticLSH:
         self._directions = {}
 
     def projections(self, vector):
+        """Project an embedding onto the LSH hyperplanes."""
+
         if len(vector) != self.dimensions:
             raise ValueError('LSH embedding has the wrong dimension.')
         vector = normalized(vector)
         return [math.sumprod(vector, plane) for plane in self.planes]
 
     def signature(self, vector) -> int:
+        """Compute the semantic partition signature of an embedding."""
+
         return sum((projection > 0) << index for index, projection in enumerate(self.projections(vector)))
 
     def stable(self, vector) -> bool:
+        """Check whether an embedding is sufficiently far from partition boundaries."""
+
         return min(abs(value) for value in self.projections(vector)) >= self.margin
 
     def direction(self, anchor: int | None):
+        """Derive the key vector for an LSH anchor."""
+
         if anchor not in self._directions:
             label = 'start' if anchor is None else str(anchor)
             message = f'posthoc-watermarking:lsh-direction:v1:{self.dimensions}:{self.bits}:{label}'.encode()
@@ -86,6 +99,8 @@ class SemanticLSH:
         return self._directions[anchor]
 
     def chain(self, vectors):
+        """Derive anchors and key vectors for a sequence of embeddings."""
+
         if not vectors:
             return [], []
         anchors = [None]
@@ -104,10 +119,13 @@ class SemanticLSH:
         combination of independent isotropic key vectors. Combine all
         coefficients for each hash before computing variance to account for collisions and overlapping edges.
         '''
+
         anchors, directions = self.chain(vectors)
         return grouped_scores(vectors, directions, anchors, method, self.dimensions)
 
     def _greedy_select(self, originals, candidates, method: str, sign: int):
+        """Select LSH candidates greedily."""
+
         chosen, indexes = [], []
         previous_direction = None
         fallback = 0
@@ -136,6 +154,7 @@ class SemanticLSH:
         Keep the greedy completion as a baseline because pruning is approximate.
         A width of one explicitly selects the original greedy algorithm.
         '''
+
         if beams < 1:
             raise ValueError('LSH beam count must be positive.')
         greedy = self._greedy_select(originals, candidates, method, sign)
@@ -145,6 +164,8 @@ class SemanticLSH:
         paths = [_Beam((), (), None, None, None, 0., {}, 0.)]
 
         def rank(path):
+            """Rank a candidate path by its current watermark strength."""
+
             if not path.squared_norm:
                 # No contrastive edge exists for the first sentence yet.
                 if method == 'contrastive' and len(path.indexes) == 1:
@@ -187,6 +208,8 @@ class SemanticLSH:
             paths = nlargest(beams, expanded, key=rank)
 
         def strength(choice):
+            """Measure the watermark strength of a candidate selection."""
+
             scores, sd = self.score(choice[1], method)
             return sign * sum(scores) / (sd * math.sqrt(len(scores))) if scores and sd else -math.inf
 
@@ -195,6 +218,8 @@ class SemanticLSH:
 
 
 def metadata(bits: int, margin: float, method: str) -> dict:
+    """Describe LSH settings in detection output."""
+
     return {'lsh': True, 'lsh_bits': bits, 'lsh_margin': margin,
             'score_unit': 'sentence' if method == 'ordinary' else 'adjacent pair',
             'null_variance_mode': 'grouped-directions', 'null_sd_is_effective': True}

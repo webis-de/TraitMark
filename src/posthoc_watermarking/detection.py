@@ -20,6 +20,8 @@ from .lsh import metadata as lsh_metadata
 
 def detection_statistics(scores: list[float], null_sd: float, method: str, seed: int, alpha: float,
                          unpaired: bool = False, one_sided: bool = False) -> dict:
+    """Calculate blind detection statistics from watermark scores."""
+
     count = len(scores)
     null_mean_sd = null_sd / math.sqrt(count) if count else None
     z_score = fmean(scores) / null_mean_sd if null_mean_sd else None
@@ -38,6 +40,8 @@ def detection_statistics(scores: list[float], null_sd: float, method: str, seed:
 
 
 def render_detection(statistics: dict) -> str:
+    """Format detection statistics for display."""
+
     skipped = statistics.get('unavailable_score_count', 0)
     unavailable = f'Unavailable embeddings left {skipped} {statistics['score_unit']} score(s) uncounted.'
     if not statistics['count']:
@@ -74,6 +78,8 @@ def render_detection(statistics: dict) -> str:
 
 
 def complete_detection_statistics(values: dict | None, options: dict) -> dict:
+    """Fill in detection metadata for collection output."""
+
     statistics = detection_statistics([], 0., options['method'], options['seed'], options['alpha'],
                                       one_sided=options.get('one_sided', False))
     statistics.update(values or {})

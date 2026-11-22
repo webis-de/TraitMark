@@ -11,6 +11,8 @@ from posthoc_watermarking.inference_server import ProxyHandler, main
 
 class InferenceServerTests(unittest.TestCase):
     def test_lists_both_backend_models(self):
+        """Check that lists both backend models."""
+
         handler = ProxyHandler.__new__(ProxyHandler)
         handler.server = SimpleNamespace(embedding_port=8001, paraphrase_port=8002)
         handler.path, handler.wfile = '/v1/models', io.BytesIO()
@@ -23,6 +25,8 @@ class InferenceServerTests(unittest.TestCase):
                          {'object': 'list', 'data': [{'id': 'embed'}, {'id': 'generate'}]})
 
     def test_proxy_routes_embeddings_and_responses(self):
+        """Check that proxy routes embeddings and responses."""
+
         for path, port in (('/v1/embeddings', 8001), ('/v1/responses', 8002)):
             with self.subTest(path=path):
                 handler = ProxyHandler.__new__(ProxyHandler)
@@ -44,6 +48,8 @@ class InferenceServerTests(unittest.TestCase):
                 connection.close.assert_called_once()
 
     def test_backend_startup_failure_stops_started_process(self):
+        """Check that backend startup failure stops started process."""
+
         process = Mock()
         process.poll.return_value = None
         with patch('posthoc_watermarking.inference_server.ProxyServer'), \

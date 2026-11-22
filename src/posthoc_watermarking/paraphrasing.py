@@ -28,6 +28,8 @@ MAX_PARAPHRASE_ATTEMPTS = MAX_CONTENT_ATTEMPTS
 
 
 def paraphrase_body(sentence: str, model: str, count: int, *, thinking_effort: str = 'low') -> dict:
+    """Build an API request for sentence paraphrases."""
+
     return {
         'model': model,
         'store': False,
@@ -67,6 +69,8 @@ def paraphrase_body(sentence: str, model: str, count: int, *, thinking_effort: s
 
 
 def parse_paraphrases(body: dict, count: int) -> list[str]:
+    """Extract and validate paraphrases from an API response."""
+
     if is_content_rejection(body):
         raise ContentRejected()
     content = [
@@ -100,6 +104,8 @@ def generate_paraphrases(
         n_jobs: int = 4,
         thinking_effort: str = 'low',
 ) -> list[list[str]]:
+    """Generate paraphrase candidates for a collection of sentences."""
+
     if n_jobs < 1:
         raise ValueError('Number of jobs must be at least 1.')
     stopped = Event()
@@ -107,11 +113,15 @@ def generate_paraphrases(
     counts = {'retries': 0, 'fallbacks': 0}
 
     def report_counts():
+        """Report aggregate paraphrasing retries and fallbacks."""
+
         if counts['retries'] or counts['fallbacks']:
             click.echo(f'Paraphrasing retries = {counts["retries"]}, '
                        f'original sentences retained after failed attempts = {counts["fallbacks"]}', err=True)
 
     def generate(index: int, body: dict, failure: Exception | None = None) -> list[str]:
+        """Generate candidates for one sentence with retries."""
+
         first_attempt = 2 if failure is not None else 1
         for attempt in range(first_attempt, MAX_PARAPHRASE_ATTEMPTS + 1):
             if stopped.is_set():
@@ -155,6 +165,8 @@ def generate_paraphrases(
         results = Queue()
 
         def worker():
+            """Process queued paraphrasing requests."""
+
             while not stopped.is_set():
                 try:
                     index, sentence = jobs.get(timeout=.05)

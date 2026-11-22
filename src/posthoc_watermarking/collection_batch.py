@@ -28,6 +28,8 @@ from .scoring import random_direction
 
 
 def prepare_collection(command, documents, options):
+    """Prepare paraphrases and embeddings for a document collection."""
+
     method = options['method']
     if method == 'semstamp' and options.get('lsh'):
         raise click.UsageError('--lsh cannot be combined with --method semstamp.')

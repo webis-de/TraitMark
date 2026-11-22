@@ -54,10 +54,14 @@ class BatchRequest:
 
 class ContentRejected(ValueError):
     def __init__(self):
+        """Initialize a content-rejection error."""
+
         super().__init__('Provider declined the content.')
 
 
 def is_content_rejection(details: APIStatusError | dict | None) -> bool:
+    """Check whether a provider response indicates content rejection."""
+
     if isinstance(details, APIStatusError):
         return details.status_code in (400, 403, 422) and (
                 is_content_rejection(details.body)
@@ -76,6 +80,8 @@ def is_content_rejection(details: APIStatusError | dict | None) -> bool:
 def submit_batch(
         client: OpenAI, requests: BinaryIO, endpoint: Endpoint, stage: str, size: int
 ) -> Batch:
+    """Upload requests and submit an API batch."""
+
     requests.seek(0)
     file = client.files.create(file=(f'{stage.lower()}.jsonl', requests), purpose='batch')
     batch = client.batches.create(input_file_id=file.id, endpoint=endpoint, completion_window='24h')
@@ -84,6 +90,8 @@ def submit_batch(
 
 
 def wait_for_batches(client: OpenAI, batches: list[Batch], stage: str, total: int) -> list[Batch]:
+    """Poll API batches until they finish."""
+
     with tqdm(total=total, desc=stage, unit='request') as progress:
         while True:
             counts = [batch.request_counts for batch in batches if batch.request_counts is not None]
@@ -106,6 +114,8 @@ def wait_for_batches(client: OpenAI, batches: list[Batch], stage: str, total: in
 
 
 def output_file_id(batch: Batch, stage: str) -> str:
+    """Return the output file ID for a successful batch."""
+
     failed = batch.request_counts.failed if batch.request_counts is not None else 0
     if batch.status != 'completed' or failed or batch.error_file_id:
         message = f'{stage} batch {batch.id} has status {batch.status} and {failed} failed requests.'
@@ -122,6 +132,8 @@ def output_file_id(batch: Batch, stage: str) -> str:
 
 
 def read_batch_records(client: OpenAI, files: Iterable[str | None]) -> Iterator[dict]:
+    """Stream records from batch result files."""
+
     for file_id in filter(None, files):
         with client.files.with_streaming_response.content(file_id) as output:
             for line in output.iter_lines():
@@ -138,6 +150,8 @@ def run_batches[T](
         *,
         recover: Callable[[BatchRequest, ValueError], T] | None = None,
 ) -> list[T]:
+    """Submit, resume and collect batches of API requests."""
+
     expected: dict[str, BatchRequest] = {}
     batches = []
     batch_ids = {}
@@ -146,6 +160,8 @@ def run_batches[T](
     input_count = 0
 
     def submit(file: BinaryIO) -> None:
+        """Submit or reconnect to one batch request file."""
+
         try:
             file.seek(0)
             digest = hashlib.sha256(endpoint.encode())

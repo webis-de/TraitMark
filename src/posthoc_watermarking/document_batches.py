@@ -35,11 +35,15 @@ type DocumentId = str | int
 
 
 def confirm_overwrite(message: str, yes: bool) -> None:
+    """Ask for overwrite confirmation unless already approved."""
+
     if not yes:
         click.confirm(message, default=False, abort=True, err=True)
 
 
 def read_documents(source: Path, *, allow_extra: bool = False) -> list[tuple[DocumentId, str]]:
+    """Read documents from a directory or JSONL file."""
+
     if source.is_dir():
         documents = []
         for path in sorted(source.rglob('*')):
@@ -52,6 +56,8 @@ def read_documents(source: Path, *, allow_extra: bool = False) -> list[tuple[Doc
 
 
 def read_jsonl_records(source: Path, *, allow_extra: bool = False) -> list[dict]:
+    """Read and validate document records from JSONL."""
+
     records = []
     seen = set()
     with source.open() as stream:
@@ -80,23 +86,31 @@ def read_jsonl_records(source: Path, *, allow_extra: bool = False) -> list[dict]
 
 
 def atomic_text(path: Path, text: str) -> None:
+    """Write text atomically to a file."""
+
     path.parent.mkdir(parents=True, exist_ok=True)
     with click.open_file(path.absolute(), 'w', atomic=True) as stream:
         stream.write(text)
 
 
 def result_line(key: DocumentId, text: str, statistics: dict | None, operation: str) -> str:
+    """Serialize an embedding result as a JSONL record."""
+
     record = {'id': key, 'text': text} if operation == 'embed' else {'id': key, **statistics}
     return json.dumps(record, ensure_ascii=False, allow_nan=False) + '\n'
 
 
 def remove_checkpoint(state: Path) -> None:
+    """Remove a checkpoint and its SQLite sidecars."""
+
     for suffix in ('-journal', '-wal', '-shm', ''):
         Path(str(state) + suffix).unlink(missing_ok=True)
 
 
 @contextmanager
 def lock_checkpoint(state):
+    """Hold an exclusive lock while using a checkpoint."""
+
     state.parent.mkdir(parents=True, exist_ok=True)
     lock_path = state.with_name(state.name + '.lock')
     with lock_path.open('a+b') as lock:
@@ -116,6 +130,8 @@ def lock_checkpoint(state):
 
 
 def report_statistic_table(rows: list[dict], fields: tuple[tuple[str, str], ...]) -> None:
+    """Print summary statistics for selected fields."""
+
     click.echo('Per-document statistics (each document has equal weight)')
     click.echo(f'{'Statistic':<16} {'Mean':>12} {'SD':>12} {'Median':>12} {'Min':>12} {'Max':>12}')
     for field, label in fields:
@@ -128,8 +144,10 @@ def report_statistic_table(rows: list[dict], fields: tuple[tuple[str, str], ...]
                    f'{min(values):>12.6g} {max(values):>12.6g}')
 
 
-def report_detection_summary(statistics: list[dict | None], method: str, alpha: float,
-                             title: str = 'Detection summary', one_sided: bool = False) -> None:
+def report_detection_summary(statistics: list[dict | None], method: str, alpha: float, title: str = 'Detection summary',
+                             one_sided: bool = False) -> None:
+    """Summarize detection results across documents."""
+
     scored = [item for item in statistics if item is not None and item['count'] > 0]
     tested = [item for item in scored if item['p_value'] is not None]
     rejected = sum(item['rejected'] for item in tested)
@@ -158,8 +176,9 @@ def report_detection_summary(statistics: list[dict | None], method: str, alpha: 
         report_statistic_table(scored, fields)
 
 
-def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
-                             one_sided: bool = False) -> None:
+def report_embedding_summary(statistics: list[dict], method: str, alpha: float, one_sided: bool = False) -> None:
+    """Summarize embedding results across documents."""
+
     click.echo('\nEmbedding summary')
     click.echo(f'Documents processed = {len(statistics)}')
     click.echo(f'Documents with an unpaired sentence copied = '
@@ -187,6 +206,8 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
 
 
 def collection_inputs(source, output, api_key_file, operation='embed', batch=False):
+    """Read collection inputs and determine output targets."""
+
     directory = source.is_dir() and not batch and (output.is_dir() or (not output.exists() and operation == 'embed'))
     if source == output or (source.is_dir() and output.is_relative_to(source)):
         raise click.ClickException('Output must be separate from the input and outside its directory.')
@@ -211,12 +232,15 @@ def collection_inputs(source, output, api_key_file, operation='embed', batch=Fal
 
 
 def check_target(target, output):
+    """Check that a document output remains inside its directory."""
+
     if not target.resolve().is_relative_to(output):
         raise click.ClickException(f'Output path escapes the output directory: {target}')
 
 
 def checkpoint_signature(operation, source, output, options, documents):
-    # Bind checkpoints to content and semantic options, never to credentials.
+    """Match resumable work by content and settings without storing credentials."""
+
     settings = {key: value for key, value in options.items()
                 if key not in {'api_key_file', 'n_jobs', 'batch', 'cancel'}}
     if not settings.get('lsh'):
@@ -225,6 +249,7 @@ def checkpoint_signature(operation, source, output, options, documents):
     if settings.get('max_candidate_sets') == 1:
         settings.pop('max_candidate_sets')
     settings['endpoint'] = settings.get('endpoint') or os.environ.get('OPENAI_BASE_URL')
+
     return json.dumps({
         'version': 1, 'operation': operation, 'source': str(source), 'output': str(output),
         'settings': settings, 'organization': os.environ.get('OPENAI_ORG_ID'),
@@ -234,6 +259,8 @@ def checkpoint_signature(operation, source, output, options, documents):
 
 
 def prepare_checkpoint(db, signature, targets, output, yes, options=None):
+    """Initialize or resume a collection checkpoint."""
+
     db.execute('CREATE TABLE IF NOT EXISTS metadata (signature TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS batch_session (path TEXT, api_key_file TEXT, endpoint TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, text TEXT NOT NULL, '
@@ -283,6 +310,8 @@ def prepare_checkpoint(db, signature, targets, output, yes, options=None):
 
 
 def render_document_detection(key, statistics):
+    """Format a document detection report."""
+
     if statistics.get('method') == 'semstamp':
         from .semstamp import render
         report = render(statistics)
@@ -292,12 +321,16 @@ def render_document_detection(key, statistics):
 
 
 def export_document(output, key, text):
+    """Write a document result into an output directory."""
+
     target = output / key
     check_target(target, output)
     atomic_text(target, text)
 
 
 def detection_columns(db):
+    """Collect the detection CSV columns stored in a checkpoint."""
+
     columns = []
     for saved, report in db.execute('SELECT statistics, report FROM results ORDER BY rowid'):
         statistics = json.loads(saved)
@@ -308,7 +341,8 @@ def detection_columns(db):
 
 
 def restore_exports(db, documents, output, directory, operation):
-    # Replay any results committed before an interrupted export.
+    """Restore outputs from results committed before an interrupted export."""
+
     saved = {
         token: (text, report, statistics)
         for token, text, report, statistics in db.execute('SELECT id, text, report, statistics FROM results')
@@ -341,6 +375,8 @@ def restore_exports(db, documents, output, directory, operation):
 
 
 def process_document(command, key, text, input_file, rewritten, options, prepared=None):
+    """Embed or detect a single collection document."""
+
     with input_file.open('w', newline='') as stream:
         stream.write(text)
     kwargs = {**options, 'input_file': input_file, 'yes': True}
@@ -359,6 +395,8 @@ def process_document(command, key, text, input_file, rewritten, options, prepare
 
 
 def process_pending(db, command, documents, done, output, directory, options):
+    """Process and checkpoint the remaining documents."""
+
     operation = command.name
     columns = detection_columns(db) if operation == 'detect' else []
     batch_mode = options.get('batch', False)
@@ -421,6 +459,8 @@ def process_pending(db, command, documents, done, output, directory, options):
 
 
 def summarize_collection(db, operation, options):
+    """Print the final summary for a collection."""
+
     if options['method'] == 'semstamp':
         statistics = [json.loads(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
         if operation == 'embed':
@@ -450,6 +490,8 @@ def summarize_collection(db, operation, options):
 
 
 def validate_pairing(method, lsh, pairing):
+    """Validate contrastive pairing options."""
+
     if pairing is not None and method != 'contrastive':
         raise click.UsageError('--pairing requires --method contrastive.')
     if lsh and method == 'contrastive' and pairing == 'non-overlapping':
@@ -457,6 +499,8 @@ def validate_pairing(method, lsh, pairing):
 
 
 def run_collection(command: click.Command, source: Path, output: Path | None, options: dict) -> None:
+    """Run or resume an embedding or detection collection."""
+
     options = options.copy()
     yes = options.pop('yes', False)
 
@@ -488,7 +532,7 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
 
     source, output = source.resolve(), output.resolve()
     directory = source.is_dir() and not options.get('batch', False) and (
-        output.is_dir() or (not output.exists() and command.name == 'embed'))
+            output.is_dir() or (not output.exists() and command.name == 'embed'))
     documents, targets = collection_inputs(source, output, options.get('api_key_file'), command.name,
                                            options.get('batch', False))
 
@@ -509,8 +553,12 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
 
 
 def register_many_commands(group: click.Group, embed: click.Command, detect: click.Command) -> None:
+    """Register collection variants of the CLI commands."""
+
     for command in (embed, detect):
         def callback(input_path, output, _command=command, **options):
+            """Run a collection command with its configured operation."""
+
             try:
                 run_collection(_command, input_path, output, options)
             except (OSError, UnicodeError, sqlite3.Error) as exc:
@@ -529,10 +577,14 @@ def register_many_commands(group: click.Group, embed: click.Command, detect: cli
 
 
 def checkpointed(function):
+    """Wrap a single-document command with batch checkpointing."""
+
     from .batch_tracking import tracking_path
 
     @wraps(function)
     def wrapper(*args, **kwargs):
+        """Run a command with its checkpoint when needed."""
+
         if not kwargs.get('batch') or kwargs.get('prepared') is not None or kwargs.get('cancel'):
             return function(*args, **kwargs)
         if kwargs.get('max_candidate_sets', 1) > 1:
@@ -553,4 +605,5 @@ def checkpointed(function):
                 result = function(*args, **{**kwargs, 'yes': True})
             remove_checkpoint(state)
         return result
+
     return wrapper

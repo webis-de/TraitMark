@@ -29,6 +29,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
     def do_GET(self):
+        """Forward an incoming GET request."""
+
         if self.path.split('?', 1)[0] != '/v1/models':
             self.forward()
             return
@@ -48,6 +50,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self.send_error(502, 'Backend unavailable')
 
     def forward(self):
+        """Forward a request to the selected backend."""
+
         path = self.path.split('?', 1)[0]
         if path == '/v1/embeddings':
             port = self.server.embedding_port
@@ -90,12 +94,16 @@ class ProxyServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, embedding_port, paraphrase_port):
+        """Initialize the inference proxy handler."""
+
         self.embedding_port = embedding_port
         self.paraphrase_port = paraphrase_port
         super().__init__(address, ProxyHandler)
 
 
 def stop_process(process):
+    """Stop a subprocess and wait for it to exit."""
+
     if process.poll() is not None:
         return
     process.terminate()
@@ -107,6 +115,8 @@ def stop_process(process):
 
 
 def wait_for_servers(servers, timeout):
+    """Wait until both inference backends are ready."""
+
     deadline = time.monotonic() + timeout
     pending = dict(servers)
     while pending:
@@ -146,6 +156,7 @@ def main(embedding_model, paraphrase_model, host, port, embedding_port, paraphra
          embedding_gpu_memory_utilization, paraphrase_gpu_memory_utilization,
          embedding_arg, paraphrase_arg, startup_timeout):
     """Serve an embedding model and a paraphrase model through one endpoint."""
+
     if len({port, embedding_port, paraphrase_port}) != 3:
         raise click.UsageError('The endpoint and backend ports must be distinct.')
     commands = {
@@ -155,6 +166,8 @@ def main(embedding_model, paraphrase_model, host, port, embedding_port, paraphra
     previous_sigterm = signal.getsignal(signal.SIGTERM)
 
     def terminate(_signum, _frame):
+        """Stop the inference server processes."""
+
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, terminate)

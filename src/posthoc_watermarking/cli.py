@@ -32,18 +32,24 @@ from . import semstamp
 
 
 def observation_count(sentence_count: int, method: str, lsh: bool, pairing: str | None = None) -> int:
+    """Count score observations for the chosen method."""
+
     if method == 'ordinary':
         return sentence_count
     return max(0, sentence_count - 1) if lsh or pairing == 'overlapping' else sentence_count // 2
 
 
 def validate_alpha(_ctx: click.Context, _param: click.Parameter, value: float) -> float:
+    """Validate the significance level."""
+
     if not 0 < value < 1:
         raise click.BadParameter('Must be strictly between 0 and 1.')
     return value
 
 
 def validate_lsh_margin(_ctx: click.Context, _param: click.Parameter, value: float) -> float:
+    """Validate the LSH boundary margin."""
+
     if not 0 <= value <= 1:
         raise click.BadParameter('Must be a finite value between 0 and 1.')
     return value
@@ -51,6 +57,7 @@ def validate_lsh_margin(_ctx: click.Context, _param: click.Parameter, value: flo
 
 def text_options(command):
     '''Options needed to score a text with the same settings in either command.'''
+
     options = (
         click.argument('input_file', type=click.Path(exists=True, dir_okay=False, path_type=Path)),
         click.option('-m', '--method', type=click.Choice(['ordinary', 'contrastive', 'semstamp']),
@@ -104,6 +111,8 @@ def load_candidates(
         max_candidate_sets, n_jobs, thinking_effort, dimensions, language, seed, batch,
         lsh, lsh_bits, lsh_margin,
 ):
+    """Generate and embed candidates for each sentence."""
+
     paraphrases = generate_paraphrases(
         client, sentences, paraphrase_model, candidates,
         batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
@@ -176,6 +185,7 @@ def embed(
         pairing: str | None = None,
 ) -> dict:
     '''Watermark INPUT_FILE and report the change in scores.'''
+
     if cancel:
         cancel_current_batches(api_key_file, endpoint, batch)
         return
@@ -301,6 +311,7 @@ def detect(
         pairing: str | None = None,
 ) -> dict:
     '''Measure watermark alignment in INPUT_FILE.'''
+
     if batch and output_file is None and prepared is None:
         raise click.UsageError('--batch requires an output file.')
     if cancel:
@@ -318,6 +329,8 @@ def detect(
             confirm_overwrite(f'Overwrite {output_file}?', yes)
 
     def output_report(report):
+        """Write or display a detection report."""
+
         if output_file is not None:
             with click.open_file(output_file.absolute(), 'w', atomic=not output_file.exists() or output_file.is_file()) as stream:
                 stream.write(report)

@@ -22,6 +22,8 @@ from posthoc_watermarking.lsh import SemanticLSH, metadata, normalized
 
 class SemanticLSHTests(unittest.TestCase):
     def test_public_hashes_keyed_directions_and_margin(self):
+        """Check that public hashes keyed directions and margin."""
+
         first, second = SemanticLSH(42, 2, 1, .02), SemanticLSH(43, 2, 1, .02)
         self.assertEqual(first.planes, second.planes)
         self.assertEqual(first.signature([3, 4]), second.signature([3, 4]))
@@ -44,6 +46,8 @@ class SemanticLSHTests(unittest.TestCase):
                 SemanticLSH(42, dimensions, bits, margin)
 
     def test_insertion_deletion_and_changed_anchor_recover_locally(self):
+        """Check that insertion deletion and changed anchor recover locally."""
+
         hasher = SemanticLSH(42, 2, 2)
         hasher.planes = ((1., 0.), (0., 1.))
         a, b, c_, d, e, x = [normalized(v) for v in
@@ -62,6 +66,8 @@ class SemanticLSHTests(unittest.TestCase):
         self.assertEqual(hasher.chain(original)[1][3:], hasher.chain(changed)[1][3:])
 
     def test_scores_and_variance_group_colliding_anchors_and_overlapping_edges(self):
+        """Check that scores and variance group colliding anchors and overlapping edges."""
+
         hasher = SemanticLSH(42, 2, 1)
         hasher.planes = ((1., 0.),)
         vectors = [normalized(v) for v in ([3, 1], [2, 1], [-1, 2], [1, 4], [5, 1])]
@@ -94,6 +100,8 @@ class SemanticLSHTests(unittest.TestCase):
         self.assertEqual(hasher.chain([]), ([], []))
 
     def test_selection_seeds_from_emitted_candidate_and_falls_back_at_margin(self):
+        """Check that selection seeds from emitted candidate and falls back at margin."""
+
         hasher = SemanticLSH(42, 2, 1, .1)
         hasher.planes = ((1., 0.),)
         original, selected = (1., 0.), (-1., 0.)
@@ -111,6 +119,8 @@ class SemanticLSHTests(unittest.TestCase):
             self.assertEqual(indexes, [0, expected])
 
     def test_boundary_rejection_recomputes_chain_and_preserves_candidate_pools(self):
+        """Check that boundary rejection recomputes chain and preserves candidate pools."""
+
         text = 'Original. Second.'
         spans = rewrites.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
         direction = SemanticLSH(42, 2).direction(None)
@@ -134,6 +144,8 @@ class SemanticLSHTests(unittest.TestCase):
 
 class LSHCommandTests(unittest.TestCase):
     def test_roundtrip_single_and_many_with_both_methods_and_alternatives(self):
+        """Check that roundtrip single and many with both methods and alternatives."""
+
         for method in ('ordinary', 'contrastive'):
             for many in (False, True):
                 for two_sided in (False, True):
@@ -144,6 +156,8 @@ class LSHCommandTests(unittest.TestCase):
                         text = 'First. Second. Third.'
                         source.write_text(json.dumps({'id': 7, 'text': text}) + '\n' if many else text)
                         def embeddings(client, texts, *args, **kwargs):
+                            """Provide embeddings for the test."""
+
                             return [normalized([random.Random(item + str(i)).gauss(0, 1) for i in range(8)])
                                     for item in texts]
                         args = ['--lsh', '--lsh-margin', '0', '--method', method, '-d', '8']
@@ -187,6 +201,8 @@ class LSHCommandTests(unittest.TestCase):
                             self.assertIn(f'Total scored {unit} count = {count}', detected.output)
 
     def test_options_are_inherited_and_invalid_settings_fail_before_api(self):
+        """Check that options are inherited and invalid settings fail before api."""
+
         for command in ('embed', 'detect', 'embed-many', 'detect-many'):
             help_result = CliRunner().invoke(c.main, [command, '--help'])
             for option in ('--lsh', '--lsh-bits', '--lsh-margin'):
@@ -202,12 +218,16 @@ class LSHCommandTests(unittest.TestCase):
                     api.assert_not_called()
 
     def test_resumption_preserves_metadata_and_rejects_changed_lsh_settings(self):
+        """Check that resumption preserves metadata and rejects changed lsh settings."""
+
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             source, output = root / 'input.jsonl', root / 'output.jsonl'
             source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n' for key in ('first', 'second')))
             args = ['detect-many', str(source), str(output), '--lsh', '--lsh-bits', '4']
             def detect(input_file, method, seed, alpha, lsh_bits, lsh_margin, **options):
+                """Provide detect for the test."""
+
                 if input_file.read_text() == 'second':
                     raise KeyboardInterrupt()
                 stats = detection_statistics([.1], .5, method, seed, alpha)
@@ -224,6 +244,8 @@ class LSHCommandTests(unittest.TestCase):
                     self.assertIn('Input or settings changed', result.output)
                     self.assertEqual(output.read_bytes(), saved)
             def complete(method, seed, alpha, **options):
+                """Provide complete for the test."""
+
                 return detection_statistics([.1], .5, method, seed, alpha)
             with patch.object(c.detect, 'callback', side_effect=complete) as callback:
                 result = CliRunner().invoke(c.main, args + ['-y'])
@@ -237,6 +259,8 @@ class LSHCommandTests(unittest.TestCase):
             self.assertFalse(list(root.glob('*.sqlite3')))
 
     def test_completing_statistics_preserves_lsh_mode(self):
+        """Check that completing statistics preserves lsh mode."""
+
         options = {'method': 'contrastive', 'seed': 42, 'alpha': .01, 'lsh': True,
                    'lsh_bits': 5, 'lsh_margin': .1}
         statistics = complete_detection_statistics(None, options)

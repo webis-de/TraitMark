@@ -18,6 +18,8 @@ from posthoc_watermarking import scoring
 
 
 def capture(function, *args):
+    """Provide capture for the test."""
+
     stream = io.StringIO()
     with redirect_stdout(stream):
         function(*args)
@@ -26,6 +28,8 @@ def capture(function, *args):
 
 class ScoringTests(unittest.TestCase):
     def test_overlapping_scores_group_shared_key_vectors(self):
+        """Check that overlapping scores group shared key vectors."""
+
         vectors = [(1., 0.), (0., 1.), (-1., 0.)]
         directions = [(1., 0.), (0., 1.), (1., 0.)]
         scores, sd = scoring.grouped_scores(vectors, directions, [0, 1, 2], 'contrastive', 2)
@@ -36,6 +40,8 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual((scores, sd), ([], 0.))
 
     def test_vector_math_and_invalid_vectors(self):
+        """Check that vector math and invalid vectors."""
+
         self.assertEqual(scoring.unit([3, 4]), (.6, .8))
         for vector in ([0, 0], [float('nan'), 1], [float('inf'), 0]):
             with self.subTest(vector=vector), self.assertRaises(ValueError):
@@ -50,6 +56,8 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(scoring.contrast_null_variance([3, 4], 10), 5)
 
     def test_ordinary_selection(self):
+        """Check that ordinary selection."""
+
         sentence = scoring.Sentence((0, 1), [(1, 0), (-1, 0), (0, 1)], (1, 0))
         selection = scoring.select_ordinary([sentence], 2)
         self.assertEqual(selection.indexes, [0])
@@ -58,11 +66,15 @@ class ScoringTests(unittest.TestCase):
         self.assertAlmostEqual(selection.null_sd, 1 / math.sqrt(2))
 
     def test_contrast_selection_matches_exhaustive_search(self):
+        """Check that contrast selection matches exhaustive search."""
+
         first = scoring.Sentence((0, 1), [(1, 0), (0, 1), (-1, 0)], (.6, .8))
         second = scoring.Sentence((1, 0), [(0, -1), (1, 0), (0, 1)], (-.8, .6))
         result = scoring.select_contrastive([first, second], 2)
         # Independent exhaustive oracle for the pair objective.
         def score(pair):
+            """Provide score for the test."""
+
             a, b = pair
             return sum((x-y)*(r-s) for x,y,r,s in zip(
                 first.candidates[a], second.candidates[b], first.direction, second.direction))
@@ -73,6 +85,8 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(scoring.select_contrastive([], 2).null_sd, 0)
 
     def test_render_preserves_whitespace_and_boundary_fallback(self):
+        """Check that render preserves whitespace and boundary fallback."""
+
         text = '  Original.\r\n\tAnother.  '
         spans = rewrites.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
         rendered, bounds = rewrites.render_rewrites(text, spans, ['Changed.', 'Different.'])
@@ -96,6 +110,8 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(rendered, text)
 
     def test_neighboring_rewrite_can_change_an_untouched_boundary(self):
+        """Check that neighboring rewrite can change an untouched boundary."""
+
         text = 'Original. Another here.'
         spans = rewrites.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
         embedded = [scoring.Sentence((0, 1), [(1, 0), (.5, .5)], (1, 0)),
@@ -103,6 +119,8 @@ class ScoringTests(unittest.TestCase):
         real_spans = rewrites.sentence_spans
 
         def contextual_split(segmenter, rendered):
+            """Provide contextual split for the test."""
+
             if rendered == 'Replacement. Another here.':
                 return [TextSpan('Replacement. ', 0, 13), TextSpan('Another ', 13, 21),
                         TextSpan('here.', 21, 26)]
@@ -117,6 +135,8 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(result.rewritten_scores, [.5, 0])
 
     def test_detection_and_paired_tests_match_reference_statistics(self):
+        """Check that detection and paired tests match reference statistics."""
+
         scores = [.1, .4, .7]
         output = capture(reporting.report_detection, scores, .5, 'ordinary', 42, .05)
         z = .4 / (.5 / math.sqrt(3))
@@ -133,6 +153,8 @@ class ScoringTests(unittest.TestCase):
         self.assertIn('zero variance', capture(reporting.report_paired_test, [1, 1], 1, .05))
 
     def test_power_search_is_minimal_and_handles_numerical_fallback(self):
+        """Check that power search is minimal and handles numerical fallback."""
+
         analysis = TTestPower()
         result = reporting.required_observations(analysis, .5, .05, .8)
         self.assertGreaterEqual(analysis.power(.5, result, .05), .8)
@@ -143,6 +165,8 @@ class ScoringTests(unittest.TestCase):
         self.assertIsNone(reporting.required_observations(NS(power=lambda *args: 0), .5, .05, .8))
 
     def test_power_reporting_edge_cases_and_valid_estimates(self):
+        """Check that power reporting edge cases and valid estimates."""
+
         for deltas, mean, message in (([1], 1, 'fewer than two'), ([1, 1], 1, 'zero variance'),
                                      ([-1, 1], 0, 'zero mean difference')):
             self.assertIn(message, capture(reporting.report_paired_power, deltas, mean, 1, .05))

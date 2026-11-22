@@ -8,6 +8,8 @@ from posthoc_watermarking.attack import main, select_candidate
 
 class AttackTests(unittest.TestCase):
     def test_openai_bigram_uses_context_and_best_bertscore_baseline(self):
+        """Check that openai bigram uses context and best bertscore baseline."""
+
         from contextlib import nullcontext
         from threading import Lock
         from types import SimpleNamespace
@@ -31,6 +33,8 @@ class AttackTests(unittest.TestCase):
         self.assertEqual(request['model'], 'gpt-6-luna')
 
     def test_empty_beams_are_excluded_before_scoring(self):
+        """Check that empty beams are excluded before scoring."""
+
         from contextlib import nullcontext
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -55,6 +59,8 @@ class AttackTests(unittest.TestCase):
         attack.scorer.score.assert_not_called()
 
     def test_long_sentence_chunks_preserve_all_text(self):
+        """Check that long sentence chunks preserve all text."""
+
         from posthoc_watermarking.attack import BigramAttack
 
         attack = BigramAttack.__new__(BigramAttack)
@@ -66,18 +72,26 @@ class AttackTests(unittest.TestCase):
         self.assertEqual(result.count('['), 3)
 
     def test_overlap_quality_length_and_ties(self):
+        """Check that overlap quality length and ties."""
+
         original = [1, 2, 3, 4]
         candidates = [[1, 2, 3], [9, 8, 7], [9, 7, 8], [5, 6, 7, 8, 9, 10, 11]]
         self.assertEqual(select_candidate(original, candidates, [1.0, 0.89, 0.95, 1.0], 0.1), 2)
         self.assertEqual(select_candidate(original, candidates[:2], [1.0, 0.95], 0.1), 1)
 
     def test_long_candidate_can_win(self):
+        """Check that long candidate can win."""
+
         self.assertEqual(select_candidate([1, 2, 3], [[1, 2, 3], [4, 5, 6, 7, 8]], [1.0, 0.95], 0.1), 1)
 
     def test_negative_baseline_falls_back_to_first_beam(self):
+        """Check that negative baseline falls back to first beam."""
+
         self.assertEqual(select_candidate([1, 2, 3], [[1, 2, 3], [4, 5]], [-0.1, -0.2], 0.1), 0)
 
     def test_jsonl_batch_preserves_ids(self):
+        """Check that jsonl batch preserves ids."""
+
         runner = CliRunner()
         with runner.isolated_filesystem():
             with open('in.jsonl', 'w') as f:
@@ -92,6 +106,8 @@ class AttackTests(unittest.TestCase):
                     {'id': 3, 'text': 'FIRST.'}, {'id': 'x', 'text': 'SECOND.'}])
 
     def test_api_prompt_and_model(self):
+        """Check that api prompt and model."""
+
         from types import SimpleNamespace
         from unittest.mock import Mock
         from posthoc_watermarking.attack import FullParaphraseAttack
@@ -101,6 +117,8 @@ class AttackTests(unittest.TestCase):
         client.responses.create.assert_called_once_with(model='gpt-6-luna', input='Paraphrase: Source text.')
 
     def test_incomplete_response_reports_reason_and_token_limit(self):
+        """Check that incomplete response reports reason and token limit."""
+
         from types import SimpleNamespace
         from unittest.mock import Mock
         from posthoc_watermarking.attack import FullParaphraseAttack
@@ -113,12 +131,16 @@ class AttackTests(unittest.TestCase):
         client.responses.create.assert_called_once_with(model='model', input='Paraphrase: text', max_output_tokens=4096)
 
     def test_parallel_paraphrases_and_failure_drain(self):
+        """Check that parallel paraphrases and failure drain."""
+
         from threading import Barrier
         from posthoc_watermarking.attack import parallel_paraphrases
         barrier = Barrier(2, timeout=3)
 
         class Attack:
             def text(self, value):
+                """Provide text for the test."""
+
                 barrier.wait()
                 if value == 'bad':
                     raise ValueError('failed')
@@ -131,10 +153,14 @@ class AttackTests(unittest.TestCase):
         self.assertEqual(results, [(1, 'GOOD')])
 
     def test_content_filter_skips_record_and_continues(self):
+        """Check that content filter skips record and continues."""
+
         from posthoc_watermarking.attack import ContentFiltered, parallel_paraphrases
 
         class Attack:
             def text(self, value):
+                """Provide text for the test."""
+
                 if value == 'filtered':
                     raise ContentFiltered('filtered')
                 return value.upper()
@@ -142,6 +168,8 @@ class AttackTests(unittest.TestCase):
         self.assertEqual(list(parallel_paraphrases(Attack(), [(1, 'filtered'), (2, 'good')], 1)), [(2, 'GOOD')])
 
     def test_interrupted_batch_resumes_completed_ids(self):
+        """Check that interrupted batch resumes completed ids."""
+
         import json
         from pathlib import Path
         runner = CliRunner()
@@ -160,6 +188,8 @@ class AttackTests(unittest.TestCase):
                              [{'id': 1, 'text': 'FIRST'}, {'id': 2, 'text': 'SECOND'}])
 
     def test_directory_batch(self):
+        """Check that directory batch."""
+
         from pathlib import Path
         runner = CliRunner()
         with runner.isolated_filesystem():
@@ -172,6 +202,8 @@ class AttackTests(unittest.TestCase):
             self.assertEqual(Path('output/nested/a.txt').read_text(), 'rewritten')
 
     def test_extensionless_and_dev_null_outputs(self):
+        """Check that extensionless and dev null outputs."""
+
         from pathlib import Path
         runner = CliRunner()
         with runner.isolated_filesystem():
@@ -184,6 +216,8 @@ class AttackTests(unittest.TestCase):
                 self.assertEqual(result.exit_code, 0, result.output)
 
     def test_semstamp_prompt_is_preserved_and_resume_accepts_metadata(self):
+        """Check that semstamp prompt is preserved and resume accepts metadata."""
+
         import json
         from pathlib import Path
         runner = CliRunner()
@@ -203,6 +237,8 @@ class AttackTests(unittest.TestCase):
             self.assertEqual(output, [{**records[0], 'text': 'FIRST'}, {**records[1], 'text': 'SECOND'}])
 
     def test_refuses_same_path(self):
+        """Check that refuses same path."""
+
         runner = CliRunner()
         with runner.isolated_filesystem():
             with open('text.txt', 'w') as f:

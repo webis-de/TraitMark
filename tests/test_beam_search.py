@@ -19,22 +19,30 @@ from posthoc_watermarking.detection import detection_statistics
 
 class BeamSearchTests(unittest.TestCase):
     def sentences(self, seed=1, count=4, dimensions=3):
+        """Provide sentences for the test."""
+
         rng = random.Random(seed)
         return [scoring.Sentence(c.random_direction(rng, dimensions),
                            [c.random_direction(rng, dimensions) for _ in range(2)],
                            c.random_direction(rng, dimensions)) for _ in range(count)]
 
     def z_score(self, selection):
+        """Provide z score for the test."""
+
         count = len(selection.rewritten_scores)
         return (sum(selection.rewritten_scores) / (selection.rewrite_null_sd * math.sqrt(count))
                 if count and selection.rewrite_null_sd else -math.inf)
 
     def test_wide_beam_matches_exhaustive_z_score_for_each_sign(self):
+        """Check that wide beam matches exhaustive z score for each sign."""
+
         for sign in (1, -1):
             sentences = self.sentences()
             for sentence in sentences:
                 sentence.direction = tuple(sign * value for value in sentence.direction)
             def oracle(indexes):
+                """Provide oracle for the test."""
+
                 total, variance = 0., 0.
                 for i in range(0, len(sentences), 2):
                     a, b = sentences[i:i+2]
@@ -51,6 +59,8 @@ class BeamSearchTests(unittest.TestCase):
             self.assertEqual(result.null_sd, greedy.null_sd)
 
     def test_lower_raw_score_can_produce_a_better_document_z_score(self):
+        """Check that lower raw score can produce a better document z score."""
+
         sentences = self.sentences()
         greedy = scoring.select_contrastive(sentences, 3, beams=1)
         searched = scoring.select_contrastive(sentences, 3, beams=16)
@@ -59,6 +69,8 @@ class BeamSearchTests(unittest.TestCase):
         self.assertLess(searched.rewrite_null_sd, greedy.rewrite_null_sd)
 
     def test_pruned_beam_retains_baseline_and_handles_empty_or_zero_variance(self):
+        """Check that pruned beam retains baseline and handles empty or zero variance."""
+
         for seed in range(4):
             sentences = self.sentences(seed=seed, count=8)
             self.assertGreaterEqual(self.z_score(scoring.select_contrastive(sentences, 3, beams=2)),
@@ -72,6 +84,8 @@ class BeamSearchTests(unittest.TestCase):
             scoring.select_contrastive([], 3, beams=0)
 
     def test_ordinary_selection_is_independent_of_beam_width(self):
+        """Check that ordinary selection is independent of beam width."""
+
         text = 'First. Second.'
         spans = rewrites.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
         sentences = self.sentences(count=2)
@@ -82,6 +96,8 @@ class BeamSearchTests(unittest.TestCase):
             self.assertEqual(results[0], results[1])
 
     def test_search_roundtrip_with_boundary_filtering_single_and_many(self):
+        """Check that search roundtrip with boundary filtering single and many."""
+
         for many in (False, True):
             for two_sided in (False, True):
                 with self.subTest(many=many, one_sided=not two_sided), TemporaryDirectory() as temporary:
@@ -93,6 +109,8 @@ class BeamSearchTests(unittest.TestCase):
                     words = ('First', 'Second', 'Third', 'Fourth')
                     pools = [[f'{word} invalid. Extra.', f'{word} alternative.'] for word in words]
                     def embeddings(client, texts, *args, **kwargs):
+                        """Provide embeddings for the test."""
+
                         return [scoring.unit([random.Random(item + str(i)).gauss(0, 1) for i in range(8)])
                                 for item in texts]
                     args = ['-d', '8'] + ([] if two_sided else ['--one-sided'])
@@ -117,6 +135,8 @@ class BeamSearchTests(unittest.TestCase):
                         self.assertIn(line, result.output)
 
     def test_resume_rejects_changed_beam_count(self):
+        """Check that resume rejects changed beam count."""
+
         for option in ('--beams',):
             with self.subTest(option=option), TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -124,6 +144,8 @@ class BeamSearchTests(unittest.TestCase):
                 source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n' for key in ('first', 'second')))
                 args = ['embed-many', str(source), str(output)]
                 def callback(input_file, output_file, **options):
+                    """Provide callback for the test."""
+
                     if input_file.read_text() == 'second':
                         raise KeyboardInterrupt()
                     output_file.write_text('Rewritten.')
@@ -141,6 +163,8 @@ class BeamSearchTests(unittest.TestCase):
                 self.assertEqual(saved, output.read_bytes())
 
     def test_beam_option_is_embedding_only_and_rejects_nonpositive_widths(self):
+        """Check that beam option is embedding only and rejects nonpositive widths."""
+
         for command in ('embed', 'embed-many'):
             result = CliRunner().invoke(c.main, [command, '--help'])
             self.assertEqual(result.exit_code, 0, result.output)

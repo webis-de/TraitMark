@@ -25,6 +25,8 @@ from .document_batches import confirm_overwrite, read_documents
 
 
 def score_options(command):
+    """Add shared BERTScore options to a command."""
+
     command = click.option('--device', default=None, help='PyTorch device, such as cpu, cuda, or mps.')(command)
     command = click.option('--model', default='roberta-large', show_default=True,
                            help='Hugging Face model used for BERTScore.')(command)
@@ -34,6 +36,8 @@ def score_options(command):
 
 
 def load_scorer(model, device, batch_size):
+    """Load the configured BERTScore model."""
+
     try:
         from bert_score import BERTScorer
     except ImportError as exc:
@@ -42,6 +46,8 @@ def load_scorer(model, device, batch_size):
 
 
 def sentence_pairs(reference, candidate):
+    """Align corresponding sentences from two texts."""
+
     segmenter = pysbd.Segmenter(language='en', clean=False)
     references = [sentence.strip() for sentence in segmenter.segment(reference) if sentence.strip()]
     candidates = [sentence.strip() for sentence in segmenter.segment(candidate) if sentence.strip()]
@@ -54,6 +60,8 @@ def sentence_pairs(reference, candidate):
 
 
 def compare(scorer, pairs, batch_size):
+    """Average precision, recall and F1 across sentence pairs."""
+
     scores = []
     for group in batched(pairs, batch_size):
         precision, recall, f1 = scorer.score([candidate for _, candidate in group],
@@ -68,6 +76,7 @@ def compare(scorer, pairs, batch_size):
 @score_options
 def bertscore(reference, candidate, model, device, batch_size):
     """Score CANDIDATE against REFERENCE, both text files."""
+
     ref_text, candidate_text = reference.read_text(), candidate.read_text()
     pairs = sentence_pairs(ref_text, candidate_text)
     scorer = load_scorer(model, device, batch_size)
@@ -84,6 +93,7 @@ def bertscore(reference, candidate, model, device, batch_size):
 @score_options
 def bertscore_many(reference, candidate, output, yes, model, device, batch_size):
     """Score matching documents from two JSONL files or directories to CSV."""
+
     reference, candidate, output = reference.resolve(), candidate.resolve(), output.resolve()
     if output in (reference, candidate) or any(path.is_dir() and output.is_relative_to(path)
                                                for path in (reference, candidate)):

@@ -12,14 +12,20 @@ from posthoc_watermarking.cli import main
 
 class Tensor:
     def __init__(self, values):
+        """Provide   init   for the test."""
+
         self.values = values
 
     def tolist(self):
+        """Provide tolist for the test."""
+
         return self.values
 
 
 class Scorer:
     def score(self, candidates, references):
+        """Provide score for the test."""
+
         values = {'rewritten two': .6, 'rewritten one': .7, 'Changed.': .4, 'Rewritten.': .8}
         scores = [values[candidate] for candidate in candidates]
         return Tensor(scores), Tensor(scores), Tensor(scores)
@@ -27,6 +33,8 @@ class Scorer:
 
 class BertScoreTests(unittest.TestCase):
     def test_many_matches_ids_and_writes_csv(self):
+        """Check that many matches ids and writes csv."""
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             reference, candidate, output = (root / name for name in ('ref.jsonl', 'candidate.jsonl', 'scores.csv'))
@@ -44,6 +52,8 @@ class BertScoreTests(unittest.TestCase):
             self.assertNotIn(b'\r\n', output.read_bytes())
 
     def test_mismatched_ids_fail_before_loading_model(self):
+        """Check that mismatched ids fail before loading model."""
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             ref, candidate = root / 'a.jsonl', root / 'b.jsonl'
@@ -55,6 +65,8 @@ class BertScoreTests(unittest.TestCase):
             loader.assert_not_called()
 
     def test_partial_id_overlap_scores_only_matches(self):
+        """Check that partial id overlap scores only matches."""
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             ref, candidate, output = root / 'a.jsonl', root / 'b.jsonl', root / 'out.csv'
@@ -69,6 +81,8 @@ class BertScoreTests(unittest.TestCase):
             self.assertEqual([row['id'] for row in rows], ['one'])
 
     def test_single_prints_scores(self):
+        """Check that single prints scores."""
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             ref, candidate = root / 'ref.txt', root / 'candidate.txt'
@@ -81,6 +95,8 @@ class BertScoreTests(unittest.TestCase):
             self.assertIn('F1: 0.300000', result.output)
 
     def test_dev_null_output(self):
+        """Check that dev null output."""
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             ref, candidate = root / 'reference', root / 'candidate'
@@ -91,12 +107,16 @@ class BertScoreTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
 
     def test_sentence_average_and_batch_size(self):
+        """Check that sentence average and batch size."""
+
         from posthoc_watermarking.bertscore import compare, sentence_pairs
         pairs = sentence_pairs('First. Second.', 'Changed. Rewritten.')
         self.assertEqual(len(pairs), 2)
         self.assertAlmostEqual(compare(Scorer(), pairs, 1)[2], .6)
 
     def test_different_sentence_counts_fail(self):
+        """Check that different sentence counts fail."""
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             ref, candidate = root / 'ref.txt', root / 'candidate.txt'

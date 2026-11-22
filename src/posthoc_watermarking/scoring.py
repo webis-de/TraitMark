@@ -32,6 +32,8 @@ class Sentence:
 
 
 def unit(vector: Vector) -> Vector:
+    """Normalize a vector to unit length."""
+
     norm = math.hypot(*vector)
     if norm == 0 or not math.isfinite(norm):
         raise ValueError('Cannot normalize a zero or non-finite vector.')
@@ -39,14 +41,20 @@ def unit(vector: Vector) -> Vector:
 
 
 def difference(left: Vector, right: Vector) -> Vector:
+    """Subtract one vector from another."""
+
     return tuple(a - b for a, b in zip(left, right, strict=True))
 
 
 def random_direction(rng: random.Random, dimensions: int) -> Vector:
+    """Generate a random unit key vector."""
+
     return unit([rng.gauss(0, 1) for _ in range(dimensions)])
 
 
 def contrast_null_variance(embedding_difference: Vector, dimensions: int) -> float:
+    """Calculate the null variance of a contrastive pair score."""
+
     return 2 * math.sumprod(embedding_difference, embedding_difference) / dimensions
 
 
@@ -63,6 +71,8 @@ class Selection:
 
 
 def select_ordinary(sentences: list[Sentence], dimensions: int) -> Selection:
+    """Select the best candidate for each sentence."""
+
     indexes = []
     original_scores = []
     rewritten_scores = []
@@ -79,11 +89,15 @@ def select_ordinary(sentences: list[Sentence], dimensions: int) -> Selection:
 def contrast_pair_score(
         first: Vector, second: Vector, direction: Vector, dimensions: int,
 ) -> tuple[float, float]:
+    """Score a sentence pair and compute its null variance."""
+
     delta = difference(first, second)
     return math.sumprod(delta, direction), contrast_null_variance(delta, dimensions)
 
 
 def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 1) -> Selection:
+    """Select candidates for non-overlapping contrastive pairs."""
+
     if beams < 1:
         raise ValueError('Beam count must be positive.')
     indexes, original_scores, rewritten_scores = [], [], []
@@ -126,7 +140,11 @@ def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 
 
 
 def search_contrastive(sentences, dimensions, beams, baseline):
+    """Search candidate combinations for stronger contrastive scores."""
+
     def strength(path):
+        """Measure the watermark strength of a candidate selection."""
+
         total, variance, _ = path
         return total / math.sqrt(variance) if variance else -math.inf
 
@@ -149,6 +167,8 @@ def search_contrastive(sentences, dimensions, beams, baseline):
 
 
 def score_vectors(vectors, directions, method, dimensions):
+    """Score embeddings against their key vectors."""
+
     if method == 'ordinary':
         scores = [
             math.sumprod(vector, direction)
@@ -173,6 +193,7 @@ def score_vectors(vectors, directions, method, dimensions):
 
 def grouped_scores(vectors, directions, anchors, method, dimensions):
     """Score sentences or overlapping pairs, grouping contributions by key vector."""
+
     coefficients = defaultdict(lambda: [0.] * dimensions)
     scores = []
     if method == 'ordinary':
@@ -181,6 +202,8 @@ def grouped_scores(vectors, directions, anchors, method, dimensions):
                         if vector is not None and direction is not None)
     else:
         def pairs():
+            """Yield valid adjacent-pair scores and key contributions."""
+
             for i in range(1, len(vectors)):
                 if any(value is None for value in (vectors[i - 1], vectors[i], directions[i - 1], directions[i])):
                     continue
@@ -199,6 +222,7 @@ def grouped_scores(vectors, directions, anchors, method, dimensions):
 
 def select_overlapping(sentences, dimensions, beams):
     """Search candidate sequences with the same grouped null variance used in detection."""
+
     if not sentences:
         return Selection('Adjacent pairs / contrastive', [], [], [], 0., 0.)
     directions = [item.direction if item is not None else None for item in sentences]
@@ -210,6 +234,8 @@ def select_overlapping(sentences, dimensions, beams):
         expanded = [(indexes + (index,), vectors + (vector,))
                     for indexes, vectors in paths for index, vector in alternatives]
         def rank(path):
+            """Rank a candidate path by its current watermark strength."""
+
             scores, sd = grouped_scores(path[1], directions[:position + 1], anchors[:position + 1],
                                         'contrastive', dimensions)
             if scores and sd:
