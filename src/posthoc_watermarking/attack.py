@@ -41,9 +41,9 @@ def select_candidate(original_ids, candidate_ids, scores, threshold):
             min_overlap = overlap
             best = index
 
-    if best is None:
-        raise ValueError('No candidate satisfies the BERTScore constraint.')
-    return best
+    # Rescaled BERTScore can be negative, making even the first beam fail the
+    # relative constraint. The authors' implementation falls back to that beam.
+    return best if best is not None else 0
 
 
 class BigramAttack:
@@ -79,12 +79,11 @@ class BigramAttack:
         with self.torch.inference_mode():
             ids = self.model.generate(**batch, max_length=60, num_beams=self.beams,
                                       num_return_sequences=self.beams, repetition_penalty=1.03)
-            candidates = self.tokenizer.batch_decode(ids, skip_special_tokens=True)
+            candidates = [text.strip() for text in self.tokenizer.batch_decode(ids, skip_special_tokens=True)]
+            candidates = [text for text in candidates if text]
+            if not candidates:
+                return sentence
             _, _, f1 = self.scorer.score(candidates, [sentence] * len(candidates))
-
-        candidates = [candidate.strip() for candidate in candidates]
-        if any(not candidate for candidate in candidates):
-            raise ValueError('Pegasus returned an empty candidate.')
 
         original_ids = self.overlap_tokenizer(sentence)['input_ids']
         candidate_ids = [self.overlap_tokenizer(candidate)['input_ids'] for candidate in candidates]

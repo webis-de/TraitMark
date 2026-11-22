@@ -7,6 +7,30 @@ from posthoc_watermarking.attack import main, select_candidate
 
 
 class AttackTests(unittest.TestCase):
+    def test_empty_beams_are_excluded_before_scoring(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from posthoc_watermarking.attack import BigramAttack
+
+        attack = BigramAttack.__new__(BigramAttack)
+        attack.torch = SimpleNamespace(inference_mode=nullcontext)
+        attack.device, attack.beams, attack.threshold = 'cpu', 2, 0.1
+        tensor = SimpleNamespace(to=lambda device: [])
+        attack.tokenizer = Mock(side_effect=lambda text, **kwargs: {
+            'input_ids': tensor if isinstance(text, list) else []})
+        attack.tokenizer.batch_decode.return_value = ['', ' Good. ', '  ']
+        attack.overlap_tokenizer = lambda text: {'input_ids': [1, 2]}
+        attack.model = SimpleNamespace(generate=Mock(return_value=[]))
+        attack.scorer = SimpleNamespace(score=Mock(return_value=(None, None, SimpleNamespace(tolist=lambda: [1.0]))))
+
+        self.assertEqual(attack.sentence('Original.'), 'Good.')
+        attack.scorer.score.assert_called_once_with(['Good.'], ['Original.'])
+        attack.tokenizer.batch_decode.return_value = ['', '  ']
+        attack.scorer.score.reset_mock()
+        self.assertEqual(attack.sentence('Original.'), 'Original.')
+        attack.scorer.score.assert_not_called()
+
     def test_long_sentence_chunks_preserve_all_text(self):
         from posthoc_watermarking.attack import BigramAttack
 
@@ -26,6 +50,9 @@ class AttackTests(unittest.TestCase):
 
     def test_long_candidate_can_win(self):
         self.assertEqual(select_candidate([1, 2, 3], [[1, 2, 3], [4, 5, 6, 7, 8]], [1.0, 0.95], 0.1), 1)
+
+    def test_negative_baseline_falls_back_to_first_beam(self):
+        self.assertEqual(select_candidate([1, 2, 3], [[1, 2, 3], [4, 5]], [-0.1, -0.2], 0.1), 0)
 
     def test_jsonl_batch_preserves_ids(self):
         runner = CliRunner()
