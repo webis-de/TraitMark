@@ -234,7 +234,7 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
             if lsh:
                 statistics['blind_detection'].update(lsh_metadata(lsh_bits, lsh_margin, method))
             else:
-                statistics['blind_detection'].update(score_unit='adjacent pair', pairing='overlapping')
+                statistics['blind_detection'].update(score_unit='adjacent pair')
             click.echo(render_detection(statistics['blind_detection']), nl=False)
             click.echo('Blind power estimates are unavailable for dependent scores.')
         else:
@@ -258,6 +258,6 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
     if lsh:
         statistics['blind_detection'].update(lsh_metadata(lsh_bits, lsh_margin, method))
     elif overlapping:
-        statistics['blind_detection'].update(score_unit='adjacent pair', pairing='overlapping')
+        statistics['blind_detection'].update(score_unit='adjacent pair')
 
     return statistics
