@@ -33,7 +33,8 @@ class CollectionBatchTests(unittest.TestCase):
             return [(1., 0.)] * len(texts)
         with patch.object(collection_batch, 'api_client', side_effect=lambda *args: nullcontext(None)), \
                 patch.object(collection_batch, 'generate_paraphrases', side_effect=paraphrases) as para, \
-                patch.object(collection_batch, 'embed_vectors', side_effect=embeddings) as embed:
+                patch.object(collection_batch, 'embed_vectors', side_effect=embeddings) as embed, \
+                patch.object(document_batches, 'tqdm', side_effect=lambda items, **kwargs: items) as progress:
             result = self.runner.invoke(cli.main, ['embed-many', str(self.source), str(output),
                                                   '--batch', '--method', 'ordinary', '-d', '2'])
             self.assertEqual(result.exit_code, 0, result.output)
@@ -49,6 +50,9 @@ class CollectionBatchTests(unittest.TestCase):
             self.assertEqual(len(embed.call_args.args[1]), 4)
             self.assertNotIn('ID =', result.output)
             self.assertIn('Documents processed = 2', result.output)
+            self.assertEqual(progress.call_count, 2)
+            self.assertEqual(progress.call_args.kwargs['total'], 2)
+            self.assertEqual(progress.call_args.kwargs['desc'], 'Scoring')
         with scores.open() as stream:
             self.assertEqual([row['id'] for row in csv.DictReader(stream)], ['first', 'second'])
 
