@@ -21,9 +21,11 @@ dependencies = [
 [project.scripts]
 posthoc-watermarking = "posthoc_watermarking.cli:main"
 watermark-attack = "posthoc_watermarking.attack:main"
+inference-server = "posthoc_watermarking.inference_server:main"
 
 [project.optional-dependencies]
 attack = ["torch>=2.7", "transformers>=4.41,<5", "bert-score>=0.3.13", "sentencepiece>=0.2"]
+inference = ["vllm>=0.11; sys_platform == 'linux'"]
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]

@@ -55,6 +55,35 @@ uv run posthoc-watermarking embed input.txt watermarked.txt --no-batch \
 The server must support the Responses API with structured outputs and the embeddings API. Custom endpoints can be
 used without a key when authentication is not required.
 
+To serve both models locally on a supported Linux system, install the `inference` extra and run:
+
+```sh
+uv run --extra inference inference-server --embedding-model google/embeddinggemma-300m \
+  --paraphrase-model Qwen/Qwen3-8B
+```
+
+The command starts one vLLM process per model and exposes both through `http://127.0.0.1:8000/v1`. Use the same
+model names with `--embedding-model` and `--paraphrase-model` in the watermark command, set `--endpoint` to that
+address, and pass `--no-batch`. The selected generative model must support the structured output requests used by
+the CLI. The embedding model must support the requested `--dimensions`.
+
+Each backend defaults to 40% GPU memory utilization. Adjust `--embedding-gpu-memory-utilization` and
+`--paraphrase-gpu-memory-utilization` for your hardware. Use repeated `--embedding-arg=...` or
+`--paraphrase-arg=...` options to pass further vLLM arguments. `inference-server --help` lists ports and other
+settings. Stopping the command stops both backend processes.
+
+Alternatively, build and run the Docker image based on the upstream vLLM image:
+
+```sh
+docker build -t watermark-inference .
+docker run --rm --gpus all --ipc=host -p 127.0.0.1:8000:8000 \
+  -v ~/.cache/huggingface:/root/.cache/huggingface -e HF_TOKEN \
+  watermark-inference --embedding-model google/embeddinggemma-300m \
+  --paraphrase-model Qwen/Qwen3-8B
+```
+
+The image runs `inference-server` as its entrypoint and uses the vLLM installation supplied by the base image.
+
 *Note:* For Qwen models, specifically, `--thinking-effort` usually needs to be set to `none`, as the model tends to
 overthink the task. Other models may tolerate the default of `low` or even benefit from higher effort.
 
