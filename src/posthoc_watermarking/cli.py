@@ -366,7 +366,7 @@ def detect(
     if lsh:
         statistics.update(lsh_metadata(lsh_bits, lsh_margin, method))
     elif pairing == 'overlapping' and method == 'contrastive':
-        statistics.update(score_unit='adjacent pair', pairing='overlapping')
+        statistics.update(score_unit='adjacent pair')
 
     observations = observation_count(len(sentences), method, lsh, pairing)
     if len(scores) != observations:
