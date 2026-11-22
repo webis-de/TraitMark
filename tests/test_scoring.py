@@ -25,6 +25,16 @@ def capture(function, *args):
 
 
 class ScoringTests(unittest.TestCase):
+    def test_overlapping_scores_group_shared_key_vectors(self):
+        vectors = [(1., 0.), (0., 1.), (-1., 0.)]
+        directions = [(1., 0.), (0., 1.), (1., 0.)]
+        scores, sd = scoring.grouped_scores(vectors, directions, [0, 1, 2], 'contrastive', 2)
+        self.assertEqual(scores, [2., 0.])
+        self.assertAlmostEqual(sd, math.sqrt(2))
+        scores, sd = scoring.grouped_scores([vectors[0], None, vectors[2]], directions, [0, 1, 2],
+                                            'contrastive', 2)
+        self.assertEqual((scores, sd), ([], 0.))
+
     def test_vector_math_and_invalid_vectors(self):
         self.assertEqual(scoring.unit([3, 4]), (.6, .8))
         for vector in ([0, 0], [float('nan'), 1], [float('inf'), 0]):

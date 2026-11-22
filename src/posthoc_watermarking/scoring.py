@@ -14,6 +14,7 @@
 
 import math
 import random
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from heapq import nlargest
@@ -166,3 +167,55 @@ def score_vectors(vectors, directions, method, dimensions):
             null_variances.append(variance)
         null_sd = math.sqrt(fmean(null_variances)) if null_variances else 0.
     return scores, null_sd
+
+
+def grouped_scores(vectors, directions, anchors, method, dimensions):
+    """Score sentences or overlapping pairs, grouping contributions by key vector."""
+    coefficients = defaultdict(lambda: [0.] * dimensions)
+    scores = []
+    if method == 'ordinary':
+        observations = ((vector, direction, ((anchor, vector),))
+                        for vector, direction, anchor in zip(vectors, directions, anchors, strict=True)
+                        if vector is not None and direction is not None)
+    else:
+        def pairs():
+            for i in range(1, len(vectors)):
+                if any(value is None for value in (vectors[i - 1], vectors[i], directions[i - 1], directions[i])):
+                    continue
+                delta = difference(vectors[i - 1], vectors[i])
+                direction = difference(directions[i - 1], directions[i])
+                yield delta, direction, ((anchors[i - 1], delta), (anchors[i], tuple(-x for x in delta)))
+        observations = pairs()
+    for vector, direction, contributions in observations:
+        scores.append(math.sumprod(vector, direction))
+        for anchor, contribution in contributions:
+            for i, value in enumerate(contribution):
+                coefficients[anchor][i] += value
+    variance = sum(math.sumprod(value, value) for value in coefficients.values()) / dimensions
+    return scores, math.sqrt(variance / len(scores)) if scores else 0.
+
+
+def select_overlapping(sentences, dimensions, beams):
+    """Search candidate sequences with the same grouped null variance used in detection."""
+    if not sentences:
+        return Selection('Adjacent pairs / contrastive', [], [], [], 0., 0.)
+    directions = [item.direction if item is not None else None for item in sentences]
+    anchors = list(range(len(sentences)))
+    paths = [((), ())]
+    for position, item in enumerate(sentences):
+        alternatives = enumerate(item.candidates) if item is not None else [(0, None)]
+        alternatives = list(alternatives)
+        expanded = [(indexes + (index,), vectors + (vector,))
+                    for indexes, vectors in paths for index, vector in alternatives]
+        def rank(path):
+            scores, sd = grouped_scores(path[1], directions[:position + 1], anchors[:position + 1],
+                                        'contrastive', dimensions)
+            if scores and sd:
+                return sum(scores) / (sd * math.sqrt(len(scores)))
+            return math.sumprod(path[1][-1], directions[position]) if path[1][-1] is not None else 0.
+        paths = nlargest(beams, expanded, key=rank)
+    indexes, vectors = max(paths, key=rank)
+    originals = [item.original if item is not None else None for item in sentences]
+    original_scores, original_sd = grouped_scores(originals, directions, anchors, 'contrastive', dimensions)
+    scores, sd = grouped_scores(vectors, directions, anchors, 'contrastive', dimensions)
+    return Selection('Adjacent pairs / contrastive', list(indexes), original_scores, scores, original_sd, sd)

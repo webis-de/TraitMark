@@ -21,20 +21,20 @@ from openai import OpenAIError
 from .batch_tracking import cancel_current_batches
 from .bertscore import bertscore, bertscore_many
 from .detection import detection_statistics, render_detection
-from .document_batches import checkpointed, confirm_overwrite, register_many_commands
+from .document_batches import checkpointed, confirm_overwrite, register_many_commands, validate_pairing
 from .lsh import SemanticLSH, metadata as lsh_metadata
 from .paraphrasing import generate_paraphrases
 from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, describe_api_error, embed_vectors, read_api_key
 from .reporting import report_embedding
 from .rewrites import align_candidates, choose_lsh_rewrites, choose_rewrites, read_sentences, replenish_candidates
-from .scoring import random_direction, score_vectors
+from .scoring import grouped_scores, random_direction, score_vectors
 from . import semstamp
 
 
-def observation_count(sentence_count: int, method: str, lsh: bool) -> int:
+def observation_count(sentence_count: int, method: str, lsh: bool, pairing: str | None = None) -> int:
     if method == 'ordinary':
         return sentence_count
-    return max(0, sentence_count - 1) if lsh else sentence_count // 2
+    return max(0, sentence_count - 1) if lsh or pairing == 'overlapping' else sentence_count // 2
 
 
 def validate_alpha(_ctx: click.Context, _param: click.Parameter, value: float) -> float:
@@ -61,6 +61,8 @@ def text_options(command):
         click.option('--endpoint', help='API base URL. Defaults to OPENAI_BASE_URL or the OpenAI endpoint.'),
         click.option('-e', '--embedding-model', default=DEFAULT_EMBEDDING_MODEL, show_default=True,
                      help='Embedding model that supports the dimensions parameter.'),
+        click.option('--pairing', type=click.Choice(['non-overlapping', 'overlapping']), default=None,
+                     help='Contrastive sentence pairing (default: overlapping with --lsh, otherwise non-overlapping).'),
         click.option('--one-sided', is_flag=True,
                      help='Embed in the positive direction and use one-sided blind detection.'),
         click.option('--lsh', is_flag=True,
@@ -171,19 +173,21 @@ def embed(
         semstamp_margin: float = .002,
         prepared=None,
         cancel: bool = False,
+        pairing: str | None = None,
 ) -> dict:
     '''Watermark INPUT_FILE and report the change in scores.'''
     if cancel:
         cancel_current_batches(api_key_file, endpoint, batch)
         return
 
+    validate_pairing(method, lsh, pairing)
     text, spans = read_sentences(input_file, language)
     if method == 'semstamp' and lsh:
         raise click.UsageError('--lsh cannot be combined with --method semstamp.')
     if batch and max_candidate_sets > 1:
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
 
-    unpaired = not lsh and method == 'contrastive' and len(spans) % 2 == 1
+    unpaired = not lsh and pairing != 'overlapping' and method == 'contrastive' and len(spans) % 2 == 1
     scored_spans = spans[:-1] if unpaired else spans
     sentences = [span.sent.strip() for span in scored_spans]
     api_key = read_api_key(api_key_file)
@@ -239,7 +243,7 @@ def embed(
     else:
         rendered, selection = choose_rewrites(
             text, spans, embedded, paraphrases, method, dimensions, language, one_sided=one_sided,
-            beams=beams,
+            beams=beams, pairing=pairing or 'non-overlapping',
         )
     try:
         with click.open_file(output_file.absolute(), 'w',
@@ -251,10 +255,11 @@ def embed(
     if method == 'semstamp':
         return statistics
 
-    observations = observation_count(len(sentences), method, lsh)
+    observations = observation_count(len(sentences), method, lsh, pairing)
     result = report_embedding(selection, unpaired, method, seed, alpha, one_sided=one_sided,
                               skipped=observations - len(selection.original_scores),
-                              lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin)
+                              lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
+                              overlapping=pairing == 'overlapping' and method == 'contrastive')
     return result
 
 
@@ -284,6 +289,7 @@ def detect(
         prepared=None,
         cancel: bool = False,
         output_file: Path | None = None,
+        pairing: str | None = None,
 ) -> dict:
     '''Measure watermark alignment in INPUT_FILE.'''
     if batch and output_file is None and prepared is None:
@@ -292,6 +298,7 @@ def detect(
         cancel_current_batches(api_key_file, endpoint, batch)
         return
 
+    validate_pairing(method, lsh, pairing)
     _, spans = read_sentences(input_file, language)
     if output_file is not None:
         if output_file.resolve() == input_file.resolve() or (api_key_file and
@@ -309,7 +316,7 @@ def detect(
             click.echo(report, nl=False)
     if method == 'semstamp' and lsh:
         raise click.UsageError('--lsh cannot be combined with --method semstamp.')
-    unpaired = not lsh and method == 'contrastive' and len(spans) % 2 == 1
+    unpaired = not lsh and pairing != 'overlapping' and method == 'contrastive' and len(spans) % 2 == 1
 
     if unpaired:
         spans.pop()
@@ -348,14 +355,20 @@ def detect(
     else:
         rng = random.Random(seed)
         directions = (random_direction(rng, dimensions) for _ in sentences)
-        scores, null_sd = score_vectors(vectors, directions, method, dimensions)
+        if pairing == 'overlapping' and method == 'contrastive':
+            directions = list(directions)
+            scores, null_sd = grouped_scores(vectors, directions, list(range(len(vectors))), method, dimensions)
+        else:
+            scores, null_sd = score_vectors(vectors, directions, method, dimensions)
 
     statistics = detection_statistics(scores, null_sd, method, seed, alpha, unpaired, one_sided=one_sided)
     statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
     if lsh:
         statistics.update(lsh_metadata(lsh_bits, lsh_margin, method))
+    elif pairing == 'overlapping' and method == 'contrastive':
+        statistics.update(score_unit='adjacent pair', pairing='overlapping')
 
-    observations = observation_count(len(sentences), method, lsh)
+    observations = observation_count(len(sentences), method, lsh, pairing)
     if len(scores) != observations:
         statistics['unavailable_score_count'] = observations - len(scores)
     output_report(render_detection(statistics))

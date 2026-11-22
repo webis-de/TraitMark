@@ -6,6 +6,9 @@ the original text.
 
 The default method scores consecutive sentence pairs (`contrastive`). The alternative scores individual sentences
 (`ordinary`). Rewriting preserves sentence boundaries and whitespace between sentences.
+Use `--pairing overlapping` with contrastive embedding and detection to score every adjacent pair.
+The default without LSH is `--pairing non-overlapping`. Overlapping scores share key vectors and the
+detector accounts for their covariance in its null variance. Its p-value remains a normal approximation.
 
 ## Getting started
 

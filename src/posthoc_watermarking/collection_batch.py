@@ -30,7 +30,7 @@ def prepare_collection(command, documents, options):
                 _, spans = read_sentences(path, options['language'])
                 if method == 'semstamp' and len(spans) < 2:
                     raise click.ClickException('SemStamp requires at least two sentences.')
-                if not options['lsh'] and method == 'contrastive' and len(spans) % 2:
+                if not options['lsh'] and options.get('pairing') != 'overlapping' and method == 'contrastive' and len(spans) % 2:
                     spans.pop()
                 groups.append([span.sent.strip() for span in spans])
             except click.ClickException as exc:

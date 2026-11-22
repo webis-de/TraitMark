@@ -16,10 +16,11 @@ import hashlib
 import hmac
 import math
 import random
-from collections import defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
 from heapq import nlargest
+
+from .scoring import grouped_scores
 
 
 @dataclass
@@ -104,31 +105,7 @@ class SemanticLSH:
         coefficients for each hash before computing variance to account for collisions and overlapping edges.
         '''
         anchors, directions = self.chain(vectors)
-        coefficients = defaultdict(lambda: [0.] * self.dimensions)
-        scores = []
-        if method == 'ordinary':
-            for vector, anchor, direction in zip(vectors, anchors, directions, strict=True):
-                if vector is None or direction is None:
-                    continue
-                scores.append(math.sumprod(vector, direction))
-                for j, value in enumerate(vector):
-                    coefficients[anchor][j] += value
-        else:
-            # Overlapping adjacent edges avoid a permanent pairing-parity shift after edits.
-            for i in range(1, len(vectors)):
-                if any(item is None for item in (vectors[i - 1], vectors[i], directions[i - 1], directions[i])):
-                    continue
-                delta = [a - b for a, b in zip(vectors[i - 1], vectors[i], strict=True)]
-                direction = [a - b for a, b in zip(directions[i - 1], directions[i], strict=True)]
-                scores.append(math.sumprod(delta, direction))
-                for j, value in enumerate(delta):
-                    coefficients[anchors[i - 1]][j] += value
-                    coefficients[anchors[i]][j] -= value
-
-        variance_sum = sum(math.sumprod(value, value) for value in coefficients.values()) / self.dimensions
-        # Effective per-observation SD: the existing detector divides this by sqrt(count).
-        null_sd = math.sqrt(variance_sum / len(scores)) if scores else 0.
-        return scores, null_sd
+        return grouped_scores(vectors, directions, anchors, method, self.dimensions)
 
     def _greedy_select(self, originals, candidates, method: str, sign: int):
         chosen, indexes = [], []

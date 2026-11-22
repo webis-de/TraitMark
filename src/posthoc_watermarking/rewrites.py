@@ -25,7 +25,7 @@ from pysbd.utils import TextSpan
 from .lsh import SemanticLSH
 from .paraphrasing import generate_paraphrases
 from .provider import embed_vectors
-from .scoring import Selection, Sentence, select_contrastive, select_ordinary
+from .scoring import Selection, Sentence, select_contrastive, select_ordinary, select_overlapping
 
 
 def sentence_spans(segmenter: pysbd.Segmenter, text: str) -> list[TextSpan]:
@@ -76,6 +76,7 @@ def choose_rewrites(
         language: str,
         one_sided: bool = False,
         beams: int = 16,
+        pairing: str = 'non-overlapping',
 ) -> tuple[str, Selection]:
     if not one_sided:
         choices = []
@@ -85,7 +86,7 @@ def choose_rewrites(
                       if item is not None else None for item in embedded]
             rendered, selection = choose_rewrites(
                 text, spans, branch, [list(items) for items in paraphrases], method, dimensions, language,
-                one_sided=True, beams=beams,
+                one_sided=True, beams=beams, pairing=pairing,
             )
             selection.original_scores = [sign * value for value in selection.original_scores]
             selection.rewritten_scores = [sign * value for value in selection.rewritten_scores]
@@ -103,7 +104,7 @@ def choose_rewrites(
     originals = [span.sent.strip() for span in spans]
     available = {index: sentence for index, sentence in enumerate(embedded) if sentence is not None}
 
-    if method != 'ordinary':
+    if method != 'ordinary' and pairing != 'overlapping':
         # Skip each incomplete pair in place, keeping the original pairing for later sentences.
         available = {index: sentence for index, sentence in available.items() if (index ^ 1) in available}
 
@@ -116,10 +117,13 @@ def choose_rewrites(
     while True:
         if method == 'ordinary':
             selection = select_ordinary(scored, dimensions)
+        elif pairing == 'overlapping':
+            selection = select_overlapping(embedded, dimensions, beams)
         else:
             selection = select_contrastive(scored, dimensions, beams=beams)
 
-        selected = dict(zip(available, selection.indexes, strict=True))
+        selected = (dict(enumerate(selection.indexes)) if pairing == 'overlapping' and method != 'ordinary'
+                    else dict(zip(available, selection.indexes, strict=True)))
         selection.indexes = [selected.get(index, 0) for index in range(len(embedded))]
         rewrites = [
             candidates[index]

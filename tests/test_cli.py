@@ -36,6 +36,34 @@ class CliTests(unittest.TestCase):
             args.append(str(self.output if output is None else output))
         return self.runner.invoke(c.main, [*args, *options], input=input)
 
+    def test_overlapping_pairing_embed_detect_roundtrip(self):
+        def embeddings(client, texts, *args, **kwargs):
+            return [(1., 0.) if 'cat' in text else (0., 1.) if 'dog' in text else (-1., 0.)
+                    for text in texts]
+        with patch.object(c, 'api_client', return_value=nullcontext(None)), \
+                patch.object(c, 'generate_paraphrases', side_effect=lambda client, texts, *a, **kw: [[x] for x in texts]), \
+                patch.object(c, 'embed_vectors', side_effect=embeddings):
+            embedded = self.invoke('embed', '--pairing', 'overlapping', '-c', '1')
+            self.assertEqual(embedded.exit_code, 0, embedded.output)
+            detected = self.runner.invoke(c.main, ['detect', str(self.output), '-d', '2', '--pairing', 'overlapping'])
+        self.assertEqual(detected.exit_code, 0, detected.output)
+        self.assertIn('Scored adjacent pair count = 2', detected.output)
+        self.assertIn('dependent overlapping pair scores', embedded.output)
+        for prefix in ('Z-score =', 'Two-sided p-value'):
+            line = next(line for line in detected.output.splitlines() if line.startswith(prefix))
+            self.assertIn(line, embedded.output)
+
+    def test_lsh_rejects_non_overlapping_pairing(self):
+        for command in ('embed', 'detect'):
+            result = self.invoke(command, '--lsh', '--pairing', 'non-overlapping')
+            self.assertIn('--lsh requires overlapping', result.output)
+
+    def test_pairing_requires_contrastive_method(self):
+        for command in ('embed', 'detect'):
+            for method in ('ordinary', 'semstamp'):
+                result = self.invoke(command, '--method', method, '--pairing', 'overlapping')
+                self.assertIn('--pairing requires --method contrastive', result.output)
+
     def test_reading_sentence_and_key_files(self):
         self.source.write_bytes(b'\xef\xbb\xbfFirst.\r\nSecond.')
         text, spans = rewrites.read_sentences(self.source, 'en')
