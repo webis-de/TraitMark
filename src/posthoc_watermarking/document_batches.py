@@ -159,24 +159,24 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
     click.echo(f'Documents processed = {len(statistics)}')
     click.echo(f'Documents with an unpaired sentence copied = '
                f'{sum(item['unpaired_sentence_copied'] for item in statistics)}')
-    paired = [item['paired_comparison'] for item in statistics if item['paired_comparison'] is not None]
-    tested = [item for item in paired if item['p_value'] is not None]
-    rejected = sum(item['rejected'] for item in tested)
-    dependent = any(item['blind_detection'].get('lsh', False) for item in statistics)
-    if dependent:
-        click.echo('\nPaired improvement summary (descriptive, dependent LSH scores)')
-    else:
+    dependent = any(item['blind_detection'].get('lsh', False) or
+                    (method == 'contrastive' and item['blind_detection'].get('score_unit') == 'adjacent pair')
+                    for item in statistics)
+    if not dependent:
+        paired = [item['paired_comparison'] for item in statistics if item['paired_comparison'] is not None]
+        tested = [item for item in paired if item['p_value'] is not None]
+        rejected = sum(item['rejected'] for item in tested)
         click.echo(f'\nPaired improvement summary (two-sided t-test, alpha = {alpha})')
-    click.echo(f'Documents with estimable tests = {len(tested)}')
-    click.echo(f'Documents without an estimable test = {len(statistics) - len(tested)}')
-    rate = f'{rejected / len(tested):.1%}' if tested else 'n/a'
-    click.echo(f'Null hypotheses rejected = {rejected}/{len(tested)} ({rate})')
-    click.echo(f'Null hypotheses not rejected = {len(tested) - rejected}')
-    rows = [{**item, **(item['paired_comparison'] or {})} for item in statistics]
-    if any(row.get('original_mean') is not None for row in rows):
-        report_statistic_table(rows, (('original_mean', 'Original mean'), ('rewritten_mean', 'Rewrite mean'),
-                                      ('mean_delta', 'Mean delta'), ('d_z', 'Paired effect'),
-                                      ('p_value', 'Paired p-value')))
+        click.echo(f'Documents with estimable tests = {len(tested)}')
+        click.echo(f'Documents without an estimable test = {len(statistics) - len(tested)}')
+        rate = f'{rejected / len(tested):.1%}' if tested else 'n/a'
+        click.echo(f'Null hypotheses rejected = {rejected}/{len(tested)} ({rate})')
+        click.echo(f'Null hypotheses not rejected = {len(tested) - rejected}')
+        rows = [{**item, **(item['paired_comparison'] or {})} for item in statistics]
+        if any(row.get('original_mean') is not None for row in rows):
+            report_statistic_table(rows, (('original_mean', 'Original mean'), ('rewritten_mean', 'Rewrite mean'),
+                                          ('mean_delta', 'Mean delta'), ('d_z', 'Paired effect'),
+                                          ('p_value', 'Paired p-value')))
     report_detection_summary([item['blind_detection'] for item in statistics], method, alpha,
                              title='Blind detection summary', one_sided=one_sided)
 

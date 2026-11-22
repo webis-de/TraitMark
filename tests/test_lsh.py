@@ -159,6 +159,9 @@ class LSHCommandTests(unittest.TestCase):
                             embedded = CliRunner().invoke(c.main, embed_args + args + ['-c', '2'])
                             self.assertEqual(embedded.exit_code, 0, embedded.output)
                             self.assertIn('dependent LSH scores', embedded.output)
+                            if many:
+                                self.assertNotIn('Paired improvement summary', embedded.output)
+                                self.assertIn('Blind detection summary', embedded.output)
                             self.assertNotIn('Required sentences', embedded.output)
                             self.assertFalse(report.call_args.args[1])
                             reports = root / 'reports.jsonl'
