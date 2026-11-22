@@ -78,19 +78,41 @@ def has_batches():
 def cancel_current_batches(api_key_file, endpoint, batch):
     if not batch:
         raise click.UsageError('--cancel requires --batch.')
-    cancel_batches(tracking_path(), api_key_file, endpoint, invocation_id())
+    path = tracking_path()
+    if not cancel_batches(path, api_key_file, endpoint, invocation_id()):
+        discard_empty_checkpoint(path)
+
+
+def discard_empty_checkpoint(path):
+    """Remove an interrupted checkpoint only when it belongs to this command and has no work."""
+    if path is None or not path.exists():
+        return
+
+    from .document_batches import lock_checkpoint, remove_checkpoint
+
+    try:
+        with lock_checkpoint(path):
+            with closing(sqlite3.connect(path)) as db:
+                saved = db.execute('SELECT invocation FROM batch_identity').fetchone()
+                results = db.execute('SELECT 1 FROM results LIMIT 1').fetchone()
+                batches = db.execute('SELECT 1 FROM api_batches LIMIT 1').fetchone()
+            if saved and saved[0] == invocation_id() and not results and not batches:
+                remove_checkpoint(path)
+                click.echo('Removed empty checkpoint. No API batch had been submitted.')
+    except click.ClickException:
+        click.echo('The checkpoint is in use. No submitted batch was found for this command.')
 
 
 def cancel_batches(path, api_key_file, endpoint, invocation=None):
     with connect(path, create=False) as db:
         if db is None:
             click.echo('No submitted batches found for this command.')
-            return
+            return False
         rows = (db.execute('SELECT id FROM api_batches WHERE invocation = ?', (invocation,)).fetchall()
                 if invocation else db.execute('SELECT id FROM api_batches').fetchall())
         if not rows:
             click.echo('No submitted batches found for this command.')
-            return
+            return False
         from .provider import api_client, describe_api_error, read_api_key
         try:
             with api_client(read_api_key(api_key_file), endpoint) as client:
@@ -103,3 +125,4 @@ def cancel_batches(path, api_key_file, endpoint, invocation=None):
                         click.echo(f'Batch {batch_id}: {batch.status}.')
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
+        return True

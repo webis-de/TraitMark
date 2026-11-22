@@ -255,9 +255,12 @@ def prepare_checkpoint(db, signature, targets, output, yes, options=None):
         db.commit()
 
     if options and options.get('batch', False):
-        from .batch_tracking import tracking_path
+        from .batch_tracking import invocation_id, tracking_path
         path = tracking_path()
         if path is not None:
+            db.execute('CREATE TABLE IF NOT EXISTS batch_identity (invocation TEXT NOT NULL)')
+            db.execute('DELETE FROM batch_identity')
+            db.execute('INSERT INTO batch_identity VALUES (?)', (invocation_id(),))
             db.execute('DELETE FROM batch_session')
             db.execute('INSERT INTO batch_session VALUES (?, ?, ?)',
                        (str(path), str(options['api_key_file']) if options.get('api_key_file') else None,

@@ -91,6 +91,29 @@ class BatchTrackingTests(unittest.TestCase):
             self.assertEqual(documents, [('one.txt', 'First. Second.')])
             self.assertEqual(targets, [output])
 
+    def test_cancel_removes_matching_checkpoint_before_submission(self):
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            for command in ('detect', 'detect-many'):
+                source = Path(f'input-{command}')
+                source.write_text('First. Second.' if command == 'detect' else
+                                  '{"id":"one","text":"First. Second."}\n')
+                output = f'output-{command}'
+                args = [command, str(source), output, '--batch']
+                target, attribute = ((cli, 'read_sentences') if command == 'detect'
+                                     else (collection_batch, 'prepare_collection'))
+                with patch.object(target, attribute, side_effect=KeyboardInterrupt()):
+                    self.assertNotEqual(runner.invoke(cli.main, args).exit_code, 0)
+                state = Path(f'.~{output}.detect-batch.sqlite3')
+                self.assertTrue(state.exists())
+                different = runner.invoke(cli.main, args + ['--seed', '99', '--cancel'])
+                self.assertEqual(different.exit_code, 0, different.output)
+                self.assertTrue(state.exists())
+                result = runner.invoke(cli.main, args + ['--cancel'])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertIn('Removed empty checkpoint', result.output)
+                self.assertFalse(state.exists())
+
     def test_cancel_can_access_sidecar_while_checkpoint_is_locked(self):
         runner = CliRunner()
         with runner.isolated_filesystem():
