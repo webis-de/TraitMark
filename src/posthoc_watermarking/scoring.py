@@ -58,6 +58,7 @@ class Selection:
     rewritten_scores: list[float]
     null_sd: float
     rewrite_null_sd: float
+    boundary_skipped: int = 0
 
 
 def select_ordinary(sentences: list[Sentence], dimensions: int) -> Selection:

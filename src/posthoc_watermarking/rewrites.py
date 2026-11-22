@@ -98,7 +98,9 @@ def choose_rewrites(
                 return -math.inf
             return abs(fmean(selection.rewritten_scores)) / selection.rewrite_null_sd
 
-        return max(choices, key=strength)
+        rendered, selection = max(choices, key=strength)
+        selection.boundary_skipped = sum(choice.boundary_skipped for _, choice in choices)
+        return rendered, selection
 
     segmenter = pysbd.Segmenter(language=language, char_span=True)
     originals = [span.sent.strip() for span in spans]
@@ -138,8 +140,7 @@ def choose_rewrites(
             rendered, expected, actual = text, [], []
 
         if actual == expected:
-            if discarded:
-                click.echo(f'Skipped {discarded} candidates to preserve sentence boundaries.', err=True)
+            selection.boundary_skipped = discarded
             return rendered, selection
 
         rewrite_indexes_to_reselect = reselect_boundary_rewrites(changed, expected, actual)
@@ -205,8 +206,7 @@ def choose_lsh_rewrites(
                 discarded += 1
 
     _, rendered, selection, fallback, discarded = max(choices, key=lambda item: item[0])
-    if discarded:
-        click.echo(f'Skipped {discarded} candidates to preserve sentence boundaries.', err=True)
+    selection.boundary_skipped = sum(choice[4] for choice in choices)
     if fallback:
         click.echo(f'Used {fallback} original sentences because no candidates passed the LSH margin.', err=True)
 

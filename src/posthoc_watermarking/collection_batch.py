@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 
 import click
 from openai import OpenAIError
+from tqdm import tqdm
 
 from .paraphrasing import generate_paraphrases
 from .provider import api_client, describe_api_error, embed_vectors, read_api_key
@@ -58,7 +59,8 @@ def prepare_collection(command, documents, options):
 
     results = {}
     candidate_iter = iter(candidates or [])
-    for (key, _), group in zip(documents, groups, strict=True):
+    groups_by_document = zip(documents, groups, strict=True)
+    for (key, _), group in tqdm(groups_by_document, total=len(documents), desc='Preparing', unit='document'):
         if command == 'detect':
             results[key] = list(islice(vectors, len(group)))
             continue

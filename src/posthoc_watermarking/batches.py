@@ -206,7 +206,9 @@ def run_batches[T](
             files = (output_file_id(batch, stage),)
         else:
             files = (batch.output_file_id, batch.error_file_id)
-        for record in read_batch_records(client, files):
+        records = tqdm(read_batch_records(client, files), total=len(batch_ids[batch.id]),
+                       desc=f'Reading {stage.lower()} results', unit='request')
+        for record in records:
             custom_id = record['custom_id']
             if custom_id not in expected or custom_id in results or custom_id in failures:
                 raise ValueError(f'Batch {batch.id} returned an unexpected or duplicate ID {custom_id}.')
