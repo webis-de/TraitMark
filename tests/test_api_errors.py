@@ -6,7 +6,7 @@ except ImportError:
     import httpx
 from openai import NotFoundError
 
-from posthoc_watermarking.api_errors import describe_api_error
+from posthoc_watermarking.provider import describe_api_error
 
 
 class ApiErrorTests(unittest.TestCase):

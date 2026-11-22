@@ -69,8 +69,6 @@ def compare(scorer, pairs, batch_size):
 def bertscore(reference, candidate, model, device, batch_size):
     """Score CANDIDATE against REFERENCE, both text files."""
     ref_text, candidate_text = reference.read_text(), candidate.read_text()
-    if not ref_text.strip() or not candidate_text.strip():
-        raise click.ClickException('Both input texts must be nonempty.')
     pairs = sentence_pairs(ref_text, candidate_text)
     scorer = load_scorer(model, device, batch_size)
     precision, recall, f1 = compare(scorer, pairs, batch_size)
@@ -94,8 +92,6 @@ def bertscore_many(reference, candidate, output, yes, model, device, batch_size)
     candidates = read_documents(candidate)
     ref_by_id = {(type(key), key): text for key, text in references}
     candidate_by_id = {(type(key), key): text for key, text in candidates}
-    if not references or not candidates:
-        raise click.ClickException('Both input collections must contain documents.')
     matched = ref_by_id.keys() & candidate_by_id.keys()
     if not matched:
         raise click.ClickException('Input collections have no matching document IDs.')

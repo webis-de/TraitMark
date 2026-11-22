@@ -19,7 +19,7 @@ from queue import Empty, Queue
 from threading import Event, Thread
 
 from openai import APIStatusError, OpenAI, OpenAIError
-from .api_errors import describe_api_error
+from .provider import describe_api_error
 from tqdm import tqdm
 
 from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, is_content_rejection, run_batches

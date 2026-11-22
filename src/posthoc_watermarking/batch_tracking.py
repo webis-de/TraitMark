@@ -10,8 +10,6 @@ from pathlib import Path
 import click
 from openai import OpenAIError
 
-from .api_errors import describe_api_error
-
 
 def invocation_id():
     context = click.get_current_context(silent=True)
@@ -93,7 +91,7 @@ def cancel_batches(path, api_key_file, endpoint, invocation=None):
         if not rows:
             click.echo('No submitted batches found for this command.')
             return
-        from .provider import api_client, read_api_key
+        from .provider import api_client, describe_api_error, read_api_key
         try:
             with api_client(read_api_key(api_key_file), endpoint) as client:
                 for (batch_id,) in rows:

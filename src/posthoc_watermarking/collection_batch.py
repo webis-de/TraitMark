@@ -8,9 +8,8 @@ from tempfile import TemporaryDirectory
 import click
 from openai import OpenAIError
 
-from .api_errors import describe_api_error
 from .paraphrasing import generate_paraphrases
-from .provider import api_client, embed_vectors, read_api_key
+from .provider import api_client, describe_api_error, embed_vectors, read_api_key
 from .rewrites import align_candidates, read_sentences
 from .scoring import random_direction
 

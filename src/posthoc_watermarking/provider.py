@@ -21,7 +21,6 @@ import click
 from openai import APIStatusError, DefaultHttpxClient, OpenAI, OpenAIError
 from tqdm import tqdm
 
-from .api_errors import describe_api_error
 from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, is_content_rejection, run_batches
 from .scoring import Vector, unit
 
@@ -29,6 +28,27 @@ DEFAULT_MODEL = 'gpt-6-luna'
 DEFAULT_EMBEDDING_MODEL = 'text-embedding-3-small'
 EMBEDDING_BATCH_SIZE = 32
 
+
+
+def describe_api_error(exc: Exception) -> str:
+    if not isinstance(exc, APIStatusError):
+        return str(exc)
+
+    request = exc.response.request
+    url = request.url
+    endpoint = f'{url.scheme}://{url.host}'
+    if url.port:
+        endpoint += f':{url.port}'
+    endpoint += url.path
+    message = f'API request {request.method} {endpoint} failed with HTTP {exc.status_code}'
+    detail = exc.response.text.strip()
+    if detail:
+        message += f': {detail[:1000]}'
+    if exc.status_code == 404:
+        message += '. Check the endpoint URL and whether the provider supports this API route.'
+        if url.path.rstrip('/').endswith(('/files', '/batches')):
+            message += ' This provider may not support the Batch API. Remove --batch to use immediate requests.'
+    return message
 
 def read_api_key(api_key_file: Path | None) -> str | None:
     if api_key_file is None:

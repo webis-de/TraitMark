@@ -18,15 +18,13 @@ from pathlib import Path
 import click
 from openai import OpenAIError
 
-from .api_errors import describe_api_error
 from .batch_tracking import cancel_current_batches
-from .single_checkpoint import checkpointed
 from .bertscore import bertscore, bertscore_many
 from .detection import detection_statistics, render_detection
-from .document_batches import confirm_overwrite, register_many_commands
+from .document_batches import checkpointed, confirm_overwrite, register_many_commands
 from .lsh import SemanticLSH, metadata as lsh_metadata
 from .paraphrasing import generate_paraphrases
-from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, embed_vectors, read_api_key
+from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, describe_api_error, embed_vectors, read_api_key
 from .reporting import report_embedding
 from .rewrites import align_candidates, choose_lsh_rewrites, choose_rewrites, read_sentences, replenish_candidates
 from .scoring import random_direction, score_vectors

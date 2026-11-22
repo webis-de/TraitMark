@@ -295,7 +295,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
             beams, threshold, device, yes, n_jobs=10, max_output_tokens=None, candidates=10):
     from contextlib import ExitStack
     from openai import OpenAIError
-    from .provider import api_client, read_api_key
+    from .provider import api_client, describe_api_error, read_api_key
     from .document_batches import atomic_text, confirm_overwrite, read_documents, read_jsonl_records
 
     source, output = source.resolve(), output.resolve()
@@ -390,7 +390,6 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
                         stream.write(rewritten)
 
     except (OSError, UnicodeError, ValueError, RuntimeError, OpenAIError) as exc:
-        from .api_errors import describe_api_error
         raise click.ClickException(describe_api_error(exc)) from exc
 
 
