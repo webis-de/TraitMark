@@ -431,9 +431,18 @@ def summarize_collection(db, operation, options):
     summarize(statistics, options['method'], options['alpha'], one_sided=options.get('one_sided', False))
 
 
+def validate_pairing(method, lsh, pairing):
+    if pairing is not None and method != 'contrastive':
+        raise click.UsageError('--pairing requires --method contrastive.')
+    if lsh and method == 'contrastive' and pairing == 'non-overlapping':
+        raise click.UsageError('--lsh requires overlapping contrastive pairs.')
+
+
 def run_collection(command: click.Command, source: Path, output: Path | None, options: dict) -> None:
     options = options.copy()
     yes = options.pop('yes', False)
+
+    validate_pairing(options.get('method'), options.get('lsh'), options.get('pairing'))
 
     if options.get('batch') and output is None:
         raise click.UsageError('--batch requires an output file.')

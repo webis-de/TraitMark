@@ -52,6 +52,21 @@ class CollectionBatchTests(unittest.TestCase):
         with scores.open() as stream:
             self.assertEqual([row['id'] for row in csv.DictReader(stream)], ['first', 'second'])
 
+    def test_overlapping_batch_keeps_odd_final_sentence(self):
+        self.source.write_text(json.dumps({'id': 'one', 'text': 'First. Second. Third.'}) + '\n')
+        output = self.root / 'scores.csv'
+        with patch.object(collection_batch, 'api_client', return_value=nullcontext(None)), \
+                patch.object(collection_batch, 'embed_vectors', return_value=[(1., 0.), (0., 1.), (-1., 0.)]) as embed:
+            result = self.runner.invoke(cli.main, ['detect-many', str(self.source), str(output), '--batch',
+                                                  '--pairing', 'overlapping', '-d', '2'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(len(embed.call_args.args[1]), 3)
+        with output.open() as stream:
+            row = next(csv.DictReader(stream))
+        self.assertEqual(row['score_unit'], 'adjacent pair')
+        self.assertEqual(row['count'], '2')
+        self.assertEqual(row['unpaired_sentence_excluded'], 'False')
+
     def test_rejects_adaptive_batch_before_output_or_requests(self):
         output = self.root / 'output.jsonl'
         with patch.object(collection_batch, 'api_client') as client:

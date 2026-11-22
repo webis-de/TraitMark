@@ -79,6 +79,8 @@ def complete_detection_statistics(values: dict | None, options: dict) -> dict:
     statistics.update(values or {})
     statistics['score_unit'] = ('transition' if statistics['method'] == 'semstamp' else
                                 'sentence' if statistics['method'] == 'ordinary' else 'pair')
+    if statistics['method'] == 'contrastive' and options.get('pairing') == 'overlapping':
+        statistics.update(score_unit='adjacent pair', pairing='overlapping')
     if statistics.get('lsh', options.get('lsh', False)):
         statistics.update(lsh_metadata(
             statistics.get('lsh_bits', options.get('lsh_bits', 3)),
