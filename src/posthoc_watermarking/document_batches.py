@@ -144,7 +144,13 @@ def report_detection_summary(statistics: list[dict | None], method: str, alpha: 
     click.echo(f'Null hypotheses rejected = {rejected}/{len(tested)} ({rate})')
     click.echo(f'Null hypotheses not rejected = {len(tested) - rejected}')
     if scored:
-        report_statistic_table(scored, (('mean_score', 'Mean score'), ('z_score', 'Z-score'), ('p_value', 'P-value')))
+        fields = [('mean_score', 'Mean score'), ('z_score', 'Z-score')]
+        if not one_sided:
+            scored = [{**item, 'abs_z_score': abs(item['z_score']) if item.get('z_score') is not None else None}
+                      for item in scored]
+            fields.append(('abs_z_score', 'Absolute z-score'))
+        fields.append(('p_value', 'P-value'))
+        report_statistic_table(scored, fields)
 
 
 def report_embedding_summary(statistics: list[dict], method: str, alpha: float,

@@ -551,6 +551,10 @@ class DocumentBatchTests(unittest.TestCase):
         # These are per-document means [-1, 0, 1], rather than concatenated scores.
         score_row = next(line for line in summary.splitlines() if line.startswith('Mean score'))
         self.assertEqual([float(value) for value in score_row.split()[2:]], [0, 1, 0, -1, 1])
+        absolute_row = next(line for line in summary.splitlines() if line.startswith('Absolute z-score'))
+        values = [float(value) for value in absolute_row.split()[2:]]
+        self.assertAlmostEqual(values[0], 2 ** .5 / .1, places=4)
+        self.assertAlmostEqual(values[2], values[0])
         self.assertEqual(len(self.records(output)), 4)
         self.assertTrue(all('report' not in row and 'p_value' in row for row in self.records(output)))
 
