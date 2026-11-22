@@ -133,8 +133,8 @@ class TwoSidedTests(unittest.TestCase):
                                     record = next(csv.DictReader(stream))
                                 self.assertEqual(record['two_sided'], str(not one_sided))
                                 self.assertEqual(record['id'], 'doc')
-                                if not one_sided:
-                                    self.assertIn('Test alternative = two-sided', detected.output)
+                                if one_sided:
+                                    self.assertIn('Test alternative = one-sided', detected.output)
 
     def test_two_sided_power_accepts_negative_effect_and_uses_half_alpha(self):
         with patch.object(reporting, 'normal_sample_size_one_tail', return_value=10.) as estimate, \
@@ -183,10 +183,3 @@ class TwoSidedTests(unittest.TestCase):
                 self.assertTrue(all(row['two_sided'] == 'True' for row in csv.DictReader(stream)))
             self.assertIn('Null hypotheses rejected = 2/2 (100.0%)', result.output)
 
-    def test_saved_report_parser_recovers_two_sided_p_value(self):
-        from posthoc_watermarking.detection import detection_statistics_from_report
-        statistics = detection_statistics([-.3, -.5], .2, 'ordinary', 42, .01, one_sided=False)
-        recovered = detection_statistics_from_report(render_detection(statistics))
-        self.assertTrue(recovered['two_sided'])
-        self.assertLess(recovered['z_score'], 0)
-        self.assertAlmostEqual(recovered['p_value'], statistics['p_value'], places=7)

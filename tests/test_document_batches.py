@@ -18,6 +18,11 @@ def detection_result():
     return detection_statistics([.5, .5], 1., 'contrastive', 42, .01)
 
 
+def embedding_result():
+    return {'blind_detection': detection_result(), 'paired_comparison': None,
+            'original_mean': None, 'rewritten_mean': None, 'unpaired_sentence_copied': False}
+
+
 class DocumentBatchTests(unittest.TestCase):
     def setUp(self):
         self.temporary = TemporaryDirectory()
@@ -63,6 +68,7 @@ class DocumentBatchTests(unittest.TestCase):
                 raise KeyboardInterrupt()
             output_file.write_text('rewritten ' + text)
             click.echo('Stats')
+            return embedding_result()
 
         with patch.object(embed, 'callback', rewrite):
             result = self.invoke('embed-many', source, output)
@@ -317,6 +323,7 @@ class DocumentBatchTests(unittest.TestCase):
                     if output_file:
                         output_file.write_bytes(input_file.read_bytes())
                     click.echo('Report')
+                    return embedding_result() if output_file else detection_result()
                 with patch.object(command, 'callback', callback):
                     with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
                         result = self.invoke(operation + '-many', source, output)
@@ -416,6 +423,7 @@ class DocumentBatchTests(unittest.TestCase):
                         if output_file:
                             output_file.write_text('Rewritten.')
                         click.echo('Report')
+                        return embedding_result() if output_file else detection_result()
                     with patch.object(command, 'callback', callback):
                         result = self.invoke(operation + '-many', source, output)
                     self.assertEqual(result.exit_code, 0, result.output)
@@ -469,6 +477,7 @@ class DocumentBatchTests(unittest.TestCase):
                             if output_file:
                                 output_file.write_text('New.')
                             click.echo('New report')
+                            return embedding_result() if output_file else detection_result()
                         with patch.object(command, 'callback', callback) as callback:
                             result = self.invoke(operation + '-many', source, output, *flag, input=reply)
                         self.assertEqual(result.exit_code, 0, result.output)
@@ -565,35 +574,9 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertIn('Null hypotheses rejected = 2/2 (100.0%)', result.output)
         self.assertIn('Documents processed = 2', result.output)
 
-    def test_detection_summary_resumes_legacy_checkpoint(self):
-        from posthoc_watermarking.reporting import report_detection
-        source = self.write_jsonl([{'id': 'one', 'text': 'Text.'}])
-        output = self.root / 'results.jsonl'
-        def callback(method, seed, alpha, **options):
-            return report_detection([1, 1], .1, method, seed, alpha)
-        with patch.object(detect, 'callback', callback), \
-             patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
-            self.invoke('detect-many', source, output)
-        state = output.with_name('.~results.jsonl.detect-batch.sqlite3')
-        # Recreate the pre-statistics schema without changing the saved report or signature.
-        with sqlite3.connect(state) as db:
-            saved = json.loads(db.execute('SELECT statistics FROM results').fetchone()[0])
-            db.execute('UPDATE results SET report = ?', (render_detection(saved),))
-            db.execute('ALTER TABLE results RENAME TO previous_results')
-            db.execute('CREATE TABLE results (id TEXT PRIMARY KEY, text TEXT NOT NULL, report TEXT NOT NULL)')
-            db.execute('INSERT INTO results SELECT id, text, report FROM previous_results')
-            db.execute('DROP TABLE previous_results')
-        with patch.object(detect, 'callback') as callback:
-            result = self.invoke('detect-many', source, output)
-        self.assertEqual(result.exit_code, 0, result.output)
-        callback.assert_not_called()
-        self.assertIn('Null hypotheses rejected = 1/1 (100.0%)', result.output)
-        self.assertFalse(state.exists())
-
-    def test_summary_without_estimable_tests_and_legacy_zero_variance(self):
+    def test_summary_without_estimable_tests(self):
         import io
         from contextlib import redirect_stdout
-        from posthoc_watermarking.detection import detection_statistics_from_report
         from posthoc_watermarking.document_batches import report_detection_summary
         stream = io.StringIO()
         with redirect_stdout(stream):
@@ -601,15 +584,6 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertIn('Null hypotheses rejected = 0/0 (n/a)', stream.getvalue())
         self.assertIn('Documents without an estimable test = 2', stream.getvalue())
         self.assertNotIn('Per-document statistics', stream.getvalue())
-        statistics = detection_statistics_from_report('Scored sentence count = 2\nMean score = 0\n')
-        self.assertEqual(statistics['count'], 2)
-        self.assertEqual(statistics['mean_score'], 0.)
-        self.assertIsNone(statistics['p_value'])
-        stream = io.StringIO()
-        with redirect_stdout(stream):
-            report_detection_summary([statistics], 'ordinary', .05)
-        self.assertIn('Total scored sentence count = 2', stream.getvalue())
-        self.assertNotIn('P-value', stream.getvalue())
 
     def test_summary_rejection_uses_unrounded_p_values(self):
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('below', 'above')])
@@ -741,30 +715,6 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertEqual(summary.count('Null hypotheses rejected = 2/2 (100.0%)'), 2)
         self.assertIn('Total scored pair count = 6', summary)
 
-    def test_embedding_summary_restores_legacy_report_statistics(self):
-        from posthoc_watermarking.reporting import report_embedding
-        from posthoc_watermarking.scoring import Selection
-        source = self.write_jsonl([{'id': 'first', 'text': 'Text.'}])
-        output = self.root / 'watermarked.jsonl'
-        def callback(output_file, method, seed, alpha, **options):
-            output_file.write_text('Rewritten.')
-            selection = Selection('Contrast pair / contrastive', [], [-.1, -.2, -.3], [1., 1.1, 1.2], .1, .1)
-            return report_embedding(selection, False, method, seed, alpha)
-        with patch.object(embed, 'callback', callback), \
-             patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
-            self.invoke('embed-many', source, output)
-        state = output.with_name('.~watermarked.jsonl.embed-batch.sqlite3')
-        with sqlite3.connect(state) as db:
-            db.execute('UPDATE results SET statistics = NULL')
-        with patch.object(embed, 'callback') as processor:
-            result = self.invoke('embed-many', source, output)
-        self.assertEqual(result.exit_code, 0, result.output)
-        processor.assert_not_called()
-        summary = result.output.split('Embedding summary')[1]
-        self.assertEqual(summary.count('Null hypotheses rejected = 1/1 (100.0%)'), 2)
-        delta_row = next(line for line in summary.splitlines() if line.startswith('Mean delta'))
-        self.assertEqual(float(delta_row.split()[2]), 1.3)
-
     def test_embedding_summary_with_no_complete_pairs(self):
         source = self.root / 'texts'
         source.mkdir()
@@ -804,7 +754,7 @@ class DocumentBatchTests(unittest.TestCase):
                                 raise KeyboardInterrupt()
                             if output_file:
                                 output_file.write_text('Rewritten first')
-                            return detection_result() if operation == 'detect' else None
+                            return detection_result() if operation == 'detect' else embedding_result()
 
                         with patch.object(command, 'callback', first_run):
                             self.assertNotEqual(self.invoke(operation + '-many', source, output).exit_code, 0)
@@ -814,7 +764,7 @@ class DocumentBatchTests(unittest.TestCase):
                             processed.append(input_file.read_text())
                             if output_file:
                                 output_file.write_text('Rewritten ' + processed[-1])
-                            return detection_result() if operation == 'detect' else None
+                            return detection_result() if operation == 'detect' else embedding_result()
 
                         with patch.object(command, 'callback', side_effect=complete):
                             result = self.invoke(operation + '-many', source, output, input=reply)

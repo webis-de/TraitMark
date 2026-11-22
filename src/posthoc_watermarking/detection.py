@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import json
 import math
 from statistics import fmean, stdev
 
@@ -74,36 +73,6 @@ def render_detection(statistics: dict) -> str:
     return '\n'.join(lines) + '\n'
 
 
-def detection_statistics_from_report(report: str) -> dict | None:
-    '''Read legacy checkpoint reports that lack structured statistics.'''
-    fields = dict(line.split(' = ', 1) for line in report.splitlines() if ' = ' in line)
-    count = fields.get('Scored sentence count', fields.get('Scored pair count'))
-    if count is None:
-        return None
-
-    statistics = {'count': int(count), 'mean_score': float(fields['Mean score'])}
-    two_sided = 'Two-sided p-value (normal approximation)' in fields
-    statistics['two_sided'] = two_sided
-    alternative = 'Two-sided' if two_sided else 'One-sided'
-    for field, label in (('score_sd', 'Sample score SD'), ('null_mean_sd', 'Null SD of the mean'),
-                         ('z_score', 'Z-score'), ('p_value', f'{alternative} p-value (normal approximation)')):
-        statistics[field] = float(fields[label]) if fields.get(label, 'n/a') != 'n/a' else None
-
-    statistics['rejected'] = (fields['Reject the null hypothesis'] == 'yes'
-                              if 'Reject the null hypothesis' in fields else None)
-    statistics['unpaired_sentence_excluded'] = 'The final unpaired sentence was excluded from detection.' in report
-
-    if 'Method' in fields:
-        method, _, seed = fields['Method'].partition(', seed = ')
-        statistics['method'] = method
-        if seed:
-            statistics['seed'] = int(seed)
-
-    if 'Alpha' in fields:
-        statistics['alpha'] = float(fields['Alpha'])
-    return statistics
-
-
 def complete_detection_statistics(values: dict | None, options: dict) -> dict:
     statistics = detection_statistics([], 0., options['method'], options['seed'], options['alpha'],
                                       one_sided=options.get('one_sided', False))
@@ -115,17 +84,9 @@ def complete_detection_statistics(values: dict | None, options: dict) -> dict:
             statistics.get('lsh_bits', options.get('lsh_bits', 3)),
             statistics.get('lsh_margin', options.get('lsh_margin', .02)), statistics['method']))
 
-    if statistics['null_sd'] is None and statistics['null_mean_sd'] is not None and statistics['count']:
-        statistics['null_sd'] = statistics['null_mean_sd'] * math.sqrt(statistics['count'])
-
     for field in ('embedding_model', 'dimensions', 'language'):
         statistics[field] = options.get(field)
 
     return statistics
 
 
-def restore_detection_statistics(saved: str | None, report: str, options: dict) -> dict:
-    '''Fill fields missing from older checkpoints while retaining full-precision saved statistics.'''
-    statistics = detection_statistics_from_report(report) or {}
-    statistics.update(json.loads(saved) if saved is not None else {})
-    return complete_detection_statistics(statistics, options)

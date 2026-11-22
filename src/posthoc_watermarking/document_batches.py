@@ -26,7 +26,7 @@ from tempfile import TemporaryDirectory
 
 import click
 
-from .detection import complete_detection_statistics, render_detection, restore_detection_statistics
+from .detection import complete_detection_statistics, render_detection
 
 type DocumentId = str | int
 
@@ -129,33 +129,6 @@ def report_detection_summary(statistics: list[dict | None], method: str, alpha: 
         report_statistic_table(scored, (('mean_score', 'Mean score'), ('z_score', 'Z-score'), ('p_value', 'P-value')))
 
 
-def restore_embedding_statistics(saved: str | None, report: str, options: dict) -> dict:
-    if saved is not None:
-        return json.loads(saved)
-
-    # Older interrupted runs saved only the rendered embedding report.
-    fields = dict(line.split(' = ', 1) for line in report.splitlines() if ' = ' in line)
-    p_value = float(fields['Two-sided p-value']) if 'Two-sided p-value' in fields else None
-    paired = {
-        'mean_delta': None, 'd_z': float(fields['Standardized paired effect (d_z)'])
-        if 'Standardized paired effect (d_z)' in fields else None,
-        'p_value': p_value, 'rejected': fields.get('Reject equal mean scores') == 'yes'
-        if p_value is not None else None,
-    }
-    statistics = {
-        'blind_detection': restore_detection_statistics(None, report, options),
-        'paired_comparison': paired, 'original_mean': None, 'rewritten_mean': None,
-        'unpaired_sentence_copied': 'The final unpaired sentence was copied unchanged.' in report,
-    }
-    for line in report.splitlines():
-        if line.startswith(('Sentence / ordinary', 'Contrast pair / contrastive')):
-            values = line.split()[-8:]
-            statistics['original_mean'] = float(values[1])
-            statistics['rewritten_mean'] = float(values[3])
-            paired['mean_delta'] = float(values[5])
-    return statistics
-
-
 def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
                              one_sided: bool = False) -> None:
     click.echo('\nEmbedding summary')
@@ -237,9 +210,8 @@ def prepare_checkpoint(db, signature, targets, output, yes, options=None):
     db.execute('PRAGMA locking_mode=EXCLUSIVE')
     db.execute('CREATE TABLE IF NOT EXISTS metadata (signature TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS batch_session (path TEXT, api_key_file TEXT, endpoint TEXT)')
-    db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, text TEXT NOT NULL, report TEXT NOT NULL)')
-    if 'statistics' not in {row[1] for row in db.execute('PRAGMA table_info(results)')}:
-        db.execute('ALTER TABLE results ADD COLUMN statistics TEXT')
+    db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, text TEXT NOT NULL, '
+               'report TEXT NOT NULL, statistics TEXT NOT NULL)')
     saved = db.execute('SELECT signature FROM metadata').fetchone()
     restarting = saved is not None and saved[0] != signature
     if restarting:
@@ -293,17 +265,17 @@ def export_document(output, key, text):
     atomic_text(target, text)
 
 
-def detection_columns(db, options):
+def detection_columns(db):
     columns = []
     for saved, report in db.execute('SELECT statistics, report FROM results ORDER BY rowid'):
-        statistics = restore_detection_statistics(saved, report, options)
+        statistics = json.loads(saved)
         for field in ('id', *statistics):
             if field not in columns:
                 columns.append(field)
     return columns
 
 
-def restore_exports(db, documents, output, directory, operation, options):
+def restore_exports(db, documents, output, directory, operation):
     # Replay any results committed before an interrupted export.
     saved = {
         token: (text, report, statistics)
@@ -313,13 +285,13 @@ def restore_exports(db, documents, output, directory, operation, options):
         for token, (text, report, statistics) in saved.items():
             key = json.loads(token)
             if operation == 'detect':
-                detection = restore_detection_statistics(statistics, report, options)
+                detection = json.loads(statistics)
                 text = render_document_detection(key, detection)
             export_document(output, key, text)
         return set(saved)
 
     with click.open_file(output.absolute(), 'w', atomic=True) as stream:
-        columns = detection_columns(db, options) if operation == 'detect' else []
+        columns = detection_columns(db) if operation == 'detect' else []
         writer = csv.DictWriter(stream, fieldnames=columns, lineterminator='\n')
         if columns:
             writer.writeheader()
@@ -328,7 +300,7 @@ def restore_exports(db, documents, output, directory, operation, options):
             if token not in saved:
                 continue
             text, report, statistics = saved[token]
-            detection = restore_detection_statistics(statistics, report, options) if operation == 'detect' else None
+            detection = json.loads(statistics) if operation == 'detect' else None
             if operation == 'detect':
                 writer.writerow({'id': key, **detection})
             else:
@@ -356,7 +328,7 @@ def process_document(command, key, text, input_file, rewritten, options, prepare
 
 def process_pending(db, command, documents, done, output, directory, options):
     operation = command.name
-    columns = detection_columns(db, options) if operation == 'detect' else []
+    columns = detection_columns(db) if operation == 'detect' else []
     batch_mode = options.get('batch', False)
     pending = [(key, text) for key, text in documents if json.dumps(key) not in done]
     prepared = {}
@@ -388,8 +360,8 @@ def process_pending(db, command, documents, done, output, directory, options):
             if output is not None and not directory and operation == 'detect':
                 new_fields = [field for field in ('id', *statistics) if field not in columns]
                 if columns and new_fields:
-                    restore_exports(db, documents, output, directory, operation, options)
-                    columns = detection_columns(db, options)
+                    restore_exports(db, documents, output, directory, operation)
+                    columns = detection_columns(db)
                 else:
                     with output.open('a', newline='') as stream:
                         writer = csv.DictWriter(stream, fieldnames=columns or new_fields, lineterminator='\n')
@@ -430,11 +402,10 @@ def summarize_collection(db, operation, options):
         return
 
     if operation == 'detect':
-        restore, summarize = restore_detection_statistics, report_detection_summary
+        summarize = report_detection_summary
     else:
-        restore, summarize = restore_embedding_statistics, report_embedding_summary
-    statistics = [restore(saved, report, options)
-                  for saved, report in db.execute('SELECT statistics, report FROM results')]
+        summarize = report_embedding_summary
+    statistics = [json.loads(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
     summarize(statistics, options['method'], options['alpha'], one_sided=options.get('one_sided', False))
 
 
@@ -478,7 +449,7 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
 
     with closing(sqlite3.connect(state, timeout=0)) as db:
         prepare_checkpoint(db, signature, targets, output, yes, options)
-        done = restore_exports(db, documents, output, directory, operation, options)
+        done = restore_exports(db, documents, output, directory, operation)
         click.echo(f'{len(done)}/{len(documents)} documents already completed. Checkpoint: {state}', err=True)
         process_pending(db, command, documents, done, output, directory, options)
         summarize_collection(db, operation, options)
