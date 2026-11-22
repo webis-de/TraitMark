@@ -125,8 +125,6 @@ def embed_vectors(
             if request.input_count > 1:
                 return immediate(request, attempt)
 
-        click.echo(f'Embedding request {request.custom_id}: provider declined the content. '
-                   f'Skipping after {MAX_CONTENT_ATTEMPTS} attempts.', err=True)
         return [None]
 
     def recover(request: BatchRequest, failure: ValueError) -> list[Vector | None]:
@@ -136,11 +134,14 @@ def embed_vectors(
 
     if batch:
         results = run_batches(client, '/v1/embeddings', 'Embedding', requests, parse_embeddings, recover=recover)
-        return list(chain.from_iterable(results))
-
-    vectors = []
-    with tqdm(total=len(texts), desc='Embedding', unit='text') as progress:
-        for request in requests:
-            vectors.extend(immediate(request))
-            progress.update(request.input_count)
+        vectors = list(chain.from_iterable(results))
+    else:
+        vectors = []
+        with tqdm(total=len(texts), desc='Embedding', unit='text') as progress:
+            for request in requests:
+                vectors.extend(immediate(request))
+                progress.update(request.input_count)
+    skipped = sum(vector is None for vector in vectors)
+    if skipped:
+        click.echo(f'Embeddings skipped after provider content rejection = {skipped}', err=True)
     return vectors

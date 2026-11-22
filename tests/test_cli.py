@@ -299,7 +299,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(embeddings.call_args.args[1][:3],
                          ['The cat sleeps.', 'The cat sleeps.', 'The dog runs.'])
         self.assertEqual(client.responses.create.call_count, 4)
-        self.assertIn('Using the original sentence', result.output)
+        self.assertIn('original sentences retained after failed attempts = 1', result.output)
 
     def test_thinking_effort_option_is_forwarded_and_validated(self):
         for command in ('embed', 'embed-many'):

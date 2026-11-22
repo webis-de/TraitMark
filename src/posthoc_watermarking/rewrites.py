@@ -207,8 +207,7 @@ def choose_lsh_rewrites(
 
     _, rendered, selection, fallback, discarded = max(choices, key=lambda item: item[0])
     selection.boundary_skipped = sum(choice[4] for choice in choices)
-    if fallback:
-        click.echo(f'Used {fallback} original sentences because no candidates passed the LSH margin.', err=True)
+    selection.lsh_margin_fallbacks = fallback
 
     return rendered, selection
 

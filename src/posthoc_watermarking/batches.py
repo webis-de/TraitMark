@@ -60,16 +60,16 @@ class ContentRejected(ValueError):
 def is_content_rejection(details: APIStatusError | dict | None) -> bool:
     if isinstance(details, APIStatusError):
         return details.status_code in (400, 403, 422) and (
-            is_content_rejection(details.body)
-            or is_content_rejection({'code': details.code, 'type': details.type, 'message': str(details)})
+                is_content_rejection(details.body)
+                or is_content_rejection({'code': details.code, 'type': details.type, 'message': str(details)})
         )
     if not isinstance(details, dict):
         return False
     return (
-        any(str(details.get(key, '')).casefold() in CONTENT_REJECTION_CODES for key in ('code', 'type', 'reason'))
-        or any(phrase in str(details.get('message', '')).casefold() for phrase in CONTENT_REJECTION_MESSAGES)
-        or is_content_rejection(details.get('error'))
-        or is_content_rejection(details.get('incomplete_details'))
+            any(str(details.get(key, '')).casefold() in CONTENT_REJECTION_CODES for key in ('code', 'type', 'reason'))
+            or any(phrase in str(details.get('message', '')).casefold() for phrase in CONTENT_REJECTION_MESSAGES)
+            or is_content_rejection(details.get('error'))
+            or is_content_rejection(details.get('incomplete_details'))
     )
 
 
@@ -202,12 +202,14 @@ def run_batches[T](
         ):
             failures.update((key, ContentRejected()) for key in batch_ids[batch.id])
             continue
+
         if recover is None or batch.status != 'completed' or not (batch.output_file_id or batch.error_file_id):
             files = (output_file_id(batch, stage),)
         else:
             files = (batch.output_file_id, batch.error_file_id)
-        records = tqdm(read_batch_records(client, files), total=len(batch_ids[batch.id]),
-                       desc=f'Reading {stage.lower()} results', unit='request')
+        records = tqdm(read_batch_records(client, files),
+                       total=len(batch_ids[batch.id]), desc=f'Reading {stage.lower()} results', unit='request')
+
         for record in records:
             custom_id = record['custom_id']
             if custom_id not in expected or custom_id in results or custom_id in failures:
@@ -221,6 +223,7 @@ def run_batches[T](
                     failures[custom_id] = ContentRejected()
                     continue
                 raise ValueError(f'Batch {batch.id} returned an unsuccessful response for {custom_id}.')
+
             try:
                 results[custom_id] = parse_result(body, expected[custom_id].input_count)
             except (KeyError, TypeError, ValueError) as exc:
@@ -228,10 +231,13 @@ def run_batches[T](
                 if recover is None:
                     raise ValueError(message) from exc
                 failures[custom_id] = exc if isinstance(exc, ContentRejected) else ValueError(message)
+
     if recover is not None:
         for key, error in failures.items():
             results[key] = recover(expected[key], error)
+
     if len(results) != len(expected):
         missing = next(custom_id for custom_id in expected if custom_id not in results)
         raise ValueError(f'The {stage.lower()} batches returned no result for {missing}.')
+
     return [results[custom_id] for custom_id in expected]

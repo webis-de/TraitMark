@@ -261,8 +261,14 @@ def embed(
                               lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
                               overlapping=pairing == 'overlapping' and method == 'contrastive')
     result['boundary_skipped'] = selection.boundary_skipped
-    if selection.boundary_skipped and not (batch and prepared is not None):
-        click.echo(f'Skipped {selection.boundary_skipped} candidates to preserve sentence boundaries.', err=True)
+    if lsh:
+        result['lsh_margin_fallbacks'] = selection.lsh_margin_fallbacks
+    context = click.get_current_context(silent=True)
+    if context is not None and context.command.name == 'embed':
+        click.echo(f'Candidates skipped to preserve sentence boundaries = {selection.boundary_skipped}', err=True)
+        if lsh:
+            click.echo(f'Original sentences retained because of the LSH margin = {selection.lsh_margin_fallbacks}',
+                       err=True)
     return result
 
 
