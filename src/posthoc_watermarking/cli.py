@@ -19,6 +19,7 @@ import click
 from openai import OpenAIError
 
 from .api_errors import describe_api_error
+from .bertscore import bertscore, bertscore_many
 from .detection import detection_statistics, render_detection
 from .document_batches import confirm_overwrite, register_many_commands
 from .lsh import SemanticLSH, metadata as lsh_metadata
@@ -272,3 +273,6 @@ def detect(
 
 
 register_many_commands(main, embed, detect)
+
+main.add_command(bertscore)
+main.add_command(bertscore_many)

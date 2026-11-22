@@ -1,4 +1,16 @@
-"""Run two vLLM servers behind a single OpenAI-compatible endpoint."""
+# Copyright 2026 Janek Bevendorff
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
 import http.client
 import json
@@ -125,8 +137,10 @@ def wait_for_servers(servers, timeout):
               default=0.4, show_default=True)
 @click.option('--paraphrase-gpu-memory-utilization', type=click.FloatRange(min=0, max=1, min_open=True),
               default=0.4, show_default=True)
-@click.option('--embedding-arg', multiple=True, help='Additional vLLM argument for the embedding server. Repeat as needed.')
-@click.option('--paraphrase-arg', multiple=True, help='Additional vLLM argument for the paraphrase server. Repeat as needed.')
+@click.option('--embedding-arg', multiple=True,
+              help='Additional vLLM argument for the embedding server. Repeat as needed.')
+@click.option('--paraphrase-arg', multiple=True,
+              help='Additional vLLM argument for the paraphrase server. Repeat as needed.')
 @click.option('--startup-timeout', type=click.IntRange(min=1), default=900, show_default=True)
 def main(embedding_model, paraphrase_model, host, port, embedding_port, paraphrase_port,
          embedding_gpu_memory_utilization, paraphrase_gpu_memory_utilization,
@@ -139,6 +153,7 @@ def main(embedding_model, paraphrase_model, host, port, embedding_port, paraphra
         'Paraphrase': (paraphrase_model, paraphrase_port, paraphrase_gpu_memory_utilization, paraphrase_arg),
     }
     previous_sigterm = signal.getsignal(signal.SIGTERM)
+
     def terminate(_signum, _frame):
         raise KeyboardInterrupt
 

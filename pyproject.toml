@@ -25,6 +25,7 @@ inference-server = "posthoc_watermarking.inference_server:main"
 
 [project.optional-dependencies]
 attack = ["torch>=2.7", "transformers>=4.41,<5", "bert-score>=0.3.13", "sentencepiece>=0.2"]
+bertscore = ["bert-score>=0.3.13", "transformers>=4.41,<5"]
 inference = ["vllm>=0.11; sys_platform == 'linux'"]
 
 [build-system]

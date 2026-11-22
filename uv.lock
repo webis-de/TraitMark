@@ -3423,6 +3423,10 @@ attack = [
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or sys_platform == 'win32'" },
     { name = "transformers" },
 ]
+bertscore = [
+    { name = "bert-score" },
+    { name = "transformers" },
+]
 inference = [
     { name = "vllm", marker = "sys_platform == 'linux'" },
 ]
@@ -3430,6 +3434,7 @@ inference = [
 [package.metadata]
 requires-dist = [
     { name = "bert-score", marker = "extra == 'attack'", specifier = ">=0.3.13" },
+    { name = "bert-score", marker = "extra == 'bertscore'", specifier = ">=0.3.13" },
     { name = "click", specifier = ">=8.1" },
     { name = "openai", specifier = ">=2.0" },
     { name = "pysbd", specifier = ">=0.3.4" },
@@ -3440,9 +3445,10 @@ requires-dist = [
     { name = "torch", marker = "extra == 'attack'", specifier = ">=2.7" },
     { name = "tqdm", specifier = ">=4" },
     { name = "transformers", marker = "extra == 'attack'", specifier = ">=4.41,<5" },
+    { name = "transformers", marker = "extra == 'bertscore'", specifier = ">=4.41,<5" },
     { name = "vllm", marker = "sys_platform == 'linux' and extra == 'inference'", specifier = ">=0.11" },
 ]
-provides-extras = ["attack", "inference"]
+provides-extras = ["attack", "bertscore", "inference"]
 
 [[package]]
 name = "prometheus-client"
