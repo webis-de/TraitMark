@@ -29,7 +29,6 @@ DEFAULT_EMBEDDING_MODEL = 'text-embedding-3-small'
 EMBEDDING_BATCH_SIZE = 32
 
 
-
 def describe_api_error(exc: Exception) -> str:
     if not isinstance(exc, APIStatusError):
         return str(exc)
@@ -49,6 +48,7 @@ def describe_api_error(exc: Exception) -> str:
         if url.path.rstrip('/').endswith(('/files', '/batches')):
             message += ' This provider may not support the Batch API. Remove --batch to use immediate requests.'
     return message
+
 
 def read_api_key(api_key_file: Path | None) -> str | None:
     if api_key_file is None:

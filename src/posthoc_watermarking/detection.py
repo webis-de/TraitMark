@@ -90,5 +90,3 @@ def complete_detection_statistics(values: dict | None, options: dict) -> dict:
         statistics[field] = options.get(field)
 
     return statistics
-
-
