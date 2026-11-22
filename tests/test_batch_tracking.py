@@ -13,11 +13,15 @@ from posthoc_watermarking import batch_tracking, batches, cli, collection_batch,
 
 
 def job(batch_id, status):
+    """Provide job for the test."""
+
     return NS(id=batch_id, status=status, request_counts=NS(completed=1, failed=0),
               error_file_id=None, output_file_id='output', errors=None)
 
 
 def client_with_results():
+    """Provide client with results for the test."""
+
     client = MagicMock()
     response = {'custom_id': 'embeddings-1', 'response': {'status_code': 200, 'body': {
         'data': [{'index': 0, 'embedding': [1., 0.]}, {'index': 1, 'embedding': [0., 1.]}]}}}
@@ -28,6 +32,8 @@ def client_with_results():
 
 class BatchTrackingTests(unittest.TestCase):
     def test_collection_reconnects_to_running_batch(self):
+        """Check that collection reconnects to running batch."""
+
         runner = CliRunner()
         with runner.isolated_filesystem():
             Path('input').write_text('{"id":"one","text":"First. Second."}\n')
@@ -52,6 +58,8 @@ class BatchTrackingTests(unittest.TestCase):
             self.assertFalse(state.exists())
 
     def test_single_command_reconnects_completed_batch(self):
+        """Check that single command reconnects completed batch."""
+
         runner = CliRunner()
         with runner.isolated_filesystem():
             Path('input').write_text('First. Second.')
@@ -73,6 +81,8 @@ class BatchTrackingTests(unittest.TestCase):
             self.assertFalse(state.exists())
 
     def test_batch_detection_requires_output(self):
+        """Check that batch detection requires output."""
+
         runner = CliRunner()
         with runner.isolated_filesystem():
             Path('input').write_text('First. Second.')
@@ -84,6 +94,8 @@ class BatchTrackingTests(unittest.TestCase):
             self.assertIn('--batch requires an output file', result.output)
 
     def test_batch_directory_input_uses_file_output(self):
+        """Check that batch directory input uses file output."""
+
         runner = CliRunner()
         with runner.isolated_filesystem():
             source = Path('inputs').resolve()
@@ -95,6 +107,8 @@ class BatchTrackingTests(unittest.TestCase):
             self.assertEqual(targets, [output])
 
     def test_cancel_removes_matching_checkpoint_before_submission(self):
+        """Check that cancel removes matching checkpoint before submission."""
+
         runner = CliRunner()
         with runner.isolated_filesystem():
             for command in ('detect', 'detect-many'):
@@ -118,6 +132,8 @@ class BatchTrackingTests(unittest.TestCase):
                 self.assertFalse(state.exists())
 
     def test_cancel_can_access_sidecar_while_checkpoint_is_locked(self):
+        """Check that cancel can access sidecar while checkpoint is locked."""
+
         runner = CliRunner()
         with runner.isolated_filesystem():
             Path('input').write_text('{"id":"one","text":"First. Second."}\n')
@@ -138,6 +154,8 @@ class BatchTrackingTests(unittest.TestCase):
             self.assertIn('active process will remove its checkpoint', result.output)
 
     def test_cancel_matches_command_and_requests_cancellation(self):
+        """Check that cancel matches command and requests cancellation."""
+
         runner = CliRunner()
         with runner.isolated_filesystem():
             Path('input').write_text('First. Second.')
@@ -162,6 +180,8 @@ class BatchTrackingTests(unittest.TestCase):
             self.assertIn('Removed cancelled batch checkpoint', result.output)
 
     def test_changed_checkpoint_cancels_old_batch_only_after_restart_confirmed(self):
+        """Check that changed checkpoint cancels old batch only after restart confirmed."""
+
         runner = CliRunner()
         with runner.isolated_filesystem():
             Path('input').write_text('{"id":"one","text":"First. Second."}\n')
@@ -185,6 +205,8 @@ class BatchTrackingTests(unittest.TestCase):
             client.batches.cancel.assert_called_once_with('batch-old')
 
     def test_failed_cancellation_retains_checkpoint(self):
+        """Check that failed cancellation retains checkpoint."""
+
         runner = CliRunner()
         with runner.isolated_filesystem():
             Path('input').write_text('First. Second.')
@@ -203,6 +225,8 @@ class BatchTrackingTests(unittest.TestCase):
             self.assertTrue(Path('.~output.detect-batch.sqlite3').exists())
 
     def test_single_changed_signature_cancels_old_batch(self):
+        """Check that single changed signature cancels old batch."""
+
         runner = CliRunner()
         with runner.isolated_filesystem():
             Path('input').write_text('First. Second.')

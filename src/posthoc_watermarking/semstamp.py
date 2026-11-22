@@ -30,6 +30,8 @@ from .rewrites import add_candidate_set, render_rewrites, sentence_bounds, sente
 
 class Partitions:
     def __init__(self, dimensions, seed, bits=3, margin=.002):
+        """Initialize the SemStamp partition parameters."""
+
         self.seed, self.margin = seed, margin
         self.planes = hyperplanes(dimensions, bits)
         self.count = 1 << bits
@@ -37,21 +39,31 @@ class Partitions:
         self.rate = self.green_count / self.count
 
     def signature(self, vector):
+        """Compute the semantic partition signature of an embedding."""
+
         projections = [math.sumprod(vector, plane) for plane in self.planes]
         return sum((value > 0) << index for index, value in enumerate(projections))
 
     def stable(self, vector):
+        """Check whether an embedding is sufficiently far from partition boundaries."""
+
         return min(abs(math.sumprod(vector, plane)) for plane in self.planes) >= self.margin
 
     def green(self, previous):
+        """Generate the green partitions for a previous signature."""
+
         digest = hmac.new(str(self.seed).encode(), f'semstamp:{previous}'.encode(), hashlib.sha256).digest()
         return set(random.Random(int.from_bytes(digest, 'big')).sample(range(self.count), self.green_count))
 
     def hits(self, vectors):
+        """Evaluate green transitions between consecutive embeddings."""
+
         return [int(self.signature(right) in self.green(self.signature(left)))
                 for left, right in zip(vectors, vectors[1:]) if left is not None and right is not None]
 
     def statistics(self, vectors, alpha):
+        """Calculate SemStamp transition statistics."""
+
         hits = self.hits(vectors)
         scores = [hit - self.rate for hit in hits]
         stats = detection_statistics(scores, math.sqrt(self.rate * (1 - self.rate)),
@@ -62,11 +74,15 @@ class Partitions:
 
 
 def render(stats):
+    """Format SemStamp detection statistics."""
+
     return (render_detection(stats) + f"Green transitions = {stats['green_count']}/{stats['count']}\n"
                                       f"Nominal green rate = {stats['green_rate']:.6f}\n")
 
 
 def choose(text, spans, embedded, paraphrases, partitions, language, beams):
+    """Choose a boundary-preserving SemStamp rewrite."""
+
     originals = [span.sent.strip() for span in spans]
     vectors = [item.original if item else None for item in embedded]
     if any(vector is None for vector in vectors):
@@ -109,6 +125,8 @@ def choose(text, spans, embedded, paraphrases, partitions, language, beams):
 
 
 def missing_green_candidates(vectors, pools, partitions):
+    """Find positions without an available green candidate."""
+
     missing = []
     for index, (previous, pool) in enumerate(zip(vectors, pools[1:]), start=1):
         green = partitions.green(partitions.signature(previous))
@@ -120,6 +138,8 @@ def missing_green_candidates(vectors, pools, partitions):
 def replenish(client, text, spans, embedded, paraphrases, partitions, language, beams, *,
               candidates, max_candidate_sets, paraphrase_model, embedding_model, dimensions,
               batch, n_jobs, thinking_effort):
+    """Request additional candidates for positions without a green paraphrase."""
+
     if batch and max_candidate_sets > 1:
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
 
@@ -146,6 +166,8 @@ def replenish(client, text, spans, embedded, paraphrases, partitions, language, 
 
 
 def embed(text, spans, embedded, paraphrases, partitions, language, alpha, beams, selection=None):
+    """Embed a watermark in the input text."""
+
     rendered, vectors, missing = selection or choose(text, spans, embedded, paraphrases, partitions, language, beams)
     stats = partitions.statistics(vectors, alpha)
     click.echo(render(stats), nl=False)
@@ -163,5 +185,7 @@ def embed(text, spans, embedded, paraphrases, partitions, language, alpha, beams
 
 
 def detect(client, sentences, embedding_model, dimensions, batch, partitions, alpha):
+    """Detect a watermark in the input text."""
+
     vectors = embed_vectors(client, sentences, embedding_model, dimensions, batch=batch)
     return partitions.statistics(vectors, alpha)

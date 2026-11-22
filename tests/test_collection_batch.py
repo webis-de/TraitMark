@@ -14,6 +14,8 @@ from posthoc_watermarking import document_batches
 
 class CollectionBatchTests(unittest.TestCase):
     def setUp(self):
+        """Set up the test fixture."""
+
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -23,12 +25,18 @@ class CollectionBatchTests(unittest.TestCase):
         self.runner = CliRunner()
 
     def test_embed_and_detect_batch_combine_documents(self):
+        """Check that embed and detect batch combine documents."""
+
         output, scores = self.root / 'output.jsonl', self.root / 'scores.csv'
         def paraphrases(client, sentences, model, count, **kwargs):
+            """Provide paraphrases for the test."""
+
             self.assertEqual(sentences, ['First.', 'Second.', 'Third.', 'Fourth.'])
             self.assertTrue(kwargs['batch'])
             return [[sentence] for sentence in sentences]
         def embeddings(client, texts, model, dimensions, **kwargs):
+            """Provide embeddings for the test."""
+
             self.assertTrue(kwargs['batch'])
             return [(1., 0.)] * len(texts)
         with patch.object(collection_batch, 'api_client', side_effect=lambda *args: nullcontext(None)), \
@@ -58,6 +66,8 @@ class CollectionBatchTests(unittest.TestCase):
             self.assertEqual([row['id'] for row in csv.DictReader(stream)], ['first', 'second'])
 
     def test_overlapping_batch_keeps_odd_final_sentence(self):
+        """Check that overlapping batch keeps odd final sentence."""
+
         self.source.write_text(json.dumps({'id': 'one', 'text': 'First. Second. Third.'}) + '\n')
         output = self.root / 'scores.csv'
         with patch.object(collection_batch, 'api_client', return_value=nullcontext(None)), \
@@ -73,6 +83,8 @@ class CollectionBatchTests(unittest.TestCase):
         self.assertEqual(row['unpaired_sentence_excluded'], 'False')
 
     def test_rejects_adaptive_batch_before_output_or_requests(self):
+        """Check that rejects adaptive batch before output or requests."""
+
         output = self.root / 'output.jsonl'
         with patch.object(collection_batch, 'api_client') as client:
             result = self.runner.invoke(cli.main, ['embed-many', str(self.source), str(output), '--batch',
@@ -82,13 +94,19 @@ class CollectionBatchTests(unittest.TestCase):
         client.assert_not_called()
 
     def test_resume_batches_only_unfinished_documents(self):
+        """Check that resume batches only unfinished documents."""
+
         output = self.root / 'output.jsonl'
         calls = []
         def embeddings(client, texts, model, dimensions, **kwargs):
+            """Provide embeddings for the test."""
+
             calls.append(list(texts))
             return [(1., 0.)] * len(texts)
         original = document_batches.process_document
         def interrupt(command, key, *args, **kwargs):
+            """Provide interrupt for the test."""
+
             if key == 'second':
                 raise KeyboardInterrupt()
             return original(command, key, *args, **kwargs)
@@ -105,9 +123,13 @@ class CollectionBatchTests(unittest.TestCase):
         self.assertEqual([json.loads(line)['id'] for line in output.read_text().splitlines()], ['first', 'second'])
 
     def test_immediate_is_default(self):
+        """Check that immediate is default."""
+
         source, output = self.root / 'input.txt', self.root / 'out.txt'
         source.write_text('First. Second.')
         def candidates(client, text, spans, sentences, **options):
+            """Provide candidates for the test."""
+
             self.assertFalse(options['batch'])
             from posthoc_watermarking.scoring import Sentence
             return [Sentence((1., 0.), [(1., 0.)], (1., 0.)) for _ in sentences], [[s] for s in sentences]

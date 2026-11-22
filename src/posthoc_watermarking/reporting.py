@@ -28,6 +28,8 @@ from .scoring import Selection
 def report_row(
         label: str, original: list[float], rewritten: list[float], null_sd: float, delta: float
 ) -> None:
+    """Print a row of paired score statistics."""
+
     original_sd = f'{stdev(original):.6f}' if len(original) > 1 else 'n/a'
     rewritten_sd = f'{stdev(rewritten):.6f}' if len(rewritten) > 1 else 'n/a'
     scaled_delta = f'{delta / null_sd:+.6f}' if null_sd else 'n/a'
@@ -41,7 +43,11 @@ def report_row(
 def required_observations(
         analysis: TTestPower, effect: float, alpha: float, target: float
 ) -> int | None:
+    """Estimate the observations needed to reach target power."""
+
     def power_at(observations: int) -> float:
+        """Calculate power for a given observation count."""
+
         power = analysis.power(effect, observations, alpha)
         if math.isfinite(power):
             return power
@@ -70,6 +76,8 @@ def required_observations(
 def report_power_table(
         required_count: Callable[[float], int | None], sentences_per_observation: int
 ) -> None:
+    """Print required observations at target power levels."""
+
     show_pairs = sentences_per_observation == 2
     header = f'{'Target power':<14} {'Required sentences':>18}'
     if show_pairs:
@@ -88,6 +96,8 @@ def report_power_table(
 def report_paired_power(
         deltas: list[float], mean_delta: float, sentences_per_observation: int, alpha: float
 ) -> None:
+    """Report power estimates for paired score differences."""
+
     click.echo(f'\nPaired improvement power (original vs. rewrite, two-sided t-test, alpha = {alpha})')
     if len(deltas) < 2:
         click.echo('Required sentence counts are unavailable with fewer than two score differences.')
@@ -117,6 +127,8 @@ def report_detection_power(
         scores: list[float], null_sd: float, sentences_per_observation: int, alpha: float,
         one_sided: bool = False,
 ) -> None:
+    """Report power estimates for blind detection."""
+
     alternative = 'one-sided' if one_sided else 'two-sided'
     click.echo(f'\nBlind detection power (rewrite vs. zero, {alternative} z-test, alpha = {alpha})')
     if len(scores) < 2 or not null_sd:
@@ -133,7 +145,8 @@ def report_detection_power(
     click.echo(f'Null SD per detection score = {null_sd:.6f}')
 
     def required_count(target: float) -> int | None:
-        # For two-sided detection, planning for the signal's tail alone is conservative.
+        """Find the required count, using a conservative tail for two-sided detection."""
+
         estimate = normal_sample_size_one_tail(
             diff=mean if one_sided else abs(mean), power=target, alpha=alpha if one_sided else alpha / 2,
             std_null=null_sd, std_alternative=observed_sd
@@ -146,12 +159,16 @@ def report_detection_power(
 def report_detection(
         scores: list[float], null_sd: float, method: str, seed: int, alpha: float, one_sided: bool = False,
 ) -> dict:
+    """Calculate and display blind detection statistics."""
+
     statistics = detection_statistics(scores, null_sd, method, seed, alpha, one_sided=one_sided)
     click.echo(render_detection(statistics), nl=False)
     return statistics
 
 
 def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> dict:
+    """Calculate and report a paired score test."""
+
     statistics = {
         'count': len(deltas), 'mean_delta': mean_delta if deltas else None,
         'delta_sd': stdev(deltas) if len(deltas) > 1 else None,
@@ -179,6 +196,8 @@ def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> 
 
 def report_paired_comparison(selection: Selection, sentences_per_observation: int, alpha: float,
                              lsh: bool, overlapping: bool = False) -> dict:
+    """Report the comparison between original and rewritten scores."""
+
     deltas = [
         new - old
         for old, new in zip(selection.original_scores, selection.rewritten_scores, strict=True)
@@ -212,6 +231,8 @@ def report_paired_comparison(selection: Selection, sentences_per_observation: in
 def report_embedding(selection: Selection, unpaired: bool, method: str, seed: int, alpha: float,
                      one_sided: bool = False, skipped: int = 0, *, lsh: bool = False,
                      lsh_bits: int = 3, lsh_margin: float = .02, overlapping: bool = False) -> dict:
+    """Report embedding and detection statistics."""
+
     statistics = {
         'blind_detection': detection_statistics([], 0., method, seed, alpha, one_sided=one_sided),
         'paired_comparison': None, 'original_mean': None, 'rewritten_mean': None,

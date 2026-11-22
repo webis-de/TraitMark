@@ -30,6 +30,8 @@ EMBEDDING_BATCH_SIZE = 32
 
 
 def describe_api_error(exc: Exception) -> str:
+    """Format an API error with its endpoint and response details."""
+
     if not isinstance(exc, APIStatusError):
         return str(exc)
 
@@ -51,6 +53,8 @@ def describe_api_error(exc: Exception) -> str:
 
 
 def read_api_key(api_key_file: Path | None) -> str | None:
+    """Read the optional API key file."""
+
     if api_key_file is None:
         return None
     try:
@@ -65,10 +69,14 @@ def read_api_key(api_key_file: Path | None) -> str | None:
 
 
 def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
+    """Create an API client for the configured endpoint."""
+
     key = api_key or os.environ.get('OPENAI_API_KEY')
     if endpoint and not key:
         # The SDK requires a credential: remove its header before sending requests.
         def remove_authorization(request):
+            """Remove the placeholder authorization header."""
+
             request.headers.pop('Authorization', None)
 
         return OpenAI(
@@ -81,6 +89,8 @@ def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
 def embed_vectors(
         client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, batch: bool = False
 ) -> list[Vector | None]:
+    """Embed texts and normalize their vectors."""
+
     requests = (
         BatchRequest(
             f'embeddings-{index}',
@@ -91,6 +101,8 @@ def embed_vectors(
     )
 
     def parse_embeddings(body: dict, input_count: int) -> list[Vector | None]:
+        """Validate and normalize an embedding response."""
+
         if is_content_rejection(body):
             raise ContentRejected()
         items = sorted(body['data'], key=lambda item: item['index'])
@@ -103,6 +115,8 @@ def embed_vectors(
         return [unit(item['embedding']) for item in items]
 
     def immediate(request: BatchRequest, attempted: int = 0) -> list[Vector | None]:
+        """Request embeddings with content-rejection recovery."""
+
         if attempted and request.input_count > 1:
             # Isolate inputs from a rejected request while keeping their original positions.
             return [
@@ -128,6 +142,8 @@ def embed_vectors(
         return [None]
 
     def recover(request: BatchRequest, failure: ValueError) -> list[Vector | None]:
+        """Retry a content-rejected batch request."""
+
         if not isinstance(failure, ContentRejected):
             raise failure
         return immediate(request, attempted=1)

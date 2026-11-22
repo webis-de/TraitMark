@@ -15,6 +15,8 @@ import sys
 
 
 def read_records(stream):
+    """Read and validate input JSONL records."""
+
     seen = set()
     for number, line in enumerate(stream, 1):
         if number == 1:
@@ -36,6 +38,8 @@ def read_records(stream):
 
 
 def main():
+    """Run the command-line interface."""
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', help="Input JSONL path, or - for standard input")
     parser.add_argument('output', help="Output path, or - for standard output")
@@ -93,6 +97,8 @@ def main():
 
 
 def create_processor(args, parser, torch):
+    """Load the configured SemStamp processor."""
+
     if args.mode == 'semstamp':
         from sbert_lsh_model import SBERTLSHModel
         embedder = SBERTLSHModel(lsh_model_path='AbeHou/SemStamp-c4-sbert', device='cuda',
@@ -111,10 +117,14 @@ def create_processor(args, parser, torch):
 
 
 def create_detector(mode, embedder, centers):
+    """Load the configured SemStamp detector."""
+
     from nltk.tokenize import sent_tokenize
     from detection_utils import detect_kmeans, detect_lsh
 
     def detect(record):
+        """Detect a watermark in the input text."""
+
         sentences = sent_tokenize(record['text'])
         if 'prompt' in record:
             prompt = record['prompt']
@@ -133,6 +143,8 @@ def create_detector(mode, embedder, centers):
 
 
 def create_generator(args, embedder, centers):
+    """Load the configured SemStamp generator."""
+
     from nltk.tokenize import sent_tokenize
     from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
     from sampling_lsh_utils import lsh_reject_completion
@@ -145,6 +157,8 @@ def create_generator(args, embedder, centers):
                               do_sample=True, temperature=0.7, top_k=0, repetition_penalty=1.05)
 
     def generate(record):
+        """Generate candidates for one sentence with retries."""
+
         title, _, article = record['text'].partition('\n')
         title = title.strip()
         if not title:

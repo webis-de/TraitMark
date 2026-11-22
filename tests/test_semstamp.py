@@ -16,6 +16,8 @@ from posthoc_watermarking.rewrites import read_sentences
 
 class SemStampTests(unittest.TestCase):
     def test_partition_hit_statistic_and_missing_embeddings(self):
+        """Check that partition hit statistic and missing embeddings."""
+
         partitions = semstamp.Partitions(2, 42, bits=2, margin=0)
         vectors = [(1., 0.), (0., 1.), None, (-1., 0.)]
         hits = partitions.hits(vectors)
@@ -26,15 +28,21 @@ class SemStampTests(unittest.TestCase):
         self.assertFalse(stats['two_sided'])
 
     def test_embed_detect_and_batch_share_partition_settings(self):
+        """Check that embed detect and batch share partition settings."""
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             original, output = root / 'in.txt', root / 'out.txt'
             original.write_text('First sentence. Second sentence. Third sentence.')
             vector = (1., 0.)
             def candidates(client, text, spans, sentences, **options):
+                """Provide candidates for the test."""
+
                 paraphrases = [[s] for s in sentences]
                 return [Sentence(vector, [vector], vector) for _ in sentences], paraphrases
             def embeddings(client, texts, model, dimensions, **options):
+                """Provide embeddings for the test."""
+
                 return [vector] * len(texts)
             runner = CliRunner()
             common = ['--method', 'semstamp', '--dimensions', '2', '--seed', '7']
@@ -66,6 +74,8 @@ class SemStampTests(unittest.TestCase):
                 self.assertEqual(row['two_sided'], 'False')
 
     def test_requires_two_sentences(self):
+        """Check that requires two sentences."""
+
         with TemporaryDirectory() as directory:
             source = Path(directory) / 'text.txt'
             source.write_text('One sentence.')
@@ -73,12 +83,16 @@ class SemStampTests(unittest.TestCase):
             self.assertIn('at least two sentences', result.output)
 
     def test_embed_many_resamples_through_cli(self):
+        """Check that embed many resamples through cli."""
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             source, output = root / 'in.jsonl', root / 'out.jsonl'
             source.write_text(json.dumps({'id': 'one', 'text': 'First. Second.'}) + '\n')
             vector = (1., 0.)
             def candidates(client, text, spans, sentences, **options):
+                """Provide candidates for the test."""
+
                 return ([Sentence(vector, [vector], vector) for _ in sentences], [[s] for s in sentences])
             with patch.object(cli, 'api_client', return_value=nullcontext(object())), \
                     patch.object(cli, 'load_candidates', side_effect=candidates), \
@@ -92,6 +106,8 @@ class SemStampTests(unittest.TestCase):
             self.assertEqual(generate.call_args.args[1], ['Second.'])
 
     def test_selects_green_paraphrase(self):
+        """Check that selects green paraphrase."""
+
         partitions = semstamp.Partitions(2, 42, bits=2, margin=0)
         vectors = [(math.cos(i / 100), math.sin(i / 100)) for i in range(629)]
         anchor = next(v for v in vectors if any(partitions.signature(x) in partitions.green(
@@ -113,6 +129,8 @@ class SemStampTests(unittest.TestCase):
         self.assertEqual(missing, [])
 
     def test_original_is_not_counted_as_a_green_paraphrase(self):
+        """Check that original is not counted as a green paraphrase."""
+
         partitions = semstamp.Partitions(2, 42, bits=2, margin=0)
         vectors = [(math.cos(i / 100), math.sin(i / 100)) for i in range(629)]
         anchor = next(v for v in vectors if any(partitions.signature(x) in partitions.green(
@@ -123,6 +141,8 @@ class SemStampTests(unittest.TestCase):
         self.assertEqual(semstamp.missing_green_candidates([anchor, green], pools, partitions), [1])
 
     def test_resamples_only_missing_positions_and_rechecks_changed_path(self):
+        """Check that resamples only missing positions and rechecks changed path."""
+
         vectors = [(1., 0.), (0., 1.), (-1., 0.)]
         embedded = [Sentence(vector, [], vector) for vector in vectors]
         paraphrases = [[], [], []]
@@ -140,6 +160,8 @@ class SemStampTests(unittest.TestCase):
         self.assertEqual(paraphrases, [[], ['Second new.'], ['Third new.']])
 
     def test_resampling_stops_at_per_sentence_limit_even_for_duplicates(self):
+        """Check that resampling stops at per sentence limit even for duplicates."""
+
         vector = (1., 0.)
         embedded = [Sentence(vector, [], vector), Sentence(vector, [vector], vector)]
         paraphrases = [[], ['Same.']]

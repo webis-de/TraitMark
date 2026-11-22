@@ -15,6 +15,8 @@ import sys
 
 
 def read_records(stream):
+    """Read and validate input JSONL records."""
+
     seen = set()
     for number, line in enumerate(stream, 1):
         if number == 1:
@@ -36,6 +38,8 @@ def read_records(stream):
 
 
 def main():
+    """Run the command-line interface."""
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', help='Input JSONL path, or - for standard input')
     parser.add_argument('output', help='Output path, or - for standard output')

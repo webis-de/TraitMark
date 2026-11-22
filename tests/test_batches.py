@@ -9,23 +9,31 @@ from posthoc_watermarking import batches as b
 
 
 def batch(**overrides):
+    """Provide batch for the test."""
+
     values = dict(id='batch-1', status='completed', request_counts=NS(completed=1, failed=0),
                   error_file_id=None, output_file_id='output-1', errors=None)
     return NS(**(values | overrides))
 
 
 def record(key='one', body=None, status=200):
+    """Provide record for the test."""
+
     return {'custom_id': key, 'response': {'status_code': status, 'body': body or {'value': 1}}}
 
 
 class BatchTests(unittest.TestCase):
     def test_submission_uploads_jsonl_and_creates_job(self):
+        """Check that submission uploads jsonl and creates job."""
+
         client = MagicMock()
         client.files.create.return_value = NS(id='input-1')
         client.batches.create.return_value = batch()
         stream = BytesIO(b'{}\n')
         stream.seek(3)
         def upload(**kwargs):
+            """Provide upload for the test."""
+
             self.assertEqual(kwargs['purpose'], 'batch')
             self.assertEqual(kwargs['file'][0], 'embedding.jsonl')
             self.assertEqual(kwargs['file'][1].read(), b'{}\n')
@@ -35,6 +43,8 @@ class BatchTests(unittest.TestCase):
         client.batches.create.assert_called_once_with(input_file_id='input-1', endpoint='/v1/embeddings', completion_window='24h')
 
     def test_polling_keeps_terminal_jobs_and_refreshes_pending_jobs(self):
+        """Check that polling keeps terminal jobs and refreshes pending jobs."""
+
         client = MagicMock()
         finished = batch(id='done')
         running = batch(id='pending', status='in_progress', request_counts=None)
@@ -47,6 +57,8 @@ class BatchTests(unittest.TestCase):
         client.batches.retrieve.assert_called_once_with('pending')
 
     def test_output_file_validation(self):
+        """Check that output file validation."""
+
         self.assertEqual(b.output_file_id(batch(request_counts=None), 'Stage'), 'output-1')
         for overrides, message in (
             ({'status': 'failed'}, 'status failed'),
@@ -59,6 +71,8 @@ class BatchTests(unittest.TestCase):
                 b.output_file_id(batch(**overrides), 'Stage')
 
     def run_records(self, records, requests=None, parse=None):
+        """Provide run records for the test."""
+
         client = MagicMock()
         client.files.with_streaming_response.content.return_value = nullcontext(
             NS(iter_lines=lambda: iter(['', *[json.dumps(row) for row in records]])))
@@ -69,12 +83,16 @@ class BatchTests(unittest.TestCase):
                                  parse or (lambda body, count: (body['value'], count)))
 
     def test_outputs_are_reordered_and_input_counts_reach_parser(self):
+        """Check that outputs are reordered and input counts reach parser."""
+
         result = self.run_records([record('two', {'value': 2}), record('one')],
                                   [b.BatchRequest('one', {}, 2), b.BatchRequest('two', {})])
         self.assertEqual(result, [(1, 2), (2, 1)])
         self.assertEqual(self.run_records([], requests=[]), [])
 
     def test_partial_batch_keeps_successes_and_recovers_rejected_items(self):
+        """Check that partial batch keeps successes and recovers rejected items."""
+
         client = MagicMock()
         records = {
             'output-1': [record('three', {'value': 3}), record('one')],
@@ -98,6 +116,8 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(recover.call_count, 1)
 
     def test_bad_output_records_fail_with_context(self):
+        """Check that bad output records fail with context."""
+
         for records, message in (
             ([record('unknown')], 'unexpected or duplicate ID unknown'),
             ([record(), record()], 'unexpected or duplicate ID one'),
@@ -113,6 +133,8 @@ class BatchTests(unittest.TestCase):
                 self.run_records([record()], parse=MagicMock(side_effect=error))
 
     def test_request_limits_and_split_files(self):
+        """Check that request limits and split files."""
+
         for limit, request in (({'MAX_BATCH_BYTES': 1}, b.BatchRequest('one', {})),
                                ({'MAX_BATCH_INPUTS': 1}, b.BatchRequest('one', {}, 2))):
             with patch.multiple(b, **limit), self.assertRaisesRegex(ValueError, 'exceeds'):
@@ -120,6 +142,8 @@ class BatchTests(unittest.TestCase):
         for limits in ({'MAX_BATCH_INPUTS': 1}, {'MAX_BATCH_BYTES': 110}):
             uploaded = []
             def submit(client, stream, endpoint, stage, size):
+                """Provide submit for the test."""
+
                 stream.seek(0)
                 uploaded.append([json.loads(line) for line in stream])
                 return batch(id=f'batch-{len(uploaded)}', output_file_id=str(len(uploaded)))

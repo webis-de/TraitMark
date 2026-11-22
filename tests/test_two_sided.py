@@ -21,9 +21,13 @@ from posthoc_watermarking.detection import detection_statistics, render_detectio
 
 class TwoSidedTests(unittest.TestCase):
     def spans(self, text):
+        """Provide spans for the test."""
+
         return rewrites.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
 
     def test_two_sided_p_values_are_symmetric_and_match_normal_reference(self):
+        """Check that two sided p values are symmetric and match normal reference."""
+
         for z in (-8., -2.576, -1., 0., 1., 2.576, 8.):
             result = detection_statistics([z], 1., 'ordinary', 42, .01, one_sided=False)
             self.assertAlmostEqual(result['p_value'], 2 * norm.sf(abs(z)))
@@ -36,6 +40,8 @@ class TwoSidedTests(unittest.TestCase):
         self.assertIsNone(missing['p_value'])
 
     def test_two_sided_statistics_are_default_and_one_sided_remains_explicit(self):
+        """Check that two sided statistics are default and one sided remains explicit."""
+
         for sign in (1, -1):
             scores = [sign * .3, sign * .5]
             default = detection_statistics(scores, .2, 'ordinary', 42, .01)
@@ -47,6 +53,8 @@ class TwoSidedTests(unittest.TestCase):
             self.assertEqual(one_sided['rejected'], sign > 0)
 
     def test_one_sided_power_uses_full_alpha(self):
+        """Check that one sided power uses full alpha."""
+
         with patch.object(reporting, 'normal_sample_size_one_tail', return_value=10.) as estimate, \
              redirect_stdout(io.StringIO()) as output:
             reporting.report_detection_power([.1, .2, .3], .5, 2, .01, one_sided=True)
@@ -55,6 +63,8 @@ class TwoSidedTests(unittest.TestCase):
         self.assertAlmostEqual(estimate.call_args.kwargs['alpha'], .01)
 
     def test_negative_selection_and_boundary_filtering_preserve_input_candidates(self):
+        """Check that negative selection and boundary filtering preserve input candidates."""
+
         text = 'Original.'
         candidates = [['Bad. Extra.', 'Negative.', 'Positive.']]
         vectors = [(1., 0.), (-.9, math.sqrt(.19)), (.1, math.sqrt(.99))]
@@ -68,6 +78,8 @@ class TwoSidedTests(unittest.TestCase):
         self.assertEqual(embedded[0].candidates, vectors)
 
     def test_sign_is_document_wide_not_independently_selected_per_pair(self):
+        """Check that sign is document wide not independently selected per pair."""
+
         text = 'First. Second. Third. Fourth.'
         embedded = [
             scoring.Sentence((0., 1.), [(1., 0.), (-.1, math.sqrt(.99))], (1., 0.)),
@@ -84,6 +96,8 @@ class TwoSidedTests(unittest.TestCase):
         self.assertAlmostEqual(abs(sum(selection.rewritten_scores)), 2.2)
 
     def test_embed_detect_agree_for_both_methods_and_single_or_many_input(self):
+        """Check that embed detect agree for both methods and single or many input."""
+
         for method in ('ordinary', 'contrastive'):
             for many in (False, True):
                 for one_sided in (False, True):
@@ -99,6 +113,8 @@ class TwoSidedTests(unittest.TestCase):
                             'Second plus.': (0., -1.), 'Second minus.': (.9, math.sqrt(.19)),
                         }
                         def embeddings(client, texts, *args, **kwargs):
+                            """Provide embeddings for the test."""
+
                             return [vectors[item] for item in texts]
                         arguments = ['--method', method, '-d', '2'] + (['--one-sided'] if one_sided else [])
                         embed_args = (['embed-many', str(source), str(output)] if many
@@ -137,6 +153,8 @@ class TwoSidedTests(unittest.TestCase):
                                     self.assertIn('Test alternative = one-sided', detected.output)
 
     def test_two_sided_power_accepts_negative_effect_and_uses_half_alpha(self):
+        """Check that two sided power accepts negative effect and uses half alpha."""
+
         with patch.object(reporting, 'normal_sample_size_one_tail', return_value=10.) as estimate, \
              redirect_stdout(io.StringIO()) as output:
             reporting.report_detection_power([-.1, -.2, -.3], .5, 2, .01)
@@ -146,6 +164,8 @@ class TwoSidedTests(unittest.TestCase):
         self.assertEqual(estimate.call_args.kwargs['alpha'], .005)
 
     def test_one_sided_override_is_inherited_by_all_commands(self):
+        """Check that one sided override is inherited by all commands."""
+
         for command in ('embed', 'detect', 'embed-many', 'detect-many'):
             result = CliRunner().invoke(c.main, [command, '--help'])
             self.assertEqual(result.exit_code, 0)
@@ -153,6 +173,8 @@ class TwoSidedTests(unittest.TestCase):
             self.assertNotIn('--two-sided', result.output)
 
     def test_resume_preserves_mode_and_rejects_mixing_test_alternatives(self):
+        """Check that resume preserves mode and rejects mixing test alternatives."""
+
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             source, output = root / 'input.jsonl', root / 'output.jsonl'
@@ -160,6 +182,8 @@ class TwoSidedTests(unittest.TestCase):
                                       for key in ('first', 'second')))
             args = ['detect-many', str(source), str(output)]
             def interrupted(input_file, method, seed, alpha, one_sided, **options):
+                """Provide interrupted for the test."""
+
                 if input_file.read_text() == 'second':
                     raise KeyboardInterrupt()
                 return detection_statistics([-1.], .1, method, seed, alpha, one_sided=one_sided)
@@ -174,6 +198,8 @@ class TwoSidedTests(unittest.TestCase):
             callback.assert_not_called()
             self.assertEqual(output.read_bytes(), saved)
             def complete(method, seed, alpha, one_sided, **options):
+                """Provide complete for the test."""
+
                 return detection_statistics([-1.], .1, method, seed, alpha, one_sided=one_sided)
             with patch.object(c.detect, 'callback', side_effect=complete) as callback:
                 result = CliRunner().invoke(c.main, args + ['-y'])

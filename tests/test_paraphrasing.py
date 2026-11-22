@@ -9,6 +9,8 @@ from posthoc_watermarking import paraphrasing as p
 
 
 def response(candidates, status='completed'):
+    """Provide response for the test."""
+
     return {'status': status, 'output': [
         {'type': 'reasoning'},
         {'type': 'message', 'content': [
@@ -17,6 +19,8 @@ def response(candidates, status='completed'):
 
 class ParaphrasingTests(unittest.TestCase):
     def test_parser_validates_status_count_and_nonempty_strings(self):
+        """Check that parser validates status count and nonempty strings."""
+
         self.assertEqual(p.parse_paraphrases(response([' a ', 'b']), 2), ['a', 'b'])
         for body in ({}, response(['a'], 'incomplete'), response(None), response(['a']),
                      response(['a', ' ']), response(['a', 1])):
@@ -27,12 +31,16 @@ class ParaphrasingTests(unittest.TestCase):
                 {'type': 'message', 'content': [{'type': 'output_text', 'text': '{broken'}]}]}, 1)
 
     def test_parallel_requests_are_bounded_and_results_stay_in_input_order(self):
+        """Check that parallel requests are bounded and results stay in input order."""
+
         client = MagicMock()
         barrier = threading.Barrier(3, timeout=5)
         condition = threading.Condition()
         finished = set()
         active = peak = 0
         def create(**body):
+            """Provide create for the test."""
+
             nonlocal active, peak
             index = int(body['input'])
             with condition:
@@ -60,6 +68,8 @@ class ParaphrasingTests(unittest.TestCase):
             self.assertEqual(call.kwargs['reasoning'], {'effort': 'low'})
 
     def test_empty_sequential_and_invalid_jobs(self):
+        """Check that empty sequential and invalid jobs."""
+
         self.assertEqual(p.generate_paraphrases(None, [], 'model', 1, batch=False), [])
         with self.assertRaisesRegex(ValueError, 'at least 1'):
             p.generate_paraphrases(None, [], 'model', 1, n_jobs=0)
@@ -69,6 +79,8 @@ class ParaphrasingTests(unittest.TestCase):
                          [['rewrite'], ['rewrite']])
 
     def test_failures_include_sentence_number_and_do_not_queue_all_inputs(self):
+        """Check that failures include sentence number and do not queue all inputs."""
+
         for error in (OpenAIError('provider failed'), KeyError('missing'), TypeError('invalid'), ValueError('invalid')):
             client = MagicMock()
             client.responses.create.side_effect = error
@@ -77,7 +89,11 @@ class ParaphrasingTests(unittest.TestCase):
             self.assertEqual(client.responses.create.call_count, 1)
 
     def test_provider_batch_schema_requests_and_parser(self):
+        """Check that provider batch schema requests and parser."""
+
         def run(client, endpoint, stage, requests, parse, *, recover):
+            """Provide run for the test."""
+
             requests = list(requests)
             self.assertEqual(endpoint, '/v1/responses')
             self.assertEqual([r.custom_id for r in requests], ['sentence-1', 'sentence-2'])
@@ -93,6 +109,8 @@ class ParaphrasingTests(unittest.TestCase):
             self.assertEqual(p.generate_paraphrases(None, ['one', 'two'], 'model', 2, batch=True), [['a', 'b'], ['a', 'b']])
 
     def test_invalid_output_retries_then_recovers(self):
+        """Check that invalid output retries then recovers."""
+
         client = MagicMock()
         bodies = [response(['too few']), response(['', 'invalid']), response([' a ', 'b'])]
         client.responses.create.side_effect = [NS(model_dump=lambda body=body: body) for body in bodies]
@@ -105,8 +123,12 @@ class ParaphrasingTests(unittest.TestCase):
         self.assertIn('previous response was invalid', client.responses.create.call_args.kwargs['instructions'])
 
     def test_retry_exhaustion_uses_original_and_processes_next_sentence(self):
+        """Check that retry exhaustion uses original and processes next sentence."""
+
         client = MagicMock()
         def create(**body):
+            """Provide create for the test."""
+
             return NS(model_dump=lambda: response([] if body['input'] == 'First.' else ['New.', 'Other.']))
         client.responses.create.side_effect = create
         with patch.object(p.click, 'echo') as log:
@@ -117,9 +139,13 @@ class ParaphrasingTests(unittest.TestCase):
         self.assertIn('retained after failed attempts = 1', log.call_args.args[0])
 
     def test_batch_recovery_reports_aggregate_retries(self):
+        """Check that batch recovery reports aggregate retries."""
+
         client = MagicMock()
         client.responses.create.return_value = NS(model_dump=lambda: response(['Valid.']))
         def run(client, endpoint, stage, requests, parse, *, recover):
+            """Provide run for the test."""
+
             request = next(iter(requests))
             return [recover(request, p.ContentRejected())]
         with patch.object(p, 'run_batches', side_effect=run), patch.object(p.click, 'echo') as log:
@@ -128,6 +154,8 @@ class ParaphrasingTests(unittest.TestCase):
         self.assertIn('Paraphrasing retries = 1', log.call_args.args[0])
 
     def test_validation_errors_describe_the_invalid_output(self):
+        """Check that validation errors describe the invalid output."""
+
         for body, message in ((response(None), 'not an array'), (response(['one']), 'received 1 entries'),
                               (response(['one', ' ']), 'positions \\[2\\]')):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
@@ -138,6 +166,8 @@ class ParaphrasingTests(unittest.TestCase):
             p.parse_paraphrases(body, 2)
 
     def test_malformed_response_shapes_are_retried(self):
+        """Check that malformed response shapes are retried."""
+
         client = MagicMock()
         bodies = [{'status': 'completed', 'output': [{'type': 'message'}]},
                   {'status': 'completed', 'output': [{'type': 'message', 'content': None}]},
@@ -149,6 +179,8 @@ class ParaphrasingTests(unittest.TestCase):
         self.assertEqual(client.responses.create.call_count, 3)
 
     def test_thinking_effort_overrides_default_in_both_api_modes_and_retries(self):
+        """Check that thinking effort overrides default in both api modes and retries."""
+
         for effort in ('none', 'high'):
             with self.subTest(effort=effort):
                 client = MagicMock()
@@ -162,6 +194,8 @@ class ParaphrasingTests(unittest.TestCase):
                 for call in client.responses.create.call_args_list:
                     self.assertEqual(call.kwargs['reasoning'], {'effort': effort})
                 def run(client, endpoint, stage, requests, parse, *, recover):
+                    """Provide run for the test."""
+
                     requests = list(requests)
                     self.assertEqual(requests[0].body['reasoning'], {'effort': effort})
                     return [parse(response(['Valid.']), 1)]
@@ -170,6 +204,8 @@ class ParaphrasingTests(unittest.TestCase):
                 self.assertEqual(result, [['Valid.']])
 
     def test_content_rejections_retry_without_prompt_changes_and_continue(self):
+        """Check that content rejections retry without prompt changes and continue."""
+
         client = MagicMock()
         error = BadRequestError('Blocked', response=NS(request=None, status_code=400, headers={}),
                                 body={'code': 'content_policy_violation'})

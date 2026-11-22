@@ -29,14 +29,20 @@ from .scoring import Selection, Sentence, select_contrastive, select_ordinary, s
 
 
 def sentence_spans(segmenter: pysbd.Segmenter, text: str) -> list[TextSpan]:
+    """Segment text into sentence spans."""
+
     return [span for span in segmenter.segment(text) if span.sent.strip()]
 
 
 def sentence_bounds(span: TextSpan) -> tuple[int, int]:
+    """Return the character bounds of a sentence span."""
+
     return span.end - len(span.sent.lstrip()), span.start + len(span.sent.rstrip())
 
 
 def render_rewrites(text: str, spans: list[TextSpan], rewrites: list[str]) -> tuple[str, list[tuple[int, int]]]:
+    """Render sentence replacements and their expected bounds."""
+
     parts = []
     bounds = []
     cursor = offset = 0
@@ -55,6 +61,8 @@ def render_rewrites(text: str, spans: list[TextSpan], rewrites: list[str]) -> tu
 def reselect_boundary_rewrites(
         changed: list[int], expected: list[tuple[int, int]], actual: list[tuple[int, int]]
 ) -> set[int]:
+    """Identify replacements responsible for changed sentence boundaries."""
+
     mismatched = set(expected) - set(actual)
     indexes_to_reselect = {index for index in changed if expected[index] in mismatched}
     if not indexes_to_reselect:
@@ -78,6 +86,8 @@ def choose_rewrites(
         beams: int = 16,
         pairing: str = 'non-overlapping',
 ) -> tuple[str, Selection]:
+    """Select and render watermark candidates while preserving sentence boundaries."""
+
     if not one_sided:
         choices = []
         for sign in (1, -1):
@@ -93,6 +103,8 @@ def choose_rewrites(
             choices.append((rendered, selection))
 
         def strength(choice):
+            """Measure the watermark strength of a candidate selection."""
+
             selection = choice[1]
             if not selection.rewritten_scores or not selection.rewrite_null_sd:
                 return -math.inf
@@ -166,6 +178,8 @@ def choose_lsh_rewrites(
         method: str, dimensions: int, language: str, seed: int, bits: int, margin: float, one_sided: bool = False,
         beams: int = 16,
 ) -> tuple[str, Selection]:
+    """Select and render candidates using LSH key synchronization."""
+
     hasher = SemanticLSH(seed, dimensions, bits, margin)
     segmenter = pysbd.Segmenter(language=language, char_span=True)
     originals = [span.sent.strip() for span in spans]
@@ -216,6 +230,7 @@ def add_candidate_set(client, originals, pending, paraphrases, embedded, *, cand
                       paraphrase_model, embedding_model, dimensions, batch, n_jobs, thinking_effort,
                       generate=generate_paraphrases, embed=embed_vectors):
     """Request and embed new, distinct paraphrases for selected sentences."""
+
     extra = generate(client, [originals[index] for index in pending], paraphrase_model, candidates,
                      batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort)
     additions = []
@@ -251,6 +266,8 @@ def replenish_candidates(
     boundary_cache = {}
 
     def usable_count(index):
+        """Count distinct candidates that preserve sentence boundaries."""
+
         usable = set()
         for candidate, vector in zip(paraphrases[index], embedded[index].candidates, strict=True):
             if candidate == originals[index] or candidate in usable or (hasher and not hasher.stable(vector)):
@@ -283,6 +300,8 @@ def replenish_candidates(
 
 
 def read_sentences(input_file: Path, language: str) -> tuple[str, list[TextSpan]]:
+    """Read and segment an input text."""
+
     try:
         with input_file.open(newline='') as source:
             text = source.read().removeprefix('\ufeff')
@@ -302,6 +321,7 @@ def read_sentences(input_file: Path, language: str) -> tuple[str, list[TextSpan]
 
 def align_candidates(sentences, paraphrases, vectors, key_vectors):
     """Keep candidates and embeddings aligned when the provider skips an input."""
+
     embedded = []
     remaining_vectors = iter(vectors)
     for index, (alternatives, direction) in enumerate(zip(paraphrases, key_vectors, strict=True)):

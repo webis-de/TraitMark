@@ -21,6 +21,8 @@ from openai import OpenAIError
 
 
 def tracking_path():
+    """Return the output checkpoint path for the current command."""
+
     context = click.get_current_context(silent=True)
     if context is None:
         return None
@@ -35,6 +37,8 @@ def tracking_path():
 
 @contextmanager
 def connect(path, *, create):
+    """Open the SQLite batch tracking store."""
+
     if path is None or (not create and not path.exists()):
         yield None
         return
@@ -48,6 +52,8 @@ def connect(path, *, create):
 
 
 def remember_batch(batch_id, request_hash):
+    """Record a submitted batch and its request hash."""
+
     with connect(tracking_path(), create=True) as db:
         if db is not None:
             db.execute('INSERT OR REPLACE INTO api_batches VALUES (?, ?)', (batch_id, request_hash))
@@ -55,6 +61,8 @@ def remember_batch(batch_id, request_hash):
 
 
 def find_batch(request_hash):
+    """Find the previously submitted batch for a request hash."""
+
     with connect(tracking_path(), create=False) as db:
         if db is None:
             return None
@@ -64,11 +72,15 @@ def find_batch(request_hash):
 
 
 def has_batches():
+    """Check whether the current checkpoint has submitted batches."""
+
     with connect(tracking_path(), create=False) as db:
         return bool(db and db.execute('SELECT 1 FROM api_batches LIMIT 1').fetchone())
 
 
 def matches_checkpoint(path):
+    """Check whether the current command matches the checkpoint signature."""
+
     from .document_batches import checkpoint_signature, read_documents
 
     context = click.get_current_context()
@@ -88,6 +100,8 @@ def matches_checkpoint(path):
 
 
 def cancel_current_batches(api_key_file, endpoint, batch):
+    """Cancel batches belonging to the current command."""
+
     if not batch:
         raise click.UsageError('--cancel requires --batch.')
     path = tracking_path()
@@ -102,6 +116,8 @@ def cancel_current_batches(api_key_file, endpoint, batch):
 
 
 def remove_cancelled_checkpoint(path):
+    """Remove a cancelled checkpoint when it is no longer in use."""
+
     from .document_batches import lock_checkpoint, remove_checkpoint
 
     try:
@@ -122,6 +138,7 @@ def remove_cancelled_checkpoint(path):
 
 def discard_empty_checkpoint(path):
     """Remove an interrupted checkpoint only when it belongs to this command and has no work."""
+
     if path is None or not path.exists():
         return
 
@@ -140,6 +157,8 @@ def discard_empty_checkpoint(path):
 
 
 def cancel_batches(path, api_key_file, endpoint):
+    """Request cancellation of the batches in a checkpoint."""
+
     with connect(path, create=False) as db:
         if db is None:
             click.echo('No submitted batches found for this command.')

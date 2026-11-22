@@ -7,6 +7,8 @@ from posthoc_watermarking.detection import detection_statistics, render_detectio
 
 class DetectionTests(unittest.TestCase):
     def test_structured_statistics_render_in_existing_console_format(self):
+        """Check that structured statistics render in existing console format."""
+
         result = detection_statistics([.1, .3], .5, 'ordinary', 42, .01, True)
         self.assertIs(result['two_sided'], True)
         self.assertEqual(result['score_unit'], 'sentence')
@@ -33,6 +35,8 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(json.loads(json.dumps(result, allow_nan=False)), result)
 
     def test_missing_tests_have_json_null_values(self):
+        """Check that missing tests have json null values."""
+
         for scores in ([], [0., 0.]):
             result = detection_statistics(scores, 0., 'contrastive', 42, .01)
             self.assertIsNone(result['p_value'])
