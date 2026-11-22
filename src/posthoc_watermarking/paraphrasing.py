@@ -19,6 +19,7 @@ from queue import Empty, Queue
 from threading import Event, Thread
 
 from openai import APIStatusError, OpenAI, OpenAIError
+from .api_errors import describe_api_error
 from tqdm import tqdm
 
 from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, is_content_rejection, run_batches
@@ -127,7 +128,7 @@ def generate_paraphrases(
                 response = client.responses.create(**request_body)
             except APIStatusError as exc:
                 if not is_content_rejection(exc):
-                    raise ValueError(f'Paraphrasing sentence {index}: {exc}') from exc
+                    raise ValueError(f'Paraphrasing sentence {index}: {describe_api_error(exc)}') from exc
                 failure = ContentRejected()
             except (OpenAIError, KeyError, TypeError, ValueError) as exc:
                 raise ValueError(f'Paraphrasing sentence {index}: {exc}') from exc

@@ -72,6 +72,11 @@ Each backend defaults to 40% GPU memory utilization. Adjust `--embedding-gpu-mem
 `--paraphrase-arg=...` options to pass further vLLM arguments. `inference-server --help` lists ports and other
 settings. Stopping the command stops both backend processes.
 
+On Apple Silicon, install [vLLM Metal](https://github.com/vllm-project/vllm-metal#installation) separately so its
+`vllm` command is available on `PATH`, then run `uv run inference-server` with models supported by that backend.
+The `inference` extra installs vLLM on Linux. vLLM Metal's text embedding support is experimental, so check its
+[supported model list](https://github.com/vllm-project/vllm-metal/blob/main/docs/supported_models.md) for your models.
+
 Alternatively, build and run the Docker image based on the upstream vLLM image:
 
 ```sh

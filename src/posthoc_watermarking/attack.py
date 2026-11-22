@@ -382,7 +382,8 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
                     atomic_text(output, rewritten)
 
     except (OSError, UnicodeError, ValueError, RuntimeError, OpenAIError) as exc:
-        raise click.ClickException(str(exc)) from exc
+        from .api_errors import describe_api_error
+        raise click.ClickException(describe_api_error(exc)) from exc
 
 
 @main.command('attack')

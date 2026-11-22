@@ -21,6 +21,7 @@ import click
 from openai import APIStatusError, DefaultHttpxClient, OpenAI, OpenAIError
 from tqdm import tqdm
 
+from .api_errors import describe_api_error
 from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, is_content_rejection, run_batches
 from .scoring import Vector, unit
 
@@ -97,7 +98,7 @@ def embed_vectors(
                 pass
             except APIStatusError as exc:
                 if not is_content_rejection(exc):
-                    raise ValueError(f'Embedding request {request.custom_id}: {exc}') from exc
+                    raise ValueError(f'Embedding request {request.custom_id}: {describe_api_error(exc)}') from exc
             except (OpenAIError, KeyError, TypeError, ValueError) as exc:
                 raise ValueError(f'Embedding request {request.custom_id}: {exc}') from exc
 

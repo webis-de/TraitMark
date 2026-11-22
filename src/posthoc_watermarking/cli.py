@@ -18,6 +18,7 @@ from pathlib import Path
 import click
 from openai import OpenAIError
 
+from .api_errors import describe_api_error
 from .detection import detection_statistics, render_detection
 from .document_batches import confirm_overwrite, register_many_commands
 from .lsh import SemanticLSH, metadata as lsh_metadata
@@ -186,7 +187,7 @@ def embed(
                     seed=seed, no_batch=no_batch, lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
                 )
         except (OpenAIError, OSError, ValueError) as exc:
-            raise click.ClickException(str(exc)) from exc
+            raise click.ClickException(describe_api_error(exc)) from exc
 
     if lsh:
         rendered, selection = choose_lsh_rewrites(
@@ -248,7 +249,7 @@ def detect(
         with api_client(api_key, endpoint) as client:
             vectors = embed_vectors(client, sentences, embedding_model, dimensions, no_batch=no_batch)
     except (OpenAIError, OSError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise click.ClickException(describe_api_error(exc)) from exc
 
     if lsh:
         scores, null_sd = SemanticLSH(seed, dimensions, lsh_bits, lsh_margin).score(vectors, method)
