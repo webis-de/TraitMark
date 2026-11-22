@@ -183,7 +183,7 @@ def embed(
         raise click.BadParameter('Choose an output file distinct from the input and API key files.',
                                  param_hint='--output-file')
 
-    if output_file.exists():
+    if output_file.is_file():
         confirm_overwrite(f'Overwrite {output_file}?', yes)
 
     embedded, paraphrases = [], []
@@ -227,7 +227,7 @@ def embed(
             beams=beams,
         )
     try:
-        with click.open_file(output_file.absolute(), 'w', atomic=True) as destination:
+        with click.open_file(output_file.absolute(), 'w', atomic=not output_file.exists() or output_file.is_file()) as destination:
             destination.write(rendered)
     except OSError as exc:
         raise click.ClickException(f'Could not write {output_file}: {exc}') from exc

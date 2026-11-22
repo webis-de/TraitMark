@@ -311,11 +311,11 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
         if directory and output.exists() and not output.is_dir():
             raise click.ClickException('Directory input requires an output directory.')
 
-        if not directory and (
-                source.suffix.lower() != '.jsonl' or output.suffix.lower() != '.jsonl' or output.is_dir()):
-            raise click.ClickException('JSONL input requires an output JSONL file.')
-        if directory:
+        if not directory and output.is_dir():
+            raise click.ClickException('Output must be a file for file input.')
+        if source.is_dir():
             documents = read_documents(source)
+            records_by_id = {json.dumps(key): {'id': key} for key, _ in documents}
         else:
             records = read_jsonl_records(source, allow_extra=True)
             documents = [(record['id'], record['text']) for record in records]
@@ -337,7 +337,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
         if api_key_file and target.resolve() == api_key_file.resolve():
             raise click.ClickException('Output must be distinct from the API key file.')
 
-    if not many and any(target.exists() for target in targets):
+    if not many and any(target.is_file() for target in targets):
         confirm_overwrite(f'Overwrite existing output at {output}?', yes)
 
     try:
@@ -386,7 +386,8 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
                     stream.write(json.dumps(record, ensure_ascii=False) + '\n')
                     stream.flush()
                 else:
-                    atomic_text(output, rewritten)
+                    with click.open_file(output.absolute(), 'w', atomic=not output.exists() or output.is_file()) as stream:
+                        stream.write(rewritten)
 
     except (OSError, UnicodeError, ValueError, RuntimeError, OpenAIError) as exc:
         from .api_errors import describe_api_error

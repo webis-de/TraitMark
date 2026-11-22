@@ -1,4 +1,5 @@
 import io
+import csv
 import json
 import math
 import random
@@ -171,12 +172,13 @@ class LSHCommandTests(unittest.TestCase):
                         unit = 'sentence' if method == 'ordinary' else 'adjacent pair'
                         self.assertIn(f'Scored {unit} count = {count}', detected.output)
                         if many:
-                            stats = json.loads(reports.read_text())
-                            self.assertEqual(stats['id'], 7)
+                            with reports.open() as stream:
+                                stats = next(csv.DictReader(stream))
+                            self.assertEqual(stats['id'], '7')
                             self.assertEqual(stats['score_unit'], unit)
-                            self.assertEqual(stats['count'], count)
-                            self.assertEqual(stats['lsh_bits'], 2)
-                            self.assertEqual(stats['lsh_margin'], 0.)
+                            self.assertEqual(int(stats['count']), count)
+                            self.assertEqual(int(stats['lsh_bits']), 2)
+                            self.assertEqual(float(stats['lsh_margin']), 0.)
                             self.assertEqual(stats['null_variance_mode'], 'grouped-directions')
                             self.assertIn(f'Total scored {unit} count = {count}', detected.output)
 
@@ -223,11 +225,11 @@ class LSHCommandTests(unittest.TestCase):
                 result = CliRunner().invoke(c.main, args + ['-y'])
             self.assertEqual(result.exit_code, 0, result.output)
             callback.assert_called_once()
-            for line in output.read_text().splitlines():
-                stats = json.loads(line)
-                self.assertTrue(stats['lsh'])
-                self.assertEqual(stats['lsh_bits'], 4)
-                self.assertEqual(stats['score_unit'], 'adjacent pair')
+            with output.open() as stream:
+                for stats in csv.DictReader(stream):
+                    self.assertEqual(stats['lsh'], 'True')
+                    self.assertEqual(int(stats['lsh_bits']), 4)
+                    self.assertEqual(stats['score_unit'], 'adjacent pair')
             self.assertFalse(list(root.glob('*.sqlite3')))
 
     def test_completing_statistics_preserves_lsh_mode(self):

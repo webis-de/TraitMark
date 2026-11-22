@@ -107,13 +107,15 @@ uv run posthoc-watermarking embed --help
 
 ```sh
 uv run posthoc-watermarking embed-many texts/ watermarked/ --no-batch
+mkdir -p reports
 uv run posthoc-watermarking detect-many watermarked/ reports/ --no-batch
 uv run posthoc-watermarking embed-many texts.jsonl watermarked.jsonl --no-batch
-uv run posthoc-watermarking detect-many watermarked.jsonl reports.jsonl --no-batch
+uv run posthoc-watermarking detect-many watermarked.jsonl reports.csv --no-batch
 ```
 
 Omit the output path from `detect-many` to print the reports and summary without saving them. Runs without an
-output path do not create a checkpoint for resuming.
+output path do not create a checkpoint for resuming. A file output contains CSV detection statistics. For directory
+input, an existing output directory receives individual reports, while a new or existing file receives CSV.
 
 Directories are searched recursively for `.txt` files, preserving relative paths in the output directory. JSONL
 input requires unique IDs and one text per record. Watermarked JSONL output uses the same format.

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import copy
+import csv
 import hashlib
 import io
 import json
@@ -29,7 +30,6 @@ from .detection import complete_detection_statistics, render_detection, restore_
 
 type DocumentId = str | int
 
-
 def confirm_overwrite(message: str, yes: bool) -> None:
     if not yes:
         click.confirm(message, default=False, abort=True, err=True)
@@ -43,9 +43,6 @@ def read_documents(source: Path, *, allow_extra: bool = False) -> list[tuple[Doc
                 with path.open(newline='') as stream:
                     documents.append((path.relative_to(source).as_posix(), stream.read().removeprefix('\ufeff')))
         return documents
-
-    if source.suffix.lower() != '.jsonl':
-        raise click.ClickException('Input must be a directory of text files or a JSONL file.')
 
     return [(record['id'], record['text']) for record in read_jsonl_records(source, allow_extra=allow_extra)]
 
@@ -186,21 +183,21 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
                              title='Blind detection summary', two_sided=two_sided)
 
 
-def collection_inputs(source, output, api_key_file):
-    directory = source.is_dir()
-    if source == output or (directory and output.is_relative_to(source)):
+def collection_inputs(source, output, api_key_file, operation='embed'):
+    directory = source.is_dir() and (output.is_dir() or (not output.exists() and operation == 'embed'))
+    if source == output or (source.is_dir() and output.is_relative_to(source)):
         raise click.ClickException('Output must be separate from the input and outside its directory.')
     if directory and output.exists() and not output.is_dir():
         raise click.ClickException('Directory input requires an output directory.')
-    if not directory and (output.suffix.lower() != '.jsonl' or output.is_dir()):
-        raise click.ClickException('JSONL input requires an output JSONL file.')
+    if not directory and output.is_dir():
+        raise click.ClickException('Output must be a file for file input.')
 
     documents = read_documents(source)
     if not documents:
         raise click.ClickException('No input documents found.')
 
     targets = [output / key for key, _ in documents] if directory else [output]
-    inputs = {source / key for key, _ in documents} if directory else {source}
+    inputs = {source / key for key, _ in documents} if source.is_dir() else {source}
     if api_key_file is not None:
         inputs.add(api_key_file.resolve())
     for target in targets:
@@ -278,6 +275,16 @@ def export_document(output, key, text):
     atomic_text(target, text)
 
 
+def detection_columns(db, options):
+    columns = []
+    for saved, report in db.execute('SELECT statistics, report FROM results ORDER BY rowid'):
+        statistics = restore_detection_statistics(saved, report, options)
+        for field in ('id', *statistics):
+            if field not in columns:
+                columns.append(field)
+    return columns
+
+
 def restore_exports(db, documents, output, directory, operation, options):
     # Replay any results committed before an interrupted export.
     saved = {
@@ -293,14 +300,21 @@ def restore_exports(db, documents, output, directory, operation, options):
             export_document(output, key, text)
         return set(saved)
 
-    with click.open_file(output, 'w', atomic=True) as stream:
+    with click.open_file(output.absolute(), 'w', atomic=True) as stream:
+        columns = detection_columns(db, options) if operation == 'detect' else []
+        writer = csv.DictWriter(stream, fieldnames=columns, lineterminator='\n')
+        if columns:
+            writer.writeheader()
         for key, _ in documents:
             token = json.dumps(key)
             if token not in saved:
                 continue
             text, report, statistics = saved[token]
             detection = restore_detection_statistics(statistics, report, options) if operation == 'detect' else None
-            stream.write(result_line(key, text, detection, operation))
+            if operation == 'detect':
+                writer.writerow({'id': key, **detection})
+            else:
+                stream.write(result_line(key, text, detection, operation))
     return set(saved)
 
 
@@ -322,6 +336,7 @@ def process_document(command, key, text, input_file, rewritten, options):
 
 def process_pending(db, command, documents, done, output, directory, options):
     operation = command.name
+    columns = detection_columns(db, options) if operation == 'detect' else []
     with TemporaryDirectory(prefix='watermark-batch-') as temporary:
         input_file = Path(temporary) / 'input.txt'
         rewritten = Path(temporary) / 'rewritten.txt'
@@ -340,7 +355,21 @@ def process_pending(db, command, documents, done, output, directory, options):
                        (token, text, report, json.dumps(statistics) if statistics is not None else None))
             db.commit()
 
-            if output is not None and not directory:
+            if output is not None and not directory and operation == 'detect':
+                new_fields = [field for field in ('id', *statistics) if field not in columns]
+                if columns and new_fields:
+                    restore_exports(db, documents, output, directory, operation, options)
+                    columns = detection_columns(db, options)
+                else:
+                    with output.open('a', newline='') as stream:
+                        writer = csv.DictWriter(stream, fieldnames=columns or new_fields, lineterminator='\n')
+                        if not columns:
+                            columns = new_fields
+                            writer.writeheader()
+                        writer.writerow({'id': key, **statistics})
+                        stream.flush()
+                        os.fsync(stream.fileno())
+            elif output is not None and not directory:
                 with output.open('a', newline='') as stream:
                     stream.write(result_line(key, text, statistics, operation))
                     stream.flush()
@@ -393,8 +422,8 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
         click.echo(f'Completed {len(documents)} documents.', err=True)
         return
     source, output = source.resolve(), output.resolve()
-    directory = source.is_dir()
-    documents, targets = collection_inputs(source, output, options.get('api_key_file'))
+    directory = source.is_dir() and (output.is_dir() or (not output.exists() and command.name == 'embed'))
+    documents, targets = collection_inputs(source, output, options.get('api_key_file'), command.name)
 
     operation = command.name
     state = output / f'.~{operation}-batch.sqlite3' if directory else output.with_name(

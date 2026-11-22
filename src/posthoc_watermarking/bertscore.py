@@ -110,11 +110,11 @@ def bertscore_many(reference, candidate, output, yes, model, device, batch_size)
         except click.ClickException as exc:
             raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
         documents.append((key, pairs))
-    if output.exists():
+    if output.is_file():
         confirm_overwrite(f'Overwrite {output}?', yes)
 
     scorer = load_scorer(model, device, batch_size)
-    with click.open_file(output, 'w', atomic=True) as stream:
+    with click.open_file(output.absolute(), 'w', atomic=not output.exists() or output.is_file()) as stream:
         writer = csv.writer(stream, lineterminator='\n')
         writer.writerow(('id', 'sentences', 'precision', 'recall', 'f1'))
         with tqdm(total=len(documents), desc='BERTScore', unit='document') as progress:

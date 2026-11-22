@@ -1,4 +1,5 @@
 import io
+import csv
 import json
 import math
 import unittest
@@ -128,8 +129,9 @@ class TwoSidedTests(unittest.TestCase):
                             self.assertIn(p_line, embedded.output)
                             self.assertEqual(float(z_line.split(' = ')[1]) > 0, one_sided)
                             if many:
-                                record = json.loads(reports.read_text())
-                                self.assertIs(record['two_sided'], not one_sided)
+                                with reports.open() as stream:
+                                    record = next(csv.DictReader(stream))
+                                self.assertEqual(record['two_sided'], str(not one_sided))
                                 self.assertEqual(record['id'], 'doc')
                                 if not one_sided:
                                     self.assertIn('Test alternative = two-sided', detected.output)
@@ -177,7 +179,8 @@ class TwoSidedTests(unittest.TestCase):
                 result = CliRunner().invoke(c.main, args + ['-y'])
             self.assertEqual(result.exit_code, 0, result.output)
             callback.assert_called_once()
-            self.assertTrue(all(json.loads(line)['two_sided'] for line in output.read_text().splitlines()))
+            with output.open() as stream:
+                self.assertTrue(all(row['two_sided'] == 'True' for row in csv.DictReader(stream)))
             self.assertIn('Null hypotheses rejected = 2/2 (100.0%)', result.output)
 
     def test_saved_report_parser_recovers_two_sided_p_value(self):

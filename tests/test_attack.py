@@ -171,6 +171,18 @@ class AttackTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(Path('output/nested/a.txt').read_text(), 'rewritten')
 
+    def test_extensionless_and_dev_null_outputs(self):
+        from pathlib import Path
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            Path('input').write_text('{"id":1,"text":"hello"}\n')
+            with patch('posthoc_watermarking.attack.BigramAttack') as attack:
+                attack.return_value.text.return_value = 'rewritten'
+                result = runner.invoke(main, ['attack-many', 'input', 'output'])
+                self.assertEqual(result.exit_code, 0, result.output)
+                result = runner.invoke(main, ['attack', 'input', '-o', '/dev/null'])
+                self.assertEqual(result.exit_code, 0, result.output)
+
     def test_semstamp_prompt_is_preserved_and_resume_accepts_metadata(self):
         import json
         from pathlib import Path

@@ -80,6 +80,16 @@ class BertScoreTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertIn('F1: 0.300000', result.output)
 
+    def test_dev_null_output(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            ref, candidate = root / 'reference', root / 'candidate'
+            ref.write_text('{"id":"one","text":"original one"}\n')
+            candidate.write_text('{"id":"one","text":"rewritten one"}\n')
+            with patch('posthoc_watermarking.bertscore.load_scorer', return_value=Scorer()):
+                result = CliRunner().invoke(main, ['bertscore-many', str(ref), str(candidate), '/dev/null'])
+            self.assertEqual(result.exit_code, 0, result.output)
+
     def test_sentence_average_and_batch_size(self):
         from posthoc_watermarking.bertscore import compare, sentence_pairs
         pairs = sentence_pairs('First. Second.', 'Changed. Rewritten.')

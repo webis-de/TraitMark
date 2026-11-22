@@ -1,4 +1,5 @@
 import json
+import csv
 import math
 import unittest
 from contextlib import nullcontext
@@ -48,7 +49,7 @@ class SemStampTests(unittest.TestCase):
                 result = runner.invoke(cli.main, ['detect', str(output), *common])
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertIn('Scored transition count = 2', result.output)
-                source, scores = root / 'in.jsonl', root / 'scores.jsonl'
+                source, scores = root / 'in.jsonl', root / 'scores.csv'
                 source.write_text(json.dumps({'id': 'one', 'text': original.read_text()}) + '\n')
                 watermarked = root / 'watermarked.jsonl'
                 result = runner.invoke(cli.main, ['embed-many', str(source), str(watermarked), *common, '-y'])
@@ -57,11 +58,12 @@ class SemStampTests(unittest.TestCase):
                 self.assertEqual(json.loads(watermarked.read_text())['text'], original.read_text())
                 result = runner.invoke(cli.main, ['detect-many', str(watermarked), str(scores), *common, '-y'])
                 self.assertEqual(result.exit_code, 0, result.output)
-                row = json.loads(scores.read_text())
-                self.assertEqual(row['count'], 2)
+                with scores.open() as stream:
+                    row = next(csv.DictReader(stream))
+                self.assertEqual(int(row['count']), 2)
                 self.assertEqual(row['score_unit'], 'transition')
                 self.assertEqual(row['method'], 'semstamp')
-                self.assertFalse(row['two_sided'])
+                self.assertEqual(row['two_sided'], 'False')
 
     def test_requires_two_sentences(self):
         with TemporaryDirectory() as directory:

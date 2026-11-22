@@ -1,4 +1,5 @@
 import json
+import csv
 import sqlite3
 import unittest
 from contextlib import nullcontext
@@ -25,7 +26,22 @@ class DocumentBatchTests(unittest.TestCase):
         self.runner = CliRunner()
 
     def records(self, path):
-        return [json.loads(line) for line in path.read_text().splitlines()]
+        text = path.read_text()
+        if not text.startswith('id,'):
+            return [json.loads(line) for line in text.splitlines()]
+        rows = list(csv.DictReader(text.splitlines()))
+        for row in rows:
+            for key, value in row.items():
+                if not value:
+                    row[key] = None
+                elif value in ('True', 'False'):
+                    row[key] = value == 'True'
+                else:
+                    try:
+                        row[key] = json.loads(value)
+                    except (ValueError, TypeError):
+                        pass
+        return rows
 
     def write_jsonl(self, records):
         source = self.root / 'input.jsonl'
@@ -73,6 +89,7 @@ class DocumentBatchTests(unittest.TestCase):
         (source / 'two.TXT').write_text('Two.')
         (source / 'ignored.md').write_text('Ignored')
         output = self.root / 'reports'
+        output.mkdir()
         with patch.object(detect, 'callback', lambda **options: (click.echo('p-value = 0.01') or detection_result())) as callback:
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
@@ -103,6 +120,52 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertIn('ID = "second"', result.output)
         self.assertIn('Documents processed = 2', result.output)
         self.assertEqual(list(self.root.iterdir()), [source])
+
+    def test_extensionless_files_and_dev_null_outputs(self):
+        source = self.root / 'input'
+        source.write_text('{"id":"first","text":"Only one sentence."}\n')
+        output = self.root / 'output'
+        with patch.object(detect, 'callback', return_value=detection_result()):
+            result = self.runner.invoke(main, ['detect-many', str(source), str(output), '--no-batch'])
+            self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self.records(output)[0]['id'], 'first')
+        text = self.root / 'text'
+        text.write_text('Only one sentence.')
+        result = self.runner.invoke(main, ['embed', str(text), '/dev/null', '--no-batch'])
+        self.assertEqual(result.exit_code, 0, result.output)
+
+    def test_directory_detection_to_csv(self):
+        source = self.root / 'texts'
+        source.mkdir()
+        (source / 'a.txt').write_text('First.')
+        output = self.root / 'scores'
+        with patch.object(detect, 'callback', return_value=detection_result()):
+            result = self.invoke('detect-many', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self.records(output)[0]['id'], 'a.txt')
+        self.assertNotIn(b'\r\n', output.read_bytes())
+
+    def test_csv_adds_fields_from_later_records_and_recovers_on_resume(self):
+        source = self.write_jsonl([{'id': 'first', 'text': 'first'}, {'id': 'second', 'text': 'second'}])
+        output = self.root / 'scores'
+        def callback(input_file, **options):
+            statistics = detection_result()
+            if input_file.read_text() == 'second':
+                statistics['extra_detail'] = 'later'
+            return statistics
+
+        with patch.object(detect, 'callback', side_effect=callback), \
+                patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
+            result = self.invoke('detect-many', source, output)
+        self.assertNotEqual(result.exit_code, 0)
+        before = self.records(output)
+        self.assertIsNone(before[0]['extra_detail'])
+        self.assertEqual(before[1]['extra_detail'], 'later')
+        with patch.object(detect, 'callback') as callback:
+            result = self.invoke('detect-many', source, output)
+        self.assertEqual(result.exit_code, 0, result.output)
+        callback.assert_not_called()
+        self.assertEqual(self.records(output), before)
 
     def test_embed_many_still_requires_output(self):
         source = self.write_jsonl([{'id': 1, 'text': 'One.'}])
@@ -165,6 +228,7 @@ class DocumentBatchTests(unittest.TestCase):
             (source / name).write_text(text)
         output = self.root / 'watermarked'
         reports = self.root / 'reports'
+        reports.mkdir()
         def vectors(client, texts, model, dimensions, **options):
             return [(1., 0.) if i % 2 == 0 else (0., 1.) for i in range(len(texts))]
         with patch('posthoc_watermarking.cli.api_client', side_effect=lambda *args: nullcontext(None)), \
@@ -184,7 +248,7 @@ class DocumentBatchTests(unittest.TestCase):
 
     def test_input_validation_errors(self):
         cases = [
-            ('unsupported.txt', 'text', 'Input must be a directory'),
+            ('unsupported.txt', 'text', 'JSONL line 1'),
             ('malformed.jsonl', '{broken}\n', 'JSONL line 1'),
             ('empty.jsonl', ' \n\n', 'No input documents'),
             ('array.jsonl', '[]\n', 'must contain id'),
@@ -230,9 +294,7 @@ class DocumentBatchTests(unittest.TestCase):
         file_output.write_text('keep')
         for source_path, output, message in (
             (source, source, 'Output must be separate'),
-            (source, self.root / 'out.txt', 'requires an output JSONL'),
-            (source, directory, 'requires an output JSONL'),
-            (directory, file_output, 'requires an output directory'),
+            (source, directory, 'must be a file'),
         ):
             with self.subTest(source=source_path, output=output):
                 result = self.invoke('detect-many', source_path, output)
@@ -247,6 +309,8 @@ class DocumentBatchTests(unittest.TestCase):
         for operation, command in (('embed', embed), ('detect', detect)):
             with self.subTest(operation=operation):
                 output = self.root / operation
+                if operation == 'detect':
+                    output.mkdir()
                 seen = []
                 def callback(input_file, output_file=None, **options):
                     seen.append(input_file.read_bytes())
@@ -288,6 +352,7 @@ class DocumentBatchTests(unittest.TestCase):
         source.mkdir()
         (source / 'one.txt').write_text('Text.')
         output = self.root / 'reports'
+        output.mkdir()
         with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Report') or detection_result())) as callback:
             with patch('posthoc_watermarking.document_batches.atomic_text', side_effect=OSError('disk full')):
                 result = self.invoke('detect-many', source, output)
@@ -317,6 +382,7 @@ class DocumentBatchTests(unittest.TestCase):
         (source / 'nested').mkdir(parents=True)
         (source / 'nested' / 'one.txt').write_text('Text.')
         output = self.root / 'reports'
+        output.mkdir()
         with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Report') or detection_result())) as callback:
             with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
                 result = self.invoke('detect-many', source, output)
@@ -341,6 +407,8 @@ class DocumentBatchTests(unittest.TestCase):
             for source in (directory, jsonl):
                 with self.subTest(operation=operation, source=source):
                     output = self.root / (operation + ('-files' if source.is_dir() else '.jsonl'))
+                    if operation == 'detect' and source.is_dir():
+                        output.mkdir()
                     state = (output / f'.~{operation}-batch.sqlite3' if source.is_dir()
                              else output.with_name(f'.~{output.name}.{operation}-batch.sqlite3'))
                     def callback(input_file, output_file=None, **options):
@@ -723,6 +791,8 @@ class DocumentBatchTests(unittest.TestCase):
                             (source / 'first.txt').write_text('first')
                             (source / 'second.txt').write_text('second')
                             output = root / 'output'
+                            if operation == 'detect':
+                                output.mkdir()
                         else:
                             source = root / 'input.jsonl'
                             source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n'
