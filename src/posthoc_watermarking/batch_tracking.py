@@ -1,27 +1,11 @@
 """Track submitted API batches in the output's SQLite checkpoint."""
 
-import hashlib
-import json
-import os
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
 import click
 from openai import OpenAIError
-
-
-def invocation_id():
-    context = click.get_current_context(silent=True)
-    if context is None or not context.params:
-        return None
-    params = {key: str(value) if isinstance(value, Path) else value
-              for key, value in context.params.items() if key not in {'cancel', 'yes', 'n_jobs'}}
-    identity = json.dumps({'command': context.command.name, 'params': params,
-                           'base_url': os.environ.get('OPENAI_BASE_URL'),
-                           'organization': os.environ.get('OPENAI_ORG_ID'),
-                           'project': os.environ.get('OPENAI_PROJECT_ID')}, sort_keys=True, default=str)
-    return hashlib.sha256(identity.encode()).hexdigest()
 
 
 def tracking_path():
@@ -45,8 +29,7 @@ def connect(path, *, create):
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=30)
-    db.execute('CREATE TABLE IF NOT EXISTS api_batches '
-               '(id TEXT PRIMARY KEY, invocation TEXT NOT NULL, request_hash TEXT NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS api_batches (id TEXT PRIMARY KEY, request_hash TEXT NOT NULL)')
     db.commit()
     with closing(db):
         yield db
@@ -55,8 +38,7 @@ def connect(path, *, create):
 def remember_batch(batch_id, request_hash):
     with connect(tracking_path(), create=True) as db:
         if db is not None:
-            db.execute('INSERT OR REPLACE INTO api_batches VALUES (?, ?, ?)',
-                       (batch_id, invocation_id(), request_hash))
+            db.execute('INSERT OR REPLACE INTO api_batches VALUES (?, ?)', (batch_id, request_hash))
             db.commit()
 
 
@@ -64,23 +46,66 @@ def find_batch(request_hash):
     with connect(tracking_path(), create=False) as db:
         if db is None:
             return None
-        row = db.execute('SELECT id FROM api_batches WHERE invocation = ? AND request_hash = ? '
-                         'ORDER BY rowid DESC LIMIT 1', (invocation_id(), request_hash)).fetchone()
+        row = db.execute('SELECT id FROM api_batches WHERE request_hash = ? ORDER BY rowid DESC LIMIT 1',
+                         (request_hash,)).fetchone()
         return row[0] if row else None
 
 
 def has_batches():
     with connect(tracking_path(), create=False) as db:
-        return bool(db and db.execute('SELECT 1 FROM api_batches WHERE invocation = ? LIMIT 1',
-                                      (invocation_id(),)).fetchone())
+        return bool(db and db.execute('SELECT 1 FROM api_batches LIMIT 1').fetchone())
+
+
+def matches_checkpoint(path):
+    from .document_batches import checkpoint_signature, read_documents
+
+    context = click.get_current_context()
+    params = context.params
+    many = context.command.name.endswith('-many')
+    source = Path(params['input_path'] if many else params['input_file']).resolve()
+    output = Path(params.get('output') or params['output_file']).resolve()
+    excluded = {'input_path', 'output', 'yes', 'cancel'} if many else {
+        'input_file', 'output_file', 'prepared', 'render', 'yes', 'cancel'}
+    options = {key: value for key, value in params.items() if key not in excluded}
+    documents = read_documents(source) if many else [(source.name, source.read_text())]
+    signature = checkpoint_signature(context.command.name.removesuffix('-many'), source, output, options, documents)
+
+    with closing(sqlite3.connect(path)) as db:
+        saved = db.execute('SELECT signature FROM metadata').fetchone()
+    return bool(saved and saved[0] == signature)
 
 
 def cancel_current_batches(api_key_file, endpoint, batch):
     if not batch:
         raise click.UsageError('--cancel requires --batch.')
     path = tracking_path()
-    if not cancel_batches(path, api_key_file, endpoint, invocation_id()):
+    if path is None or not path.exists() or not matches_checkpoint(path):
+        click.echo('No submitted batches found for this command.')
+        return
+    status = cancel_batches(path, api_key_file, endpoint)
+    if status == 'cancelled':
+        remove_cancelled_checkpoint(path)
+    elif not status:
         discard_empty_checkpoint(path)
+
+
+def remove_cancelled_checkpoint(path):
+    from .document_batches import lock_checkpoint, remove_checkpoint
+
+    try:
+        with lock_checkpoint(path):
+            remove_checkpoint(path)
+            click.echo('Removed cancelled batch checkpoint.')
+    except click.ClickException:
+        with connect(path, create=False) as db:
+            if db is not None:
+                db.execute('CREATE TABLE IF NOT EXISTS cancel_requested (requested INTEGER)')
+                db.commit()
+        try:
+            with lock_checkpoint(path):
+                pass
+        except click.ClickException:
+            click.echo('Cancellation requested. The active process will remove its checkpoint when it stops.')
 
 
 def discard_empty_checkpoint(path):
@@ -93,28 +118,30 @@ def discard_empty_checkpoint(path):
     try:
         with lock_checkpoint(path):
             with closing(sqlite3.connect(path)) as db:
-                saved = db.execute('SELECT invocation FROM batch_identity').fetchone()
                 results = db.execute('SELECT 1 FROM results LIMIT 1').fetchone()
                 batches = db.execute('SELECT 1 FROM api_batches LIMIT 1').fetchone()
-            if saved and saved[0] == invocation_id() and not results and not batches:
+            if not results and not batches:
                 remove_checkpoint(path)
                 click.echo('Removed empty checkpoint. No API batch had been submitted.')
     except click.ClickException:
         click.echo('The checkpoint is in use. No submitted batch was found for this command.')
 
 
-def cancel_batches(path, api_key_file, endpoint, invocation=None):
+def cancel_batches(path, api_key_file, endpoint):
     with connect(path, create=False) as db:
         if db is None:
             click.echo('No submitted batches found for this command.')
             return False
-        rows = (db.execute('SELECT id FROM api_batches WHERE invocation = ?', (invocation,)).fetchall()
-                if invocation else db.execute('SELECT id FROM api_batches').fetchall())
+
+        rows = db.execute('SELECT id FROM api_batches').fetchall()
         if not rows:
             click.echo('No submitted batches found for this command.')
             return False
+
         from .provider import api_client, describe_api_error, read_api_key
+
         try:
+            cancelled = False
             with api_client(read_api_key(api_key_file), endpoint) as client:
                 for (batch_id,) in rows:
                     batch = client.batches.retrieve(batch_id)
@@ -123,6 +150,8 @@ def cancel_batches(path, api_key_file, endpoint, invocation=None):
                     else:
                         batch = client.batches.cancel(batch_id)
                         click.echo(f'Batch {batch_id}: {batch.status}.')
+                    cancelled |= batch.status in {'cancelling', 'cancelled'}
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
-        return True
+
+        return 'cancelled' if cancelled else 'finished'
