@@ -18,6 +18,7 @@ import re
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
+from threading import Lock
 
 import click
 import pysbd
@@ -154,6 +155,74 @@ class FullParaphraseAttack:
         return result.strip()
 
 
+class BigramOpenAIAttack:
+    """Generate sentence paraphrases through the API and select by bigram overlap."""
+
+    def __init__(self, client, model, candidates, threshold, device, max_output_tokens):
+        try:
+            import torch
+            from bert_score import BERTScorer
+            from transformers import AutoTokenizer
+        except ImportError as exc:
+            raise click.ClickException('Install attack dependencies with: uv sync --extra attack') from exc
+
+        self.client, self.model = client, model
+        self.candidates, self.threshold = candidates, threshold
+        self.max_output_tokens = max_output_tokens
+        self.torch = torch
+        self.tokenizer = AutoTokenizer.from_pretrained('AbeHou/opt-1.3b-semstamp')
+        self.scorer = BERTScorer(model_type='microsoft/deberta-xlarge-mnli', rescale_with_baseline=True,
+                                 lang='en', device=device or ('cuda' if torch.cuda.is_available() else 'cpu'))
+        self.scoring_lock = Lock()
+
+    def sentence(self, sentence, context):
+        prompt = (f'Previous context: {context} \n'
+                  f' Paraphrase in {self.candidates} different ways and return a numbered list : {sentence}')
+        options = {'max_output_tokens': self.max_output_tokens} if self.max_output_tokens is not None else {}
+        for _ in range(10):
+            response = self.client.responses.create(model=self.model, input=prompt, **options)
+            if response.status != 'completed' or not response.output_text:
+                reason = getattr(getattr(response, 'incomplete_details', None), 'reason', None)
+                if reason == 'content_filter':
+                    raise ContentFiltered('API filtered the paraphrase response.')
+                raise ValueError(f'API returned no completed paraphrases (status: {response.status}, '
+                                 f'reason: {reason or "not provided"}).')
+            candidates = re.findall(r'^\s*\d+[.)\]\*·:]\s+(.+?)(?=\n\s*\d+[.)\]\*·:]\s+|\Z)',
+                                    response.output_text, flags=re.MULTILINE | re.DOTALL)
+            candidates = [item.strip() for item in candidates if item.strip()]
+            if len(candidates) >= self.candidates:
+                candidates = candidates[:self.candidates]
+                break
+        else:
+            raise ValueError(f'API did not return {self.candidates} numbered paraphrases after 10 attempts.')
+        # The local tokenizer and scorer are shared between concurrent documents.
+        with self.scoring_lock, self.torch.inference_mode():
+            _, _, f1 = self.scorer.score(candidates, [sentence] * len(candidates))
+            scores = f1.tolist()
+            reference = max(range(len(scores)), key=scores.__getitem__)
+            order = [reference] + [i for i in range(len(scores)) if i != reference]
+            candidates = [candidates[i] for i in order]
+            scores = [scores[i] for i in order]
+            original_ids = self.tokenizer(sentence)['input_ids']
+            candidate_ids = [self.tokenizer(candidate)['input_ids'] for candidate in candidates]
+            return candidates[select_candidate(original_ids, candidate_ids, scores, self.threshold)]
+
+    def text(self, text):
+        segmenter = pysbd.Segmenter(language='en', char_span=True)
+        parts, context, cursor = [], [], 0
+        for span in segmenter.segment(text):
+            if not span.sent.strip():
+                continue
+            start = span.end - len(span.sent.lstrip())
+            end = span.start + len(span.sent.rstrip())
+            sentence = text[start:end]
+            parts.extend((text[cursor:start], self.sentence(sentence, context)))
+            context.append(sentence)
+            cursor = end
+        parts.append(text[cursor:])
+        return ''.join(parts)
+
+
 def parallel_paraphrases(attack, documents, n_jobs):
     """Yield completed requests promptly, draining in-flight successes on failure."""
     pending_documents = iter(documents)
@@ -195,7 +264,7 @@ def parallel_paraphrases(attack, documents, n_jobs):
 
 def attack_options(command):
     options = (
-        click.option('-m', '--method', type=click.Choice(['bigram', 'full']), default='bigram', show_default=True),
+        click.option('-m', '--method', type=click.Choice(['bigram', 'bigram-openai', 'full']), default='bigram', show_default=True),
         click.option('-p', '--paraphrase-model', default='gpt-6-luna', show_default=True,
                      help='Model for the API attack.'),
         click.option('--max-output-tokens', type=click.IntRange(min=1), default=None,
@@ -205,6 +274,8 @@ def attack_options(command):
                      metavar='FILE', help='Read the OpenAI API key from FILE. Defaults to OPENAI_API_KEY.'),
         click.option('--endpoint', help='API base URL. Defaults to OPENAI_BASE_URL or the OpenAI endpoint.'),
         click.option('--beams', type=click.IntRange(min=2), default=25, show_default=True),
+        click.option('--candidates', type=click.IntRange(min=2), default=10, show_default=True,
+                     help='Number of API candidates per sentence for bigram-openai.'),
         click.option('--threshold', type=click.FloatRange(0, 1), default=0.1, show_default=True,
                      help='Maximum relative decrease in BERTScore from the first beam.'),
         click.option('--device', default=None, help='PyTorch device for the bigram attack.'),
@@ -221,7 +292,7 @@ def main():
 
 
 def process(source, output, *, many, method, paraphrase_model, api_key_file, endpoint,
-            beams, threshold, device, yes, n_jobs=10, max_output_tokens=None):
+            beams, threshold, device, yes, n_jobs=10, max_output_tokens=None, candidates=10):
     from contextlib import ExitStack
     from openai import OpenAIError
     from .provider import api_client, read_api_key
@@ -274,9 +345,13 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
             return
 
         with ExitStack() as stack:
-            if method == 'full':
+            if method in ('full', 'bigram-openai'):
                 client = stack.enter_context(api_client(read_api_key(api_key_file), endpoint))
-                attack = FullParaphraseAttack(client, paraphrase_model, max_output_tokens)
+                if method == 'full':
+                    attack = FullParaphraseAttack(client, paraphrase_model, max_output_tokens)
+                else:
+                    attack = BigramOpenAIAttack(client, paraphrase_model, candidates, threshold,
+                                                device, max_output_tokens)
             else:
                 attack = BigramAttack(beams, threshold, device)
             if many and not directory:
@@ -292,7 +367,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
                     stream.write('\n')
                     stream.flush()
 
-            if many and method == 'full':
+            if many and method in ('full', 'bigram-openai'):
                 results = parallel_paraphrases(attack, documents, n_jobs)
             else:
                 results = ((key, attack.text(text)) for key, text in documents)

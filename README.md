@@ -100,12 +100,12 @@ the authors' NLTK tokenizer. Sentences exceeding 60 Pegasus tokens are paraphras
 
 The attack processes each sentence separately and may change meaning. Review the output before use.
 
-For a whole-document API paraphrase instead, use `--method api`. It sends `Paraphrase: ` followed by the
+For a whole-document API paraphrase instead, use `--method full`. It sends `Paraphrase: ` followed by the
 document, using immediate requests and `gpt-6-luna` by default. The local model dependencies are not needed:
 
 ```sh
-uv run watermark-attack attack input.txt -o attacked.txt --method api
-uv run watermark-attack attack-many texts.jsonl attacked.jsonl --method api \
+uv run watermark-attack attack input.txt -o attacked.txt --method full
+uv run watermark-attack attack-many texts.jsonl attacked.jsonl --method full \
   --endpoint http://localhost:8000/v1 --paraphrase-model MODEL
 ```
 

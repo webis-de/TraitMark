@@ -7,6 +7,29 @@ from posthoc_watermarking.attack import main, select_candidate
 
 
 class AttackTests(unittest.TestCase):
+    def test_openai_bigram_uses_context_and_best_bertscore_baseline(self):
+        from contextlib import nullcontext
+        from threading import Lock
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from posthoc_watermarking.attack import BigramOpenAIAttack
+
+        attack = BigramOpenAIAttack.__new__(BigramOpenAIAttack)
+        attack.client = Mock()
+        attack.client.responses.create.return_value = SimpleNamespace(
+            status='completed', output_text='1. Similar.\n2. Best.\n3. Different.')
+        attack.model, attack.candidates, attack.threshold = 'gpt-6-luna', 3, 0.1
+        attack.max_output_tokens = None
+        attack.torch, attack.scoring_lock = SimpleNamespace(inference_mode=nullcontext), Lock()
+        attack.scorer = SimpleNamespace(score=Mock(return_value=(None, None,
+                                            SimpleNamespace(tolist=lambda: [.86, 1., .95]))))
+        ids = {'Original.': [1, 2, 3], 'Similar.': [4, 5], 'Best.': [1, 2], 'Different.': [6, 7]}
+        attack.tokenizer = lambda text: {'input_ids': ids[text]}
+        self.assertEqual(attack.sentence('Original.', ['Earlier.']), 'Different.')
+        request = attack.client.responses.create.call_args.kwargs
+        self.assertIn("Previous context: ['Earlier.']", request['input'])
+        self.assertEqual(request['model'], 'gpt-6-luna')
+
     def test_empty_beams_are_excluded_before_scoring(self):
         from contextlib import nullcontext
         from types import SimpleNamespace
