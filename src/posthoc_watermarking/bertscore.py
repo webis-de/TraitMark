@@ -96,12 +96,15 @@ def bertscore_many(reference, candidate, output, yes, model, device, batch_size)
     candidate_by_id = {(type(key), key): text for key, text in candidates}
     if not references or not candidates:
         raise click.ClickException('Both input collections must contain documents.')
-    if ref_by_id.keys() != candidate_by_id.keys():
-        raise click.ClickException('Input collections must contain the same document IDs.')
-    if any(not text.strip() for _, text in references + candidates):
-        raise click.ClickException('All input texts must be nonempty.')
+    matched = ref_by_id.keys() & candidate_by_id.keys()
+    if not matched:
+        raise click.ClickException('Input collections have no matching document IDs.')
+    click.echo(f'Matched {len(matched)} documents. Skipped {len(references) - len(matched)} reference '
+               f'and {len(candidates) - len(matched)} candidate documents.', err=True)
     documents = []
     for key, text in references:
+        if (type(key), key) not in matched:
+            continue
         try:
             pairs = sentence_pairs(text, candidate_by_id[(type(key), key)])
         except click.ClickException as exc:
@@ -114,7 +117,7 @@ def bertscore_many(reference, candidate, output, yes, model, device, batch_size)
     with click.open_file(output, 'w', atomic=True) as stream:
         writer = csv.writer(stream, lineterminator='\n')
         writer.writerow(('id', 'sentences', 'precision', 'recall', 'f1'))
-        with tqdm(total=len(references), desc='BERTScore', unit='document') as progress:
+        with tqdm(total=len(documents), desc='BERTScore', unit='document') as progress:
             for key, pairs in documents:
                 writer.writerow((key, len(pairs), *compare(scorer, pairs, batch_size)))
                 progress.update(1)

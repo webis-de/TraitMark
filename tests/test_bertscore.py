@@ -51,8 +51,22 @@ class BertScoreTests(unittest.TestCase):
             candidate.write_text('{"id": "1", "text": "b"}\n')
             with patch('posthoc_watermarking.bertscore.load_scorer') as loader:
                 result = CliRunner().invoke(main, ['bertscore-many', str(ref), str(candidate), str(root / 'out.csv')])
-            self.assertIn('same document IDs', result.output)
+            self.assertIn('no matching document IDs', result.output)
             loader.assert_not_called()
+
+    def test_partial_id_overlap_scores_only_matches(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            ref, candidate, output = root / 'a.jsonl', root / 'b.jsonl', root / 'out.csv'
+            ref.write_text('{"id":"one","text":"original one"}\n{"id":"missing","text":""}\n')
+            candidate.write_text('{"id":"extra","text":""}\n{"id":"one","text":"rewritten one"}\n')
+            with patch('posthoc_watermarking.bertscore.load_scorer', return_value=Scorer()):
+                result = CliRunner().invoke(main, ['bertscore-many', str(ref), str(candidate), str(output)])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn('Matched 1 documents. Skipped 1 reference and 1 candidate', result.output)
+            with output.open() as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual([row['id'] for row in rows], ['one'])
 
     def test_single_prints_scores(self):
         with TemporaryDirectory() as directory:

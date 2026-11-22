@@ -131,8 +131,8 @@ uv run --extra bertscore posthoc-watermarking bertscore original.txt rewritten.t
 uv run --extra bertscore posthoc-watermarking bertscore-many originals.jsonl rewrites.jsonl scores.csv
 ```
 
-Batch inputs can also be directories of text files. Documents are matched by ID or relative filename and both
-collections must contain the same IDs. Texts are split into English sentences and compared in order. Each document
+Batch inputs can also be directories of text files. Documents are matched by ID or relative filename and unmatched
+documents are skipped. Texts are split into English sentences and compared in order. Each document
 pair must have the same number of sentences. The output reports the unweighted mean sentence precision, recall and
 F1. Use `--model`, `--device` and `--batch-size` to configure inference. Scores are unrescaled. Sentences longer
 than the model's token limit may be truncated.
