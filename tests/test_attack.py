@@ -171,6 +171,25 @@ class AttackTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(Path('output/nested/a.txt').read_text(), 'rewritten')
 
+    def test_semstamp_prompt_is_preserved_and_resume_accepts_metadata(self):
+        import json
+        from pathlib import Path
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            records = [{'id': 1, 'text': 'first', 'prompt': 'original prompt'},
+                       {'id': 2, 'text': 'second', 'prompt': 'another prompt'}]
+            Path('in.jsonl').write_text(''.join(json.dumps(record) + '\n' for record in records))
+            with patch('posthoc_watermarking.attack.BigramAttack') as attack:
+                attack.return_value.text.side_effect = ['FIRST', RuntimeError('interrupted')]
+                result = runner.invoke(main, ['attack-many', 'in.jsonl', 'out.jsonl'])
+                self.assertNotEqual(result.exit_code, 0)
+                attack.return_value.text.side_effect = ['SECOND']
+                result = runner.invoke(main, ['attack-many', 'in.jsonl', 'out.jsonl'])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(attack.return_value.text.call_args.args, ('second',))
+            output = [json.loads(line) for line in Path('out.jsonl').read_text().splitlines()]
+            self.assertEqual(output, [{**records[0], 'text': 'FIRST'}, {**records[1], 'text': 'SECOND'}])
+
     def test_refuses_same_path(self):
         runner = CliRunner()
         with runner.isolated_filesystem():

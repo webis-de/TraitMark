@@ -35,7 +35,7 @@ def confirm_overwrite(message: str, yes: bool) -> None:
         click.confirm(message, default=False, abort=True, err=True)
 
 
-def read_documents(source: Path) -> list[tuple[DocumentId, str]]:
+def read_documents(source: Path, *, allow_extra: bool = False) -> list[tuple[DocumentId, str]]:
     if source.is_dir():
         documents = []
         for path in sorted(source.rglob('*')):
@@ -47,7 +47,11 @@ def read_documents(source: Path) -> list[tuple[DocumentId, str]]:
     if source.suffix.lower() != '.jsonl':
         raise click.ClickException('Input must be a directory of text files or a JSONL file.')
 
-    documents = []
+    return [(record['id'], record['text']) for record in read_jsonl_records(source, allow_extra=allow_extra)]
+
+
+def read_jsonl_records(source: Path, *, allow_extra: bool = False) -> list[dict]:
+    records = []
     seen = set()
     with source.open() as stream:
         for line_number, line in enumerate(stream, start=1):
@@ -60,7 +64,8 @@ def read_documents(source: Path) -> list[tuple[DocumentId, str]]:
             except ValueError as exc:
                 raise click.ClickException(f'JSONL line {line_number}: {exc}') from exc
 
-            if (not isinstance(record, dict) or set(record) != {'id', 'text'}
+            if (not isinstance(record, dict) or not {'id', 'text'} <= record.keys()
+                    or (not allow_extra and set(record) != {'id', 'text'})
                     or type(record['id']) not in (str, int) or not isinstance(record['text'], str)):
                 raise click.ClickException(
                     f'JSONL line {line_number} must contain id (string or integer) and text (string).')
@@ -69,8 +74,8 @@ def read_documents(source: Path) -> list[tuple[DocumentId, str]]:
                 raise click.ClickException(f'Duplicate input ID on JSONL line {line_number}: {token}')
 
             seen.add(token)
-            documents.append((record['id'], record['text']))
-    return documents
+            records.append(record)
+    return records
 
 
 def atomic_text(path: Path, text: str) -> None:

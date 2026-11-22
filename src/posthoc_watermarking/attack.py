@@ -296,7 +296,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
     from contextlib import ExitStack
     from openai import OpenAIError
     from .provider import api_client, read_api_key
-    from .document_batches import atomic_text, confirm_overwrite, read_documents
+    from .document_batches import atomic_text, confirm_overwrite, read_documents, read_jsonl_records
 
     source, output = source.resolve(), output.resolve()
     directory = many and source.is_dir()
@@ -306,6 +306,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
     if api_key_file and output == api_key_file.resolve():
         raise click.ClickException('Output must be distinct from the API key file.')
 
+    records_by_id = {}
     if many:
         if directory and output.exists() and not output.is_dir():
             raise click.ClickException('Directory input requires an output directory.')
@@ -313,7 +314,12 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
         if not directory and (
                 source.suffix.lower() != '.jsonl' or output.suffix.lower() != '.jsonl' or output.is_dir()):
             raise click.ClickException('JSONL input requires an output JSONL file.')
-        documents = read_documents(source)
+        if directory:
+            documents = read_documents(source)
+        else:
+            records = read_jsonl_records(source, allow_extra=True)
+            documents = [(record['id'], record['text']) for record in records]
+            records_by_id = {json.dumps(record['id']): record for record in records}
 
     else:
         if source.is_dir():
@@ -338,7 +344,7 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
         if many and directory:
             documents = [(key, text) for key, text in documents if not (output / key).exists()]
         elif many and output.exists():
-            completed = {json.dumps(key) for key, _ in read_documents(output)}
+            completed = {json.dumps(key) for key, _ in read_documents(output, allow_extra=True)}
             documents = [(key, text) for key, text in documents if json.dumps(key) not in completed]
         if not documents:
             click.echo('All documents already completed.', err=True)
@@ -376,7 +382,8 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
                 if directory:
                     atomic_text(output / key, rewritten)
                 elif many:
-                    stream.write(json.dumps({'id': key, 'text': rewritten}, ensure_ascii=False) + '\n')
+                    record = {**records_by_id[json.dumps(key)], 'text': rewritten}
+                    stream.write(json.dumps(record, ensure_ascii=False) + '\n')
                     stream.flush()
                 else:
                     atomic_text(output, rewritten)
