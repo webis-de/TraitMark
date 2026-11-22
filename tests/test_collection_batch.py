@@ -43,6 +43,7 @@ class CollectionBatchTests(unittest.TestCase):
             self.assertEqual(len(embed.call_args.args[1]), 8)
             self.assertNotIn('ID =', result.output)
             self.assertIn('Embedding summary', result.output)
+            self.assertIn('Candidates skipped to preserve sentence boundaries = 0', result.output)
             result = self.runner.invoke(cli.main, ['detect-many', str(output), str(scores),
                                                   '--batch', '--method', 'ordinary', '-d', '2'])
             self.assertEqual(result.exit_code, 0, result.output)

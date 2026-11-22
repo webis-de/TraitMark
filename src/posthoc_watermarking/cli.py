@@ -260,6 +260,9 @@ def embed(
                               skipped=observations - len(selection.original_scores),
                               lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
                               overlapping=pairing == 'overlapping' and method == 'contrastive')
+    result['boundary_skipped'] = selection.boundary_skipped
+    if selection.boundary_skipped and not (batch and prepared is not None):
+        click.echo(f'Skipped {selection.boundary_skipped} candidates to preserve sentence boundaries.', err=True)
     return result
 
 

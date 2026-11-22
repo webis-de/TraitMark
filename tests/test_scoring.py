@@ -86,8 +86,10 @@ class ScoringTests(unittest.TestCase):
         ):
             with self.subTest(candidates=candidates):
                 embedded = [scoring.Sentence((0, 1), vectors, (1, 0))]
-                rendered, _ = rewrites.choose_rewrites(text, spans, embedded, [candidates.copy()], 'ordinary', 2, 'en')
+                rendered, selection = rewrites.choose_rewrites(text, spans, embedded, [candidates.copy()],
+                                                               'ordinary', 2, 'en', one_sided=True)
                 self.assertEqual(rendered, expected)
+                self.assertEqual(selection.boundary_skipped, 1)
         with patch.object(rewrites, 'sentence_spans', return_value=[]):
             rendered, _ = rewrites.choose_rewrites(text, spans, [scoring.Sentence((1, 0), [(1, 0)], (1, 0))],
                                             [['Original.']], 'ordinary', 2, 'en')
