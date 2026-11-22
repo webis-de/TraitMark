@@ -94,6 +94,22 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertEqual(row['mean_score'], .5)
         self.assertIn('ID = "my-document"', result.output)
 
+    def test_detect_many_without_output_prints_results_and_summary(self):
+        source = self.write_jsonl([{'id': 'first', 'text': 'One.'}, {'id': 'second', 'text': 'Two.'}])
+        with patch.object(detect, 'callback', return_value=detection_result()):
+            result = self.runner.invoke(main, ['detect-many', str(source), '--no-batch'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn('ID = "first"', result.output)
+        self.assertIn('ID = "second"', result.output)
+        self.assertIn('Documents processed = 2', result.output)
+        self.assertEqual(list(self.root.iterdir()), [source])
+
+    def test_embed_many_still_requires_output(self):
+        source = self.write_jsonl([{'id': 1, 'text': 'One.'}])
+        result = self.runner.invoke(main, ['embed-many', str(source)])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("Missing argument 'OUTPUT'", result.output)
+
     def test_invalid_jsonl_rejected_before_processing(self):
         for records in ([{'id':'x','text':'a'}, {'id':'x','text':'b'}],
                         [{'id':True,'text':'a'}], [{'id':'x','text':12}]):

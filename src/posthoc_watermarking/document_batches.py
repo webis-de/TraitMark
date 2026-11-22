@@ -340,7 +340,7 @@ def process_pending(db, command, documents, done, output, directory, options):
                        (token, text, report, json.dumps(statistics) if statistics is not None else None))
             db.commit()
 
-            if not directory:
+            if output is not None and not directory:
                 with output.open('a', newline='') as stream:
                     stream.write(result_line(key, text, statistics, operation))
                     stream.flush()
@@ -348,7 +348,7 @@ def process_pending(db, command, documents, done, output, directory, options):
 
             if operation == 'detect':
                 report = render_document_detection(key, statistics)
-            if directory:
+            if output is not None and directory:
                 export_document(output, key, text if operation == 'embed' else report)
             click.echo(f'\n{report}')
 
@@ -378,9 +378,20 @@ def summarize_collection(db, operation, options):
     summarize(statistics, options['method'], options['alpha'], two_sided=options.get('two_sided', True))
 
 
-def run_collection(command: click.Command, source: Path, output: Path, options: dict) -> None:
+def run_collection(command: click.Command, source: Path, output: Path | None, options: dict) -> None:
     options = options.copy()
     yes = options.pop('yes', False)
+    if output is None:
+        documents = read_documents(source.resolve())
+        if not documents:
+            raise click.ClickException('No input documents found.')
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE results (id TEXT PRIMARY KEY, text TEXT NOT NULL, report TEXT NOT NULL, '
+                       'statistics TEXT)')
+            process_pending(db, command, documents, set(), None, source.is_dir(), options)
+            summarize_collection(db, command.name, options)
+        click.echo(f'Completed {len(documents)} documents.', err=True)
+        return
     source, output = source.resolve(), output.resolve()
     directory = source.is_dir()
     documents, targets = collection_inputs(source, output, options.get('api_key_file'))
@@ -413,10 +424,11 @@ def register_many_commands(group: click.Group, embed: click.Command, detect: cli
 
         parameters = [
             click.Argument(['input_path'], type=click.Path(exists=True, path_type=Path)),
-            click.Argument(['output'], type=click.Path(path_type=Path)),
+            click.Argument(['output'], type=click.Path(path_type=Path), required=command.name != 'detect'),
             *(copy.copy(param) for param in command.params if param.name not in {'input_file', 'output_file'}),
         ]
         group.add_command(click.Command(
             f'{command.name}-many', callback=callback, params=parameters,
-            help=f'{command.name.title()} a directory of .txt files or JSONL file.',
+            help=(f'{command.name.title()} a directory of .txt files or JSONL file.' +
+                  (' Print results when OUTPUT is omitted.' if command.name == 'detect' else '')),
         ))

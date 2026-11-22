@@ -112,6 +112,9 @@ uv run posthoc-watermarking embed-many texts.jsonl watermarked.jsonl --no-batch
 uv run posthoc-watermarking detect-many watermarked.jsonl reports.jsonl --no-batch
 ```
 
+Omit the output path from `detect-many` to print the reports and summary without saving them. Runs without an
+output path do not create a checkpoint for resuming.
+
 Directories are searched recursively for `.txt` files, preserving relative paths in the output directory. JSONL
 input requires unique IDs and one text per record. Watermarked JSONL output uses the same format.
 
