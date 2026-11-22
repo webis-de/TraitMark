@@ -427,9 +427,8 @@ def summarize_collection(db, operation, options):
                 click.echo(f'Documents without candidate availability counts = {len(statistics) - len(measured)}')
             statistics = [item['blind_detection'] for item in statistics]
         report_detection_summary(statistics, 'semstamp', options['alpha'], one_sided=True)
-        click.echo('P-values use the nominal independent-transition approximation. '
-                   'Calibrate on unwatermarked texts.')
         return
+
     if operation == 'detect':
         restore, summarize = restore_detection_statistics, report_detection_summary
     else:
