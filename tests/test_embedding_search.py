@@ -77,15 +77,15 @@ class AdaptiveSamplingTests(unittest.TestCase):
 
     def replenish(self, text, spans, paraphrases, embedded, **options):
         settings = dict(candidates=2, max_candidate_sets=4, paraphrase_model='paraphraser',
-                        embedding_model='embedder', dimensions=2, language='en', no_batch=True,
+                        embedding_model='embedder', dimensions=2, language='en', batch=False,
                         n_jobs=3, thinking_effort='none')
         settings.update(options)
         with redirect_stderr(io.StringIO()):
             rewrites.replenish_candidates(None, text, spans, paraphrases, embedded, **settings)
 
     def test_only_deficient_sentence_is_replenished_and_stops_when_sufficient(self):
-        for no_batch in (False, True):
-            with self.subTest(no_batch=no_batch):
+        for batch in (False,):
+            with self.subTest(batch=batch):
                 text = 'First. Second. Third.'
                 spans, paraphrases, embedded = self.setup_pools(
                     text, [['Good.', 'Good.', 'Bad. Extra.'], ['Other.', 'Different.']],
@@ -94,14 +94,14 @@ class AdaptiveSamplingTests(unittest.TestCase):
                 with patch.object(rewrites, 'generate_paraphrases', return_value=[
                          ['Good.', 'First.', 'New.', 'New.']]) as generate, \
                      patch.object(rewrites, 'embed_vectors', return_value=[(0., 1.)]) as embed:
-                    self.replenish(text, spans, paraphrases, embedded, no_batch=no_batch)
+                    self.replenish(text, spans, paraphrases, embedded, batch=batch)
                 generate.assert_called_once()
                 self.assertEqual(generate.call_args.args[1], ['First.'])
-                self.assertEqual(generate.call_args.kwargs['no_batch'], no_batch)
+                self.assertEqual(generate.call_args.kwargs['batch'], batch)
                 self.assertEqual(generate.call_args.kwargs['n_jobs'], 3)
                 self.assertEqual(generate.call_args.kwargs['thinking_effort'], 'none')
                 self.assertEqual(embed.call_args.args[1], ['New.'])
-                self.assertEqual(embed.call_args.kwargs['no_batch'], no_batch)
+                self.assertEqual(embed.call_args.kwargs['batch'], batch)
                 self.assertEqual(paraphrases[0], ['Good.', 'Good.', 'Bad. Extra.', 'New.'])
                 self.assertEqual(len(embedded[0].candidates), 4)
                 self.assertEqual(paraphrases[1], ['Other.', 'Different.'])
@@ -181,7 +181,7 @@ class SearchCommandTests(unittest.TestCase):
                             for item in texts]
                 pools = [[f'{word} option.'] for word in ('First', 'Second', 'Third')]
                 extra = [[f'{word} another.'] for word in ('First', 'Second', 'Third')]
-                shared = ['--no-batch', '--lsh', '--lsh-margin', '0', '-d', '8']
+                shared = ['--lsh', '--lsh-margin', '0', '-d', '8']
                 args = (['embed-many', str(source), str(output)] if many
                         else ['embed', str(source), str(output)])
                 with patch.object(c, 'api_client', side_effect=lambda *a: nullcontext(None)), \
@@ -212,7 +212,7 @@ class SearchCommandTests(unittest.TestCase):
                 root = Path(temporary)
                 source, output = root / 'input.jsonl', root / 'output.jsonl'
                 source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n' for key in ('first', 'second')))
-                args = ['embed-many', str(source), str(output), '--no-batch', '--lsh']
+                args = ['embed-many', str(source), str(output), '--lsh']
                 def callback(input_file, output_file, **options):
                     if input_file.read_text() == 'second':
                         raise KeyboardInterrupt()

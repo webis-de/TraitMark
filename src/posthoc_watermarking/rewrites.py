@@ -74,10 +74,10 @@ def choose_rewrites(
         method: str,
         dimensions: int,
         language: str,
-        two_sided: bool = True,
+        one_sided: bool = False,
         beams: int = 16,
 ) -> tuple[str, Selection]:
-    if two_sided:
+    if not one_sided:
         choices = []
         for sign in (1, -1):
             # One sign for the whole document: each branch filters its own candidate copies.
@@ -85,7 +85,7 @@ def choose_rewrites(
                       if item is not None else None for item in embedded]
             rendered, selection = choose_rewrites(
                 text, spans, branch, [list(items) for items in paraphrases], method, dimensions, language,
-                two_sided=False, beams=beams,
+                one_sided=True, beams=beams,
             )
             selection.original_scores = [sign * value for value in selection.original_scores]
             selection.rewritten_scores = [sign * value for value in selection.rewritten_scores]
@@ -158,7 +158,7 @@ def choose_rewrites(
 
 def choose_lsh_rewrites(
         text: str, spans: list[TextSpan], embedded: list[Sentence | None], paraphrases: list[list[str]],
-        method: str, dimensions: int, language: str, seed: int, bits: int, margin: float, two_sided: bool,
+        method: str, dimensions: int, language: str, seed: int, bits: int, margin: float, one_sided: bool = False,
         beams: int = 16,
 ) -> tuple[str, Selection]:
     hasher = SemanticLSH(seed, dimensions, bits, margin)
@@ -173,7 +173,7 @@ def choose_lsh_rewrites(
         return text, Selection(label, [-1] * len(embedded), original_scores, original_scores.copy(), null_sd, null_sd)
 
     choices = []
-    for sign in ((1, -1) if two_sided else (1,)):
+    for sign in ((1,) if one_sided else (1, -1)):
         texts = [list(items) for items in paraphrases]
         vectors = [list(item.candidates) for item in embedded if item is not None]
         discarded = 0
@@ -210,11 +210,11 @@ def choose_lsh_rewrites(
 
 
 def add_candidate_set(client, originals, pending, paraphrases, embedded, *, candidates,
-                      paraphrase_model, embedding_model, dimensions, no_batch, n_jobs, thinking_effort,
+                      paraphrase_model, embedding_model, dimensions, batch, n_jobs, thinking_effort,
                       generate=generate_paraphrases, embed=embed_vectors):
     """Request and embed new, distinct paraphrases for selected sentences."""
     extra = generate(client, [originals[index] for index in pending], paraphrase_model, candidates,
-                     no_batch=no_batch, n_jobs=n_jobs, thinking_effort=thinking_effort)
+                     batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort)
     additions = []
     for index, alternatives in zip(pending, extra, strict=True):
         seen = {originals[index], *paraphrases[index]}
@@ -226,7 +226,7 @@ def add_candidate_set(client, originals, pending, paraphrases, embedded, *, cand
         return
 
     vectors = embed(client, [candidate for _, candidate in additions], embedding_model,
-                    dimensions, no_batch=no_batch)
+                    dimensions, batch=batch)
     for (index, candidate), vector in zip(additions, vectors, strict=True):
         if vector is not None:
             paraphrases[index].append(candidate)
@@ -235,10 +235,14 @@ def add_candidate_set(client, originals, pending, paraphrases, embedded, *, cand
 
 def replenish_candidates(
         client, text, spans, paraphrases, embedded, *, candidates, max_candidate_sets,
-        paraphrase_model, embedding_model, dimensions, language, no_batch, n_jobs, thinking_effort,
+        paraphrase_model, embedding_model, dimensions, language, batch, n_jobs, thinking_effort,
         hasher=None,
 ):
     '''Top up only deficient pools, retaining distinct candidates across sets.'''
+
+    if batch and max_candidate_sets > 1:
+        raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
+
     segmenter = pysbd.Segmenter(language=language, char_span=True)
     originals = [span.sent.strip() for span in spans]
     boundary_cache = {}
@@ -271,7 +275,7 @@ def replenish_candidates(
                    f'for {len(pending)} sentences with too few usable candidates.', err=True)
         add_candidate_set(client, originals, pending, paraphrases, embedded, candidates=candidates,
                           paraphrase_model=paraphrase_model, embedding_model=embedding_model,
-                          dimensions=dimensions, no_batch=no_batch, n_jobs=n_jobs,
+                          dimensions=dimensions, batch=batch, n_jobs=n_jobs,
                           thinking_effort=thinking_effort, generate=generate_paraphrases, embed=embed_vectors)
 
 

@@ -31,7 +31,7 @@ class CliTests(unittest.TestCase):
         self.runner = CliRunner()
 
     def invoke(self, operation, *options, input=None, output=None):
-        args = [operation, str(self.source), '--no-batch', '-d', '2']
+        args = [operation, str(self.source), '-d', '2']
         if operation == 'embed':
             args.append(str(self.output if output is None else output))
         return self.runner.invoke(c.main, [*args, *options], input=input)
@@ -88,11 +88,11 @@ class CliTests(unittest.TestCase):
             return NS(model_dump=lambda: {'data': [
                 {'index': i, 'embedding': [3, 4]} for i in reversed(range(len(body['input'])))]})
         client.embeddings.create.side_effect = create
-        result = c.embed_vectors(client, ['text'] * 33, 'model', 2, no_batch=True)
+        result = c.embed_vectors(client, ['text'] * 33, 'model', 2, batch=False)
         self.assertEqual(result, [(.6, .8)] * 33)
         self.assertEqual([len(call.kwargs['input']) for call in client.embeddings.create.call_args_list], [32, 1])
         self.assertEqual(client.embeddings.create.call_args.kwargs['encoding_format'], 'float')
-        self.assertEqual(c.embed_vectors(client, [], 'model', 2, no_batch=True), [])
+        self.assertEqual(c.embed_vectors(client, [], 'model', 2, batch=False), [])
 
     def test_embedding_response_and_provider_errors(self):
         for body in ({}, {'data': []}, {'data': [{'index': 1, 'embedding': [1, 0]}]},
@@ -101,10 +101,10 @@ class CliTests(unittest.TestCase):
             client = MagicMock()
             client.embeddings.create.return_value = NS(model_dump=lambda: body)
             with self.subTest(body=body), self.assertRaisesRegex(ValueError, 'Embedding request embeddings-1'):
-                c.embed_vectors(client, ['text'], 'model', 2, no_batch=True)
+                c.embed_vectors(client, ['text'], 'model', 2, batch=False)
         client.embeddings.create.side_effect = OpenAIError('unavailable')
         with self.assertRaisesRegex(ValueError, 'unavailable'):
-            c.embed_vectors(client, ['text'], 'model', 2, no_batch=True)
+            c.embed_vectors(client, ['text'], 'model', 2, batch=False)
 
     def test_embedding_provider_batch_parses_and_flattens(self):
         def run(client, endpoint, stage, requests, parse, *, recover):
@@ -114,7 +114,7 @@ class CliTests(unittest.TestCase):
             return [parse({'data': [{'index': 1, 'embedding': [0, 5]},
                                     {'index': 0, 'embedding': [3, 0]}]}, 2)]
         with patch.object(provider, 'run_batches', side_effect=run):
-            self.assertEqual(c.embed_vectors(None, ['a', 'b'], 'model', 2), [(1, 0), (0, 1)])
+            self.assertEqual(c.embed_vectors(None, ['a', 'b'], 'model', 2, batch=True), [(1, 0), (0, 1)])
 
     def test_embedding_content_rejection_leaves_a_placeholder_in_input_order(self):
         client = MagicMock()
@@ -127,7 +127,7 @@ class CliTests(unittest.TestCase):
             return NS(model_dump=lambda: {'data': [{'index': 0, 'embedding': [1, 0]}]})
 
         client.embeddings.create.side_effect = create
-        result = c.embed_vectors(client, ['first', 'filtered', 'last'], 'model', 2, no_batch=True)
+        result = c.embed_vectors(client, ['first', 'filtered', 'last'], 'model', 2, batch=False)
         self.assertEqual(result, [(1, 0), None, (1, 0)])
         calls = [list(call.kwargs['input']) for call in client.embeddings.create.call_args_list]
         self.assertEqual(calls, [['first', 'filtered', 'last'], ['first'], ['filtered'], ['filtered'], ['last']])

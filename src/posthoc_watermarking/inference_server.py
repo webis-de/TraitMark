@@ -172,7 +172,7 @@ def main(embedding_model, paraphrase_model, host, port, embedding_port, paraphra
                 servers[name] = (process, backend_port)
                 wait_for_servers({name: (process, backend_port)}, startup_timeout)
             click.echo(f'OpenAI-compatible endpoint: http://{host}:{port}/v1', err=True)
-            click.echo('Use --no-batch with the watermark CLI.', err=True)
+            click.echo('Use immediate requests with the watermark CLI.', err=True)
             while all(process.poll() is None for process, _ in servers.values()):
                 proxy.timeout = 1
                 proxy.handle_request()

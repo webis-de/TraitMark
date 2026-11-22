@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+import hashlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -24,6 +25,8 @@ import click
 from openai import APIStatusError, OpenAI
 from openai.types import Batch
 from tqdm import tqdm
+
+from .batch_tracking import find_batch, remember_batch
 
 MAX_BATCH_INPUTS = 50_000
 MAX_BATCH_BYTES = 200_000_000
@@ -144,7 +147,20 @@ def run_batches[T](
 
     def submit(file: BinaryIO) -> None:
         try:
-            batch = submit_batch(client, file, endpoint, stage, len(pending))
+            file.seek(0)
+            digest = hashlib.sha256(endpoint.encode())
+            for chunk in iter(lambda: file.read(1024 * 1024), b''):
+                digest.update(chunk)
+            request_hash = digest.hexdigest()
+            previous = find_batch(request_hash)
+            batch = client.batches.retrieve(previous) if previous else None
+            if batch is not None and batch.status == 'cancelling':
+                raise ValueError(f'Batch {batch.id} is still cancelling. Try again after it finishes.')
+            if batch is None or batch.status in {'failed', 'expired', 'cancelled'}:
+                batch = submit_batch(client, file, endpoint, stage, len(pending))
+                remember_batch(batch.id, request_hash)
+            else:
+                click.echo(f'Reconnected to {stage.lower()} batch {batch.id} ({batch.status}).', err=True)
         except APIStatusError as exc:
             if recover is None or not is_content_rejection(exc):
                 raise

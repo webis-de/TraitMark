@@ -25,13 +25,13 @@ class TwoSidedTests(unittest.TestCase):
 
     def test_two_sided_p_values_are_symmetric_and_match_normal_reference(self):
         for z in (-8., -2.576, -1., 0., 1., 2.576, 8.):
-            result = detection_statistics([z], 1., 'ordinary', 42, .01, two_sided=True)
+            result = detection_statistics([z], 1., 'ordinary', 42, .01, one_sided=False)
             self.assertAlmostEqual(result['p_value'], 2 * norm.sf(abs(z)))
             self.assertEqual(result['z_score'], z)
             self.assertEqual(result['rejected'], 2 * norm.sf(abs(z)) <= .01)
             self.assertIn('Two-sided p-value', render_detection(result))
-        self.assertEqual(detection_statistics([0], 1., 'ordinary', 42, .01, two_sided=True)['p_value'], 1.)
-        missing = detection_statistics([], 0., 'contrastive', 42, .01, two_sided=True)
+        self.assertEqual(detection_statistics([0], 1., 'ordinary', 42, .01, one_sided=False)['p_value'], 1.)
+        missing = detection_statistics([], 0., 'contrastive', 42, .01, one_sided=False)
         self.assertTrue(missing['two_sided'])
         self.assertIsNone(missing['p_value'])
 
@@ -41,7 +41,7 @@ class TwoSidedTests(unittest.TestCase):
             default = detection_statistics(scores, .2, 'ordinary', 42, .01)
             self.assertTrue(default['two_sided'])
             self.assertAlmostEqual(default['p_value'], 2 * norm.sf(abs(default['z_score'])))
-            one_sided = detection_statistics(scores, .2, 'ordinary', 42, .01, two_sided=False)
+            one_sided = detection_statistics(scores, .2, 'ordinary', 42, .01, one_sided=True)
             self.assertFalse(one_sided['two_sided'])
             self.assertAlmostEqual(one_sided['p_value'], norm.sf(one_sided['z_score']))
             self.assertEqual(one_sided['rejected'], sign > 0)
@@ -49,7 +49,7 @@ class TwoSidedTests(unittest.TestCase):
     def test_one_sided_power_uses_full_alpha(self):
         with patch.object(reporting, 'normal_sample_size_one_tail', return_value=10.) as estimate, \
              redirect_stdout(io.StringIO()) as output:
-            reporting.report_detection_power([.1, .2, .3], .5, 2, .01, two_sided=False)
+            reporting.report_detection_power([.1, .2, .3], .5, 2, .01, one_sided=True)
         self.assertIn('one-sided z-test', output.getvalue())
         self.assertEqual(estimate.call_count, 4)
         self.assertAlmostEqual(estimate.call_args.kwargs['alpha'], .01)
@@ -60,7 +60,7 @@ class TwoSidedTests(unittest.TestCase):
         vectors = [(1., 0.), (-.9, math.sqrt(.19)), (.1, math.sqrt(.99))]
         embedded = [scoring.Sentence((0., 1.), vectors.copy(), (1., 0.))]
         rendered, selection = c.choose_rewrites(text, self.spans(text), embedded, candidates,
-                                                 'ordinary', 2, 'en', two_sided=True)
+                                                 'ordinary', 2, 'en', one_sided=False)
         self.assertEqual(rendered, 'Negative.')
         self.assertAlmostEqual(selection.rewritten_scores[0], -.9)
         self.assertEqual(selection.original_scores, [0.])
@@ -78,7 +78,7 @@ class TwoSidedTests(unittest.TestCase):
         candidates = [['First positive.', 'First negative.'], ['Second.'],
                       ['Third positive.', 'Third negative.'], ['Fourth.']]
         _, selection = c.choose_rewrites(text, self.spans(text), embedded, candidates,
-                                         'contrastive', 2, 'en', two_sided=True)
+                                         'contrastive', 2, 'en', one_sided=False)
         self.assertIn(selection.indexes, ([0, 0, 0, 0], [1, 0, 1, 0]))
         self.assertNotEqual(selection.indexes, [0, 0, 1, 0])
         self.assertAlmostEqual(abs(sum(selection.rewritten_scores)), 2.2)
@@ -100,7 +100,7 @@ class TwoSidedTests(unittest.TestCase):
                         }
                         def embeddings(client, texts, *args, **kwargs):
                             return [vectors[item] for item in texts]
-                        arguments = ['--no-batch', '--method', method, '-d', '2'] + (['--one-sided'] if one_sided else [])
+                        arguments = ['--method', method, '-d', '2'] + (['--one-sided'] if one_sided else [])
                         embed_args = (['embed-many', str(source), str(output)] if many
                                       else ['embed', str(source), str(output)])
                         with patch.object(c, 'api_client', side_effect=lambda *args: nullcontext(None)), \
@@ -158,11 +158,11 @@ class TwoSidedTests(unittest.TestCase):
             source, output = root / 'input.jsonl', root / 'output.jsonl'
             source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n'
                                       for key in ('first', 'second')))
-            args = ['detect-many', str(source), str(output), '--no-batch']
-            def interrupted(input_file, method, seed, alpha, two_sided, **options):
+            args = ['detect-many', str(source), str(output)]
+            def interrupted(input_file, method, seed, alpha, one_sided, **options):
                 if input_file.read_text() == 'second':
                     raise KeyboardInterrupt()
-                return detection_statistics([-1.], .1, method, seed, alpha, two_sided=two_sided)
+                return detection_statistics([-1.], .1, method, seed, alpha, one_sided=one_sided)
             with patch.object(c.detect, 'callback', side_effect=interrupted):
                 result = CliRunner().invoke(c.main, args)
             self.assertNotEqual(result.exit_code, 0)
@@ -173,8 +173,8 @@ class TwoSidedTests(unittest.TestCase):
             self.assertIn('Input or settings changed', result.output)
             callback.assert_not_called()
             self.assertEqual(output.read_bytes(), saved)
-            def complete(method, seed, alpha, two_sided, **options):
-                return detection_statistics([-1.], .1, method, seed, alpha, two_sided=two_sided)
+            def complete(method, seed, alpha, one_sided, **options):
+                return detection_statistics([-1.], .1, method, seed, alpha, one_sided=one_sided)
             with patch.object(c.detect, 'callback', side_effect=complete) as callback:
                 result = CliRunner().invoke(c.main, args + ['-y'])
             self.assertEqual(result.exit_code, 0, result.output)
@@ -185,7 +185,7 @@ class TwoSidedTests(unittest.TestCase):
 
     def test_saved_report_parser_recovers_two_sided_p_value(self):
         from posthoc_watermarking.detection import detection_statistics_from_report
-        statistics = detection_statistics([-.3, -.5], .2, 'ordinary', 42, .01, two_sided=True)
+        statistics = detection_statistics([-.3, -.5], .2, 'ordinary', 42, .01, one_sided=False)
         recovered = detection_statistics_from_report(render_detection(statistics))
         self.assertTrue(recovered['two_sided'])
         self.assertLess(recovered['z_score'], 0)

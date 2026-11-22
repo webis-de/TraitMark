@@ -59,7 +59,7 @@ def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
 
 
 def embed_vectors(
-        client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, no_batch: bool = False
+        client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, batch: bool = False
 ) -> list[Vector | None]:
     requests = (
         BatchRequest(
@@ -114,7 +114,7 @@ def embed_vectors(
             raise failure
         return immediate(request, attempted=1)
 
-    if not no_batch:
+    if batch:
         results = run_batches(client, '/v1/embeddings', 'Embedding', requests, parse_embeddings, recover=recover)
         return list(chain.from_iterable(results))
 

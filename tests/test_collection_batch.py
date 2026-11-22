@@ -1,0 +1,98 @@
+import csv
+import json
+import unittest
+from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from click.testing import CliRunner
+
+from posthoc_watermarking import cli, collection_batch
+from posthoc_watermarking import document_batches
+
+
+class CollectionBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.source = self.root / 'input.jsonl'
+        self.source.write_text(''.join(json.dumps({'id': key, 'text': text}) + '\n' for key, text in [
+            ('first', 'First. Second.'), ('second', 'Third. Fourth.')]))
+        self.runner = CliRunner()
+
+    def test_embed_and_detect_batch_combine_documents(self):
+        output, scores = self.root / 'output.jsonl', self.root / 'scores.csv'
+        def paraphrases(client, sentences, model, count, **kwargs):
+            self.assertEqual(sentences, ['First.', 'Second.', 'Third.', 'Fourth.'])
+            self.assertTrue(kwargs['batch'])
+            return [[sentence] for sentence in sentences]
+        def embeddings(client, texts, model, dimensions, **kwargs):
+            self.assertTrue(kwargs['batch'])
+            return [(1., 0.)] * len(texts)
+        with patch.object(collection_batch, 'api_client', side_effect=lambda *args: nullcontext(None)), \
+                patch.object(collection_batch, 'generate_paraphrases', side_effect=paraphrases) as para, \
+                patch.object(collection_batch, 'embed_vectors', side_effect=embeddings) as embed:
+            result = self.runner.invoke(cli.main, ['embed-many', str(self.source), str(output),
+                                                  '--batch', '--method', 'ordinary', '-d', '2'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(para.call_count, 1)
+            self.assertEqual(embed.call_count, 1)
+            self.assertEqual(len(embed.call_args.args[1]), 8)
+            self.assertNotIn('ID =', result.output)
+            self.assertIn('Embedding summary', result.output)
+            result = self.runner.invoke(cli.main, ['detect-many', str(output), str(scores),
+                                                  '--batch', '--method', 'ordinary', '-d', '2'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(embed.call_count, 2)
+            self.assertEqual(len(embed.call_args.args[1]), 4)
+            self.assertNotIn('ID =', result.output)
+            self.assertIn('Documents processed = 2', result.output)
+        with scores.open() as stream:
+            self.assertEqual([row['id'] for row in csv.DictReader(stream)], ['first', 'second'])
+
+    def test_rejects_adaptive_batch_before_output_or_requests(self):
+        output = self.root / 'output.jsonl'
+        with patch.object(collection_batch, 'api_client') as client:
+            result = self.runner.invoke(cli.main, ['embed-many', str(self.source), str(output), '--batch',
+                                                  '--max-candidate-sets', '2'])
+        self.assertIn('--batch cannot be combined', result.output)
+        self.assertFalse(output.exists())
+        client.assert_not_called()
+
+    def test_resume_batches_only_unfinished_documents(self):
+        output = self.root / 'output.jsonl'
+        calls = []
+        def embeddings(client, texts, model, dimensions, **kwargs):
+            calls.append(list(texts))
+            return [(1., 0.)] * len(texts)
+        original = document_batches.process_document
+        def interrupt(command, key, *args, **kwargs):
+            if key == 'second':
+                raise KeyboardInterrupt()
+            return original(command, key, *args, **kwargs)
+        args = ['embed-many', str(self.source), str(output), '--batch', '--method', 'ordinary', '-d', '2']
+        with patch.object(collection_batch, 'api_client', side_effect=lambda *args: nullcontext(None)), \
+                patch.object(collection_batch, 'generate_paraphrases',
+                             side_effect=lambda client, sentences, *args, **kw: [[s] for s in sentences]), \
+                patch.object(collection_batch, 'embed_vectors', side_effect=embeddings):
+            with patch.object(document_batches, 'process_document', side_effect=interrupt):
+                self.assertNotEqual(self.runner.invoke(cli.main, args).exit_code, 0)
+            result = self.runner.invoke(cli.main, args + ['-y'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(calls[1], ['Third.', 'Third.', 'Fourth.', 'Fourth.'])
+        self.assertEqual([json.loads(line)['id'] for line in output.read_text().splitlines()], ['first', 'second'])
+
+    def test_immediate_is_default(self):
+        source, output = self.root / 'input.txt', self.root / 'out.txt'
+        source.write_text('First. Second.')
+        def candidates(client, text, spans, sentences, **options):
+            self.assertFalse(options['batch'])
+            from posthoc_watermarking.scoring import Sentence
+            return [Sentence((1., 0.), [(1., 0.)], (1., 0.)) for _ in sentences], [[s] for s in sentences]
+        with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
+                patch.object(cli, 'load_candidates', side_effect=candidates) as load:
+            result = self.runner.invoke(cli.main, ['embed', str(source), str(output), '--method', 'ordinary', '-d', '2'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        load.assert_called_once()

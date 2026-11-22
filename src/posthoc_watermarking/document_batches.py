@@ -30,6 +30,7 @@ from .detection import complete_detection_statistics, render_detection, restore_
 
 type DocumentId = str | int
 
+
 def confirm_overwrite(message: str, yes: bool) -> None:
     if not yes:
         click.confirm(message, default=False, abort=True, err=True)
@@ -105,14 +106,14 @@ def report_statistic_table(rows: list[dict], fields: tuple[tuple[str, str], ...]
 
 
 def report_detection_summary(statistics: list[dict | None], method: str, alpha: float,
-                             title: str = 'Detection summary', two_sided: bool = True) -> None:
+                             title: str = 'Detection summary', one_sided: bool = False) -> None:
     scored = [item for item in statistics if item is not None and item['count'] > 0]
     tested = [item for item in scored if item['p_value'] is not None]
     rejected = sum(item['rejected'] for item in tested)
     click.echo(f'\n{title}')
     click.echo(f'Method = {method}, alpha = {alpha}')
-    if two_sided:
-        click.echo('Test alternative = two-sided')
+    if one_sided:
+        click.echo('Test alternative = one-sided')
     click.echo(f'Documents processed = {len(statistics)}')
     click.echo(f'Documents with scores = {len(scored)}')
     click.echo(f'Documents with estimable tests = {len(tested)}')
@@ -156,7 +157,7 @@ def restore_embedding_statistics(saved: str | None, report: str, options: dict) 
 
 
 def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
-                             two_sided: bool = True) -> None:
+                             one_sided: bool = False) -> None:
     click.echo('\nEmbedding summary')
     click.echo(f'Documents processed = {len(statistics)}')
     click.echo(f'Documents with an unpaired sentence copied = '
@@ -180,7 +181,7 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float,
                                       ('mean_delta', 'Mean delta'), ('d_z', 'Paired effect'),
                                       ('p_value', 'Paired p-value')))
     report_detection_summary([item['blind_detection'] for item in statistics], method, alpha,
-                             title='Blind detection summary', two_sided=two_sided)
+                             title='Blind detection summary', one_sided=one_sided)
 
 
 def collection_inputs(source, output, api_key_file, operation='embed'):
@@ -217,7 +218,7 @@ def check_target(target, output):
 def checkpoint_signature(operation, source, output, options, documents):
     # Bind checkpoints to content and semantic options, never to credentials.
     settings = {key: value for key, value in options.items()
-                if key not in {'api_key_file', 'n_jobs', 'no_batch'}}
+                if key not in {'api_key_file', 'n_jobs', 'batch', 'cancel'}}
     if not settings.get('lsh'):
         for key in ('lsh', 'lsh_bits', 'lsh_margin'):
             settings.pop(key, None)
@@ -231,10 +232,11 @@ def checkpoint_signature(operation, source, output, options, documents):
     }, sort_keys=True)
 
 
-def prepare_checkpoint(db, signature, targets, output, yes):
+def prepare_checkpoint(db, signature, targets, output, yes, options=None):
     # Hold the file lock across commits: two processes must not run the same batch.
     db.execute('PRAGMA locking_mode=EXCLUSIVE')
     db.execute('CREATE TABLE IF NOT EXISTS metadata (signature TEXT NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS batch_session (path TEXT, api_key_file TEXT, endpoint TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, text TEXT NOT NULL, report TEXT NOT NULL)')
     if 'statistics' not in {row[1] for row in db.execute('PRAGMA table_info(results)')}:
         db.execute('ALTER TABLE results ADD COLUMN statistics TEXT')
@@ -248,8 +250,14 @@ def prepare_checkpoint(db, signature, targets, output, yes):
         restarting = not resume
 
     if restarting:
+        session = db.execute('SELECT path, api_key_file, endpoint FROM batch_session').fetchone()
+        if session:
+            from .batch_tracking import cancel_batches
+            path, api_key_file, endpoint = session
+            cancel_batches(Path(path), Path(api_key_file) if api_key_file else None, endpoint)
         db.execute('DELETE FROM results')
         db.execute('DELETE FROM metadata')
+        db.execute('DELETE FROM batch_session')
         saved = None
 
     existing = sum(target.exists() for target in targets)
@@ -258,6 +266,16 @@ def prepare_checkpoint(db, signature, targets, output, yes):
     if not saved:
         db.execute('INSERT INTO metadata VALUES (?)', (signature,))
         db.commit()
+
+    if options and options.get('batch', False):
+        from .batch_tracking import tracking_path
+        path = tracking_path()
+        if path is not None:
+            db.execute('DELETE FROM batch_session')
+            db.execute('INSERT INTO batch_session VALUES (?, ?, ?)',
+                       (str(path), str(options['api_key_file']) if options.get('api_key_file') else None,
+                        options.get('endpoint') or os.environ.get('OPENAI_BASE_URL')))
+            db.commit()
 
 
 def render_document_detection(key, statistics):
@@ -318,10 +336,12 @@ def restore_exports(db, documents, output, directory, operation, options):
     return set(saved)
 
 
-def process_document(command, key, text, input_file, rewritten, options):
+def process_document(command, key, text, input_file, rewritten, options, prepared=None):
     with input_file.open('w', newline='') as stream:
         stream.write(text)
     kwargs = {**options, 'input_file': input_file, 'yes': True}
+    if prepared is not None:
+        kwargs['prepared'] = prepared
     if command.name == 'detect':
         statistics = command.callback(**kwargs, render=False)
         return text, '', complete_detection_statistics(statistics, options)
@@ -337,6 +357,14 @@ def process_document(command, key, text, input_file, rewritten, options):
 def process_pending(db, command, documents, done, output, directory, options):
     operation = command.name
     columns = detection_columns(db, options) if operation == 'detect' else []
+    batch_mode = options.get('batch', False)
+    pending = [(key, text) for key, text in documents if json.dumps(key) not in done]
+    prepared = {}
+    if batch_mode and pending:
+        from .collection_batch import prepare_collection
+        from .batch_tracking import has_batches
+        prepared = prepare_collection(operation, documents if has_batches() else pending, options)
+
     with TemporaryDirectory(prefix='watermark-batch-') as temporary:
         input_file = Path(temporary) / 'input.txt'
         rewritten = Path(temporary) / 'rewritten.txt'
@@ -345,9 +373,11 @@ def process_pending(db, command, documents, done, output, directory, options):
             if token in done:
                 continue
 
-            click.echo(f'Processing {key} ({index}/{len(documents)})', err=True)
+            if not batch_mode:
+                click.echo(f'Processing {key} ({index}/{len(documents)})', err=True)
             try:
-                text, report, statistics = process_document(command, key, text, input_file, rewritten, options)
+                text, report, statistics = process_document(command, key, text, input_file, rewritten, options,
+                                                            prepared.get(key))
             except click.ClickException as exc:
                 raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
 
@@ -379,7 +409,9 @@ def process_pending(db, command, documents, done, output, directory, options):
                 report = render_document_detection(key, statistics)
             if output is not None and directory:
                 export_document(output, key, text if operation == 'embed' else report)
-            click.echo(f'\n{report}')
+
+            if not batch_mode:
+                click.echo(f'\n{report}')
 
 
 def summarize_collection(db, operation, options):
@@ -394,7 +426,7 @@ def summarize_collection(db, operation, options):
             if len(measured) != len(statistics):
                 click.echo(f'Documents without candidate availability counts = {len(statistics) - len(measured)}')
             statistics = [item['blind_detection'] for item in statistics]
-        report_detection_summary(statistics, 'semstamp', options['alpha'], two_sided=False)
+        report_detection_summary(statistics, 'semstamp', options['alpha'], one_sided=True)
         click.echo('P-values use the nominal independent-transition approximation. '
                    'Calibrate on unwatermarked texts.')
         return
@@ -404,12 +436,21 @@ def summarize_collection(db, operation, options):
         restore, summarize = restore_embedding_statistics, report_embedding_summary
     statistics = [restore(saved, report, options)
                   for saved, report in db.execute('SELECT statistics, report FROM results')]
-    summarize(statistics, options['method'], options['alpha'], two_sided=options.get('two_sided', True))
+    summarize(statistics, options['method'], options['alpha'], one_sided=options.get('one_sided', False))
 
 
 def run_collection(command: click.Command, source: Path, output: Path | None, options: dict) -> None:
     options = options.copy()
     yes = options.pop('yes', False)
+
+    if options.pop('cancel', False):
+        from .batch_tracking import cancel_current_batches
+        cancel_current_batches(options.get('api_key_file'), options.get('endpoint'), options['batch'])
+        return
+
+    if command.name == 'embed' and options.get('batch', False) and options['max_candidate_sets'] > 1:
+        raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
+
     if output is None:
         documents = read_documents(source.resolve())
         if not documents:
@@ -419,8 +460,12 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
                        'statistics TEXT)')
             process_pending(db, command, documents, set(), None, source.is_dir(), options)
             summarize_collection(db, command.name, options)
+        if options.get('batch', False):
+            from .batch_tracking import clear_batches
+            clear_batches()
         click.echo(f'Completed {len(documents)} documents.', err=True)
         return
+
     source, output = source.resolve(), output.resolve()
     directory = source.is_dir() and (output.is_dir() or (not output.exists() and command.name == 'embed'))
     documents, targets = collection_inputs(source, output, options.get('api_key_file'), command.name)
@@ -433,13 +478,16 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
     state.parent.mkdir(parents=True, exist_ok=True)
 
     with closing(sqlite3.connect(state, timeout=0)) as db:
-        prepare_checkpoint(db, signature, targets, output, yes)
+        prepare_checkpoint(db, signature, targets, output, yes, options)
         done = restore_exports(db, documents, output, directory, operation, options)
         click.echo(f'{len(done)}/{len(documents)} documents already completed. Checkpoint: {state}', err=True)
         process_pending(db, command, documents, done, output, directory, options)
         summarize_collection(db, operation, options)
 
     remove_checkpoint(state)
+    if options.get('batch', False):
+        from .batch_tracking import clear_batches
+        clear_batches()
     click.echo(f'Completed {len(documents)} documents. Output: {output}', err=True)
 
 

@@ -17,7 +17,7 @@ class ApiErrorTests(unittest.TestCase):
 
         self.assertIn('POST https://example.com/v1/files', message)
         self.assertIn('HTTP 404: Not Found', message)
-        self.assertIn('--no-batch', message)
+        self.assertIn('Remove --batch', message)
         self.assertNotIn('password', message)
         self.assertNotIn('secret', message)
 
@@ -27,4 +27,4 @@ class ApiErrorTests(unittest.TestCase):
         message = describe_api_error(NotFoundError('Error code: 404', response=response, body=None))
 
         self.assertIn('/v1/embeddings', message)
-        self.assertNotIn('--no-batch', message)
+        self.assertNotIn('Remove --batch', message)

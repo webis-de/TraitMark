@@ -32,5 +32,5 @@ def describe_api_error(exc: Exception) -> str:
     if exc.status_code == 404:
         message += '. Check the endpoint URL and whether the provider supports this API route.'
         if url.path.rstrip('/').endswith(('/files', '/batches')):
-            message += ' This provider may not support the Batch API. Try --no-batch.'
+            message += ' This provider may not support the Batch API. Remove --batch to use immediate requests.'
     return message

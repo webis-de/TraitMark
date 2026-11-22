@@ -99,7 +99,7 @@ class ScoringTests(unittest.TestCase):
         with patch.object(rewrites, 'sentence_spans', side_effect=contextual_split):
             rendered, result = rewrites.choose_rewrites(
                 text, spans, embedded, [['Replacement.', 'Recovery.'], ['Another here.']],
-                'ordinary', 2, 'en', two_sided=False,
+                'ordinary', 2, 'en', one_sided=True,
             )
         self.assertEqual(rendered, 'Recovery. Another here.')
         self.assertEqual(result.rewritten_scores, [.5, 0])
@@ -137,7 +137,7 @@ class ScoringTests(unittest.TestCase):
         output = capture(reporting.report_paired_power, [.1, .3, .5], .3, 2, .05)
         self.assertIn('Required pairs', output)
         for scores, null_sd in (([1], 1), ([1, 2], 0), ([-1, -2], 1), ([1, 1], 1)):
-            self.assertIn('Required sentence counts need', capture(reporting.report_detection_power, scores, null_sd, 1, .05, False))
+            self.assertIn('Required sentence counts need', capture(reporting.report_detection_power, scores, null_sd, 1, .05, True))
         with patch.object(reporting, 'normal_sample_size_one_tail', side_effect=[1.2, float('inf'), .1, 4.]):
             output = capture(reporting.report_detection_power, [.1, .3, .5], .2, 1, .05)
         self.assertIn('n/a', output)

@@ -120,14 +120,14 @@ class SemanticLSHTests(unittest.TestCase):
                     scoring.Sentence(direction, [direction], (0., 0.))]
         with redirect_stdout(io.StringIO()):
             rendered, selection = c.choose_lsh_rewrites(text, spans, embedded, paraphrases,
-                                                        'ordinary', 2, 'en', 42, 3, 0., False)
+                                                        'ordinary', 2, 'en', 42, 3, 0., True)
         self.assertEqual(rendered, 'Good. Next.')
         self.assertEqual(paraphrases[0], ['Bad. Extra.', 'Good.'])
         expected, _ = SemanticLSH(42, 2).score([opposite, direction], 'ordinary')
         self.assertEqual(selection.rewritten_scores, expected)
         with redirect_stdout(io.StringIO()):
             rendered, _ = c.choose_lsh_rewrites(text, spans, embedded, paraphrases,
-                                               'ordinary', 2, 'en', 42, 3, 1., False)
+                                               'ordinary', 2, 'en', 42, 3, 1., True)
         self.assertEqual(rendered, text)
 
 
@@ -136,7 +136,7 @@ class LSHCommandTests(unittest.TestCase):
         for method in ('ordinary', 'contrastive'):
             for many in (False, True):
                 for two_sided in (False, True):
-                    with self.subTest(method=method, many=many, two_sided=two_sided), TemporaryDirectory() as temporary:
+                    with self.subTest(method=method, many=many, one_sided=not two_sided), TemporaryDirectory() as temporary:
                         root = Path(temporary)
                         source = root / ('input.jsonl' if many else 'input.txt')
                         output = root / ('output.jsonl' if many else 'output.txt')
@@ -145,7 +145,7 @@ class LSHCommandTests(unittest.TestCase):
                         def embeddings(client, texts, *args, **kwargs):
                             return [normalized([random.Random(item + str(i)).gauss(0, 1) for i in range(8)])
                                     for item in texts]
-                        args = ['--no-batch', '--lsh', '--lsh-margin', '0', '--method', method, '-d', '8']
+                        args = ['--lsh', '--lsh-margin', '0', '--method', method, '-d', '8']
                         if not two_sided:
                             args += ['--one-sided']
                         embed_args = (['embed-many', str(source), str(output)] if many
@@ -202,7 +202,7 @@ class LSHCommandTests(unittest.TestCase):
             root = Path(temporary)
             source, output = root / 'input.jsonl', root / 'output.jsonl'
             source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n' for key in ('first', 'second')))
-            args = ['detect-many', str(source), str(output), '--no-batch', '--lsh', '--lsh-bits', '4']
+            args = ['detect-many', str(source), str(output), '--lsh', '--lsh-bits', '4']
             def detect(input_file, method, seed, alpha, lsh_bits, lsh_margin, **options):
                 if input_file.read_text() == 'second':
                     raise KeyboardInterrupt()

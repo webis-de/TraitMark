@@ -19,6 +19,7 @@ import click
 from openai import OpenAIError
 
 from .api_errors import describe_api_error
+from .batch_tracking import cancel_current_batches, clear_batches
 from .bertscore import bertscore, bertscore_many
 from .detection import detection_statistics, render_detection
 from .document_batches import confirm_overwrite, register_many_commands
@@ -61,9 +62,8 @@ def text_options(command):
         click.option('--endpoint', help='API base URL. Defaults to OPENAI_BASE_URL or the OpenAI endpoint.'),
         click.option('-e', '--embedding-model', default=DEFAULT_EMBEDDING_MODEL, show_default=True,
                      help='Embedding model that supports the dimensions parameter.'),
-        click.option('--one-sided', 'two_sided', is_flag=True, flag_value=False, default=True,
-                     help='Embed in the positive direction and use one-sided blind detection '
-                          '(default: two-sided).'),
+        click.option('--one-sided', is_flag=True,
+                     help='Embed in the positive direction and use one-sided blind detection.'),
         click.option('--lsh', is_flag=True,
                      help='Use previous-sentence semantic hashes for local seed synchronization.'),
         click.option('--lsh-bits', type=click.IntRange(1, 64), default=2, show_default=True,
@@ -75,7 +75,9 @@ def text_options(command):
                      help='Number of semantic partition bits for SemStamp.'),
         click.option('--semstamp-margin', type=click.FloatRange(0., 1.), default=.002, show_default=True,
                      help='Minimum cosine distance to partition boundaries for SemStamp candidates.'),
-        click.option('--no-batch', is_flag=True, help='Use immediate requests instead of the Batch API.'),
+        click.option('--batch', is_flag=True,
+                     help='Use the OpenAI Batch API instead of immediate requests.'),
+        click.option('--cancel', is_flag=True, help='Cancel API batches for this exact command.'),
         click.option('-y', '--yes', is_flag=True, help='Overwrite existing output files without asking.'),
         click.option('-d', '--dimensions', type=click.IntRange(min=1), default=128, show_default=True,
                      help='Dimension of the embeddings and random key vectors.'),
@@ -98,19 +100,19 @@ def main() -> None:
 
 def load_candidates(
         client, text, spans, sentences, *, paraphrase_model, embedding_model, candidates,
-        max_candidate_sets, n_jobs, thinking_effort, dimensions, language, seed, no_batch,
+        max_candidate_sets, n_jobs, thinking_effort, dimensions, language, seed, batch,
         lsh, lsh_bits, lsh_margin,
 ):
     paraphrases = generate_paraphrases(
         client, sentences, paraphrase_model, candidates,
-        no_batch=no_batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
+        batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
     )
     texts = [
         text
         for sentence, rewrites in zip(sentences, paraphrases, strict=True)
         for text in (sentence, *rewrites)
     ]
-    vectors = embed_vectors(client, texts, embedding_model, dimensions, no_batch=no_batch)
+    vectors = embed_vectors(client, texts, embedding_model, dimensions, batch=batch)
     rng = random.Random(seed)
     key_vectors = ((0.,) * dimensions if lsh else random_direction(rng, dimensions) for _ in sentences)
     embedded = align_candidates(sentences, paraphrases, vectors, key_vectors)
@@ -120,7 +122,7 @@ def load_candidates(
             client, text, spans, paraphrases, embedded,
             candidates=candidates, max_candidate_sets=max_candidate_sets,
             paraphrase_model=paraphrase_model, embedding_model=embedding_model,
-            dimensions=dimensions, language=language, no_batch=no_batch, n_jobs=n_jobs,
+            dimensions=dimensions, language=language, batch=batch, n_jobs=n_jobs,
             thinking_effort=thinking_effort,
             hasher=SemanticLSH(seed, dimensions, lsh_bits, lsh_margin) if lsh else None,
         )
@@ -139,7 +141,7 @@ def load_candidates(
 @click.option('--beams', type=click.IntRange(min=1), default=5, show_default=True,
               help='Candidate sequences retained during contrastive or LSH embedding.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
-              help='Maximum simultaneous paraphrasing requests with --no-batch.')
+              help='Maximum simultaneous immediate paraphrasing requests.')
 @click.option('--thinking-effort', type=click.Choice(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']),
               default='low', show_default=True, help='Paraphrasing reasoning effort.')
 def embed(
@@ -158,20 +160,29 @@ def embed(
         language: str,
         seed: int,
         alpha: float,
-        no_batch: bool,
+        batch: bool,
         yes: bool = False,
-        two_sided: bool = True,
+        one_sided: bool = False,
         lsh: bool = False,
         lsh_bits: int = 3,
         lsh_margin: float = .02,
         beams: int = 16,
         semstamp_bits: int = 3,
         semstamp_margin: float = .002,
+        prepared=None,
+        cancel: bool = False,
 ) -> dict:
     '''Watermark INPUT_FILE and report the change in scores.'''
+    if cancel:
+        cancel_current_batches(api_key_file, endpoint, batch)
+        return
+
     text, spans = read_sentences(input_file, language)
     if method == 'semstamp' and lsh:
         raise click.UsageError('--lsh cannot be combined with --method semstamp.')
+    if batch and max_candidate_sets > 1:
+        raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
+
     unpaired = not lsh and method == 'contrastive' and len(spans) % 2 == 1
     scored_spans = spans[:-1] if unpaired else spans
     sentences = [span.sent.strip() for span in scored_spans]
@@ -190,7 +201,12 @@ def embed(
     semstamp_selection = None
     if method == 'semstamp' and len(sentences) < 2:
         raise click.ClickException('SemStamp requires at least two sentences.')
-    if sentences:
+    if method == 'semstamp':
+        partitions = semstamp.Partitions(dimensions, seed, semstamp_bits, semstamp_margin)
+
+    if prepared is not None:
+        embedded, paraphrases = prepared
+    elif sentences:
         try:
             with api_client(api_key, endpoint) as client:
                 embedded, paraphrases = load_candidates(
@@ -198,47 +214,52 @@ def embed(
                     embedding_model=embedding_model, candidates=candidates,
                     max_candidate_sets=1 if method == 'semstamp' else max_candidate_sets,
                     n_jobs=n_jobs, thinking_effort=thinking_effort, dimensions=dimensions, language=language,
-                    seed=seed, no_batch=no_batch, lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
+                    seed=seed, batch=batch, lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
                 )
                 if method == 'semstamp':
-                    partitions = semstamp.Partitions(dimensions, seed, semstamp_bits, semstamp_margin)
                     if max_candidate_sets > 1:
                         semstamp_selection = semstamp.replenish(
                             client, text, spans, embedded, paraphrases, partitions, language, beams,
                             candidates=candidates,
                             max_candidate_sets=max_candidate_sets, paraphrase_model=paraphrase_model,
                             embedding_model=embedding_model, dimensions=dimensions,
-                            no_batch=no_batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
+                            batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
                         )
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
 
     if method == 'semstamp':
         rendered, statistics = semstamp.embed(text, spans, embedded, paraphrases, partitions,
-                                                language, alpha, beams, selection=semstamp_selection)
+                                              language, alpha, beams, selection=semstamp_selection)
     elif lsh:
         rendered, selection = choose_lsh_rewrites(
             text, spans, embedded, paraphrases, method, dimensions, language,
-            seed, lsh_bits, lsh_margin, two_sided, beams=beams,
+            seed, lsh_bits, lsh_margin, one_sided, beams=beams,
         )
     else:
         rendered, selection = choose_rewrites(
-            text, spans, embedded, paraphrases, method, dimensions, language, two_sided=two_sided,
+            text, spans, embedded, paraphrases, method, dimensions, language, one_sided=one_sided,
             beams=beams,
         )
     try:
-        with click.open_file(output_file.absolute(), 'w', atomic=not output_file.exists() or output_file.is_file()) as destination:
+        with click.open_file(output_file.absolute(), 'w',
+                             atomic=not output_file.exists() or output_file.is_file()) as destination:
             destination.write(rendered)
     except OSError as exc:
         raise click.ClickException(f'Could not write {output_file}: {exc}') from exc
 
     if method == 'semstamp':
+        if batch and prepared is None:
+            clear_batches()
         return statistics
 
     observations = observation_count(len(sentences), method, lsh)
-    return report_embedding(selection, unpaired, method, seed, alpha, two_sided=two_sided,
-                            skipped=observations - len(selection.original_scores),
-                            lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin)
+    result = report_embedding(selection, unpaired, method, seed, alpha, one_sided=one_sided,
+                              skipped=observations - len(selection.original_scores),
+                              lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin)
+    if batch and prepared is None:
+        clear_batches()
+    return result
 
 
 @main.command()
@@ -253,25 +274,33 @@ def detect(
         language: str,
         seed: int,
         alpha: float,
-        no_batch: bool,
+        batch: bool,
         yes: bool = False,
         render: bool = True,
-        two_sided: bool = True,
+        one_sided: bool = False,
         lsh: bool = False,
         lsh_bits: int = 3,
         lsh_margin: float = .02,
         semstamp_bits: int = 3,
         semstamp_margin: float = .002,
+        prepared=None,
+        cancel: bool = False,
 ) -> dict:
     '''Measure watermark alignment in INPUT_FILE.'''
+    if cancel:
+        cancel_current_batches(api_key_file, endpoint, batch)
+        return
+
     _, spans = read_sentences(input_file, language)
     if method == 'semstamp' and lsh:
         raise click.UsageError('--lsh cannot be combined with --method semstamp.')
     unpaired = not lsh and method == 'contrastive' and len(spans) % 2 == 1
+
     if unpaired:
         spans.pop()
+
     if not spans:
-        statistics = detection_statistics([], 0., method, seed, alpha, unpaired, two_sided=two_sided)
+        statistics = detection_statistics([], 0., method, seed, alpha, unpaired, one_sided=one_sided)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
         if render:
             click.echo(render_detection(statistics), nl=False)
@@ -281,23 +310,28 @@ def detect(
     if method == 'semstamp' and len(sentences) < 2:
         raise click.ClickException('SemStamp requires at least two sentences.')
     api_key = read_api_key(api_key_file)
+
     try:
-        with api_client(api_key, endpoint) as client:
-            if method == 'semstamp':
-                partitions = semstamp.Partitions(dimensions, seed, semstamp_bits, semstamp_margin)
-                statistics = semstamp.detect(client, sentences, embedding_model, dimensions, no_batch,
-                                               partitions, alpha)
-            else:
-                vectors = embed_vectors(client, sentences, embedding_model, dimensions, no_batch=no_batch)
+        if prepared is None:
+            with api_client(api_key, endpoint) as client:
+                vectors = embed_vectors(client, sentences, embedding_model, dimensions, batch=batch)
+        else:
+            vectors = prepared
     except (OpenAIError, OSError, ValueError) as exc:
         raise click.ClickException(describe_api_error(exc)) from exc
 
     if method == 'semstamp':
+        partitions = semstamp.Partitions(dimensions, seed, semstamp_bits, semstamp_margin)
+        statistics = partitions.statistics(vectors, alpha)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language,
                           semstamp_bits=semstamp_bits, semstamp_margin=semstamp_margin)
         if render:
             click.echo(semstamp.render(statistics), nl=False)
+        if batch and prepared is None:
+            clear_batches()
+
         return statistics
+
     if lsh:
         scores, null_sd = SemanticLSH(seed, dimensions, lsh_bits, lsh_margin).score(vectors, method)
     else:
@@ -305,7 +339,7 @@ def detect(
         directions = (random_direction(rng, dimensions) for _ in sentences)
         scores, null_sd = score_vectors(vectors, directions, method, dimensions)
 
-    statistics = detection_statistics(scores, null_sd, method, seed, alpha, unpaired, two_sided=two_sided)
+    statistics = detection_statistics(scores, null_sd, method, seed, alpha, unpaired, one_sided=one_sided)
     statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
     if lsh:
         statistics.update(lsh_metadata(lsh_bits, lsh_margin, method))
@@ -315,6 +349,10 @@ def detect(
         statistics['unavailable_score_count'] = observations - len(scores)
     if render:
         click.echo(render_detection(statistics), nl=False)
+
+    if batch and prepared is None:
+        clear_batches()
+
     return statistics
 
 

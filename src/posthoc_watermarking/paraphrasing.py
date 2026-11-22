@@ -96,7 +96,7 @@ def parse_paraphrases(body: dict, count: int) -> list[str]:
 
 
 def generate_paraphrases(
-        client: OpenAI, sentences: list[str], model: str, count: int, *, no_batch: bool = False,
+        client: OpenAI, sentences: list[str], model: str, count: int, *, batch: bool = False,
         n_jobs: int = 4,
         thinking_effort: str = 'low',
 ) -> list[list[str]]:
@@ -146,7 +146,7 @@ def generate_paraphrases(
         )
         return [body['input']]
 
-    if no_batch:
+    if not batch:
         paraphrases = [[] for _ in sentences]
         jobs = Queue(maxsize=n_jobs)
         results = Queue()

@@ -37,10 +37,10 @@ class SemStampTests(unittest.TestCase):
             def embeddings(client, texts, model, dimensions, **options):
                 return [vector] * len(texts)
             runner = CliRunner()
-            common = ['--method', 'semstamp', '--dimensions', '2', '--no-batch', '--seed', '7']
+            common = ['--method', 'semstamp', '--dimensions', '2', '--seed', '7']
             with patch.object(cli, 'api_client', return_value=nullcontext(object())), \
                     patch.object(cli, 'load_candidates', side_effect=candidates), \
-                    patch.object(semstamp, 'embed_vectors', side_effect=embeddings):
+                    patch.object(cli, 'embed_vectors', side_effect=embeddings):
                 result = runner.invoke(cli.main, ['embed', str(original), str(output), *common])
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(output.read_text(), original.read_text())
@@ -85,7 +85,7 @@ class SemStampTests(unittest.TestCase):
                     patch.object(semstamp, 'generate_paraphrases', return_value=[['Second.']]) as generate:
                 result = CliRunner().invoke(cli.main, [
                     'embed-many', str(source), str(output), '--method', 'semstamp', '--dimensions', '2',
-                    '--no-batch', '--max-candidate-sets', '2', '-y',
+                    '--max-candidate-sets', '2', '-y',
                 ])
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(generate.call_count, 1)
@@ -134,7 +134,7 @@ class SemStampTests(unittest.TestCase):
             result = semstamp.replenish(
                 None, 'text', spans, embedded, paraphrases, None, 'en', 5, candidates=10,
                 max_candidate_sets=2, paraphrase_model='p', embedding_model='e', dimensions=2,
-                no_batch=True, n_jobs=2, thinking_effort='low')
+                batch=False, n_jobs=2, thinking_effort='low')
         self.assertEqual(result[2], [])
         self.assertEqual([call.args[1] for call in generate.call_args_list], [['Second.'], ['Third.']])
         self.assertEqual(paraphrases, [[], ['Second new.'], ['Third new.']])
@@ -149,6 +149,6 @@ class SemStampTests(unittest.TestCase):
                 patch.object(semstamp, 'embed_vectors') as embeddings:
             semstamp.replenish(None, 'text', spans, embedded, paraphrases, None, 'en', 5, candidates=10,
                                max_candidate_sets=3, paraphrase_model='p', embedding_model='e', dimensions=2,
-                               no_batch=True, n_jobs=2, thinking_effort='low')
+                               batch=False, n_jobs=2, thinking_effort='low')
         self.assertEqual(generate.call_count, 2)
         embeddings.assert_not_called()

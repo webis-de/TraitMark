@@ -52,7 +52,7 @@ class ParaphrasingTests(unittest.TestCase):
                 with condition:
                     active -= 1
         client.responses.create.side_effect = create
-        result = p.generate_paraphrases(client, [str(i) for i in range(9)], 'model', 1, no_batch=True, n_jobs=3)
+        result = p.generate_paraphrases(client, [str(i) for i in range(9)], 'model', 1, batch=False, n_jobs=3)
         self.assertEqual(result, [[f'rewrite-{i}'] for i in range(9)])
         self.assertEqual(peak, 3)
         self.assertEqual(client.responses.create.call_count, 9)
@@ -60,12 +60,12 @@ class ParaphrasingTests(unittest.TestCase):
             self.assertEqual(call.kwargs['reasoning'], {'effort': 'low'})
 
     def test_empty_sequential_and_invalid_jobs(self):
-        self.assertEqual(p.generate_paraphrases(None, [], 'model', 1, no_batch=True), [])
+        self.assertEqual(p.generate_paraphrases(None, [], 'model', 1, batch=False), [])
         with self.assertRaisesRegex(ValueError, 'at least 1'):
             p.generate_paraphrases(None, [], 'model', 1, n_jobs=0)
         client = MagicMock()
         client.responses.create.return_value = NS(model_dump=lambda: response(['rewrite']))
-        self.assertEqual(p.generate_paraphrases(client, ['one', 'two'], 'model', 1, no_batch=True, n_jobs=1),
+        self.assertEqual(p.generate_paraphrases(client, ['one', 'two'], 'model', 1, batch=False, n_jobs=1),
                          [['rewrite'], ['rewrite']])
 
     def test_failures_include_sentence_number_and_do_not_queue_all_inputs(self):
@@ -73,7 +73,7 @@ class ParaphrasingTests(unittest.TestCase):
             client = MagicMock()
             client.responses.create.side_effect = error
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, 'Paraphrasing sentence 1'):
-                p.generate_paraphrases(client, ['one'] * 100, 'model', 1, no_batch=True, n_jobs=1)
+                p.generate_paraphrases(client, ['one'] * 100, 'model', 1, batch=False, n_jobs=1)
             self.assertEqual(client.responses.create.call_count, 1)
 
     def test_provider_batch_schema_requests_and_parser(self):
@@ -90,14 +90,14 @@ class ParaphrasingTests(unittest.TestCase):
                 self.assertEqual(request.body['reasoning'], {'effort': 'low'})
             return [parse(response(['a', 'b']), 1) for _ in requests]
         with patch.object(p, 'run_batches', side_effect=run):
-            self.assertEqual(p.generate_paraphrases(None, ['one', 'two'], 'model', 2), [['a', 'b'], ['a', 'b']])
+            self.assertEqual(p.generate_paraphrases(None, ['one', 'two'], 'model', 2, batch=True), [['a', 'b'], ['a', 'b']])
 
     def test_invalid_output_retries_then_recovers(self):
         client = MagicMock()
         bodies = [response(['too few']), response(['', 'invalid']), response([' a ', 'b'])]
         client.responses.create.side_effect = [NS(model_dump=lambda body=body: body) for body in bodies]
         with patch.object(p.tqdm, 'write') as log:
-            result = p.generate_paraphrases(client, ['Original.'], 'model', 2, no_batch=True, n_jobs=1)
+            result = p.generate_paraphrases(client, ['Original.'], 'model', 2, batch=False, n_jobs=1)
         self.assertEqual(result, [['a', 'b']])
         self.assertEqual(client.responses.create.call_count, 3)
         self.assertEqual(log.call_count, 2)
@@ -109,7 +109,7 @@ class ParaphrasingTests(unittest.TestCase):
             return NS(model_dump=lambda: response([] if body['input'] == 'First.' else ['New.', 'Other.']))
         client.responses.create.side_effect = create
         with patch.object(p.tqdm, 'write') as log:
-            result = p.generate_paraphrases(client, ['First.', 'Second.'], 'model', 2, no_batch=True, n_jobs=1)
+            result = p.generate_paraphrases(client, ['First.', 'Second.'], 'model', 2, batch=False, n_jobs=1)
         self.assertEqual(result, [['First.'], ['New.', 'Other.']])
         self.assertEqual(client.responses.create.call_count, 4)
         self.assertIn('Using the original sentence', log.call_args.args[0])
@@ -131,7 +131,7 @@ class ParaphrasingTests(unittest.TestCase):
                   response(['Valid.'])]
         client.responses.create.side_effect = [NS(model_dump=lambda body=body: body) for body in bodies]
         with patch.object(p.tqdm, 'write'):
-            result = p.generate_paraphrases(client, ['Original.'], 'model', 1, no_batch=True)
+            result = p.generate_paraphrases(client, ['Original.'], 'model', 1, batch=False)
         self.assertEqual(result, [['Valid.']])
         self.assertEqual(client.responses.create.call_count, 3)
 
@@ -143,7 +143,7 @@ class ParaphrasingTests(unittest.TestCase):
                 client.responses.create.side_effect = [NS(model_dump=lambda body=body: body) for body in bodies]
                 with patch.object(p.tqdm, 'write'):
                     result = p.generate_paraphrases(client, ['Original.'], 'model', 1,
-                                                   no_batch=True, thinking_effort=effort)
+                                                   batch=False, thinking_effort=effort)
                 self.assertEqual(result, [['Valid.']])
                 self.assertEqual(client.responses.create.call_count, 2)
                 for call in client.responses.create.call_args_list:
@@ -153,7 +153,7 @@ class ParaphrasingTests(unittest.TestCase):
                     self.assertEqual(requests[0].body['reasoning'], {'effort': effort})
                     return [parse(response(['Valid.']), 1)]
                 with patch.object(p, 'run_batches', side_effect=run):
-                    result = p.generate_paraphrases(None, ['Original.'], 'model', 1, thinking_effort=effort)
+                    result = p.generate_paraphrases(None, ['Original.'], 'model', 1, batch=True, thinking_effort=effort)
                 self.assertEqual(result, [['Valid.']])
 
     def test_content_rejections_retry_without_prompt_changes_and_continue(self):
@@ -171,7 +171,7 @@ class ParaphrasingTests(unittest.TestCase):
             good,
         ]
         result = p.generate_paraphrases(client, ['First.', 'Second.', 'Third.'], 'model', 1,
-                                        no_batch=True, n_jobs=1)
+                                        batch=False, n_jobs=1)
         self.assertEqual(result, [['Valid.'], ['Second.'], ['Valid.']])
         calls = client.responses.create.call_args_list
         self.assertEqual(calls[0], calls[1])

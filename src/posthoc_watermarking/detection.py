@@ -20,14 +20,14 @@ from .lsh import metadata as lsh_metadata
 
 
 def detection_statistics(scores: list[float], null_sd: float, method: str, seed: int, alpha: float,
-                         unpaired: bool = False, two_sided: bool = True) -> dict:
+                         unpaired: bool = False, one_sided: bool = False) -> dict:
     count = len(scores)
     null_mean_sd = null_sd / math.sqrt(count) if count else None
     z_score = fmean(scores) / null_mean_sd if null_mean_sd else None
-    p_value = (math.erfc(abs(z_score) / math.sqrt(2)) if two_sided
+    p_value = (math.erfc(abs(z_score) / math.sqrt(2)) if not one_sided
                else .5 * math.erfc(z_score / math.sqrt(2))) if z_score is not None else None
     return {
-        'method': method, 'seed': seed, 'alpha': alpha, 'two_sided': two_sided,
+        'method': method, 'seed': seed, 'alpha': alpha, 'two_sided': not one_sided,
         'score_unit': 'sentence' if method == 'ordinary' else 'pair', 'count': count,
         'mean_score': fmean(scores) if scores else None,
         'score_sd': stdev(scores) if count > 1 else None,
@@ -106,7 +106,7 @@ def detection_statistics_from_report(report: str) -> dict | None:
 
 def complete_detection_statistics(values: dict | None, options: dict) -> dict:
     statistics = detection_statistics([], 0., options['method'], options['seed'], options['alpha'],
-                                      two_sided=options.get('two_sided', True))
+                                      one_sided=options.get('one_sided', False))
     statistics.update(values or {})
     statistics['score_unit'] = ('transition' if statistics['method'] == 'semstamp' else
                                 'sentence' if statistics['method'] == 'ordinary' else 'pair')

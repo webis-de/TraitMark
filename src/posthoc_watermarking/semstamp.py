@@ -55,7 +55,7 @@ class Partitions:
         hits = self.hits(vectors)
         scores = [hit - self.rate for hit in hits]
         stats = detection_statistics(scores, math.sqrt(self.rate * (1 - self.rate)),
-                                     'semstamp', self.seed, alpha, two_sided=False)
+                                     'semstamp', self.seed, alpha, one_sided=True)
         stats.update(score_unit='transition', green_count=sum(hits), green_rate=self.rate,
                      null_model='nominal independent transitions')
         return stats
@@ -119,9 +119,13 @@ def missing_green_candidates(vectors, pools, partitions):
 
 def replenish(client, text, spans, embedded, paraphrases, partitions, language, beams, *,
               candidates, max_candidate_sets, paraphrase_model, embedding_model, dimensions,
-              no_batch, n_jobs, thinking_effort):
+              batch, n_jobs, thinking_effort):
+    if batch and max_candidate_sets > 1:
+        raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
+
     originals = [span.sent.strip() for span in spans]
     attempts = [1] * len(spans)
+
     while True:
         selection = choose(text, spans, embedded, paraphrases, partitions, language, beams)
         missing = selection[2]
@@ -131,11 +135,13 @@ def replenish(client, text, spans, embedded, paraphrases, partitions, language, 
 
         click.echo(f'Requesting another candidate set for {len(pending)} sentences without a green paraphrase.',
                    err=True)
+
         for index in pending:
             attempts[index] += 1
+
         add_candidate_set(client, originals, pending, paraphrases, embedded, candidates=candidates,
                           paraphrase_model=paraphrase_model, embedding_model=embedding_model,
-                          dimensions=dimensions, no_batch=no_batch, n_jobs=n_jobs,
+                          dimensions=dimensions, batch=batch, n_jobs=n_jobs,
                           thinking_effort=thinking_effort, generate=generate_paraphrases, embed=embed_vectors)
 
 
@@ -156,6 +162,6 @@ def embed(text, spans, embedded, paraphrases, partitions, language, alpha, beams
     }
 
 
-def detect(client, sentences, embedding_model, dimensions, no_batch, partitions, alpha):
-    vectors = embed_vectors(client, sentences, embedding_model, dimensions, no_batch=no_batch)
+def detect(client, sentences, embedding_model, dimensions, batch, partitions, alpha):
+    vectors = embed_vectors(client, sentences, embedding_model, dimensions, batch=batch)
     return partitions.statistics(vectors, alpha)

@@ -115,9 +115,9 @@ def report_paired_power(
 
 def report_detection_power(
         scores: list[float], null_sd: float, sentences_per_observation: int, alpha: float,
-        two_sided: bool = True,
+        one_sided: bool = False,
 ) -> None:
-    alternative = 'two-sided' if two_sided else 'one-sided'
+    alternative = 'one-sided' if one_sided else 'two-sided'
     click.echo(f'\nBlind detection power (rewrite vs. zero, {alternative} z-test, alpha = {alpha})')
     if len(scores) < 2 or not null_sd:
         click.echo('Required sentence counts need at least two scores and positive null variance.')
@@ -125,8 +125,8 @@ def report_detection_power(
 
     mean = fmean(scores)
     observed_sd = stdev(scores)
-    if (mean == 0 if two_sided else mean <= 0) or not observed_sd:
-        direction = 'nonzero' if two_sided else 'positive'
+    if (mean <= 0 if one_sided else mean == 0) or not observed_sd:
+        direction = 'positive' if one_sided else 'nonzero'
         click.echo(f'Required sentence counts need a {direction} mean rewrite score and positive score variance.')
         return
 
@@ -135,7 +135,7 @@ def report_detection_power(
     def required_count(target: float) -> int | None:
         # For two-sided detection, planning for the signal's tail alone is conservative.
         estimate = normal_sample_size_one_tail(
-            diff=abs(mean) if two_sided else mean, power=target, alpha=alpha / 2 if two_sided else alpha,
+            diff=mean if one_sided else abs(mean), power=target, alpha=alpha if one_sided else alpha / 2,
             std_null=null_sd, std_alternative=observed_sd
         )
         return max(1, math.ceil(estimate)) if math.isfinite(estimate) else None
@@ -144,9 +144,9 @@ def report_detection_power(
 
 
 def report_detection(
-        scores: list[float], null_sd: float, method: str, seed: int, alpha: float, two_sided: bool = True,
+        scores: list[float], null_sd: float, method: str, seed: int, alpha: float, one_sided: bool = False,
 ) -> dict:
-    statistics = detection_statistics(scores, null_sd, method, seed, alpha, two_sided=two_sided)
+    statistics = detection_statistics(scores, null_sd, method, seed, alpha, one_sided=one_sided)
     click.echo(render_detection(statistics), nl=False)
     return statistics
 
@@ -208,10 +208,10 @@ def report_paired_comparison(selection: Selection, sentences_per_observation: in
 
 
 def report_embedding(selection: Selection, unpaired: bool, method: str, seed: int, alpha: float,
-                     two_sided: bool = True, skipped: int = 0, *, lsh: bool = False,
+                     one_sided: bool = False, skipped: int = 0, *, lsh: bool = False,
                      lsh_bits: int = 3, lsh_margin: float = .02) -> dict:
     statistics = {
-        'blind_detection': detection_statistics([], 0., method, seed, alpha, two_sided=two_sided),
+        'blind_detection': detection_statistics([], 0., method, seed, alpha, one_sided=one_sided),
         'paired_comparison': None, 'original_mean': None, 'rewritten_mean': None,
         'unpaired_sentence_copied': unpaired,
     }
@@ -222,22 +222,22 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
 
         statistics['paired_comparison'] = report_paired_comparison(selection, sentences_per_observation, alpha, lsh)
 
-        alternative = 'two-sided' if two_sided else 'one-sided'
+        alternative = 'one-sided' if one_sided else 'two-sided'
         click.echo(f'\nBlind detection (rewrite vs. theoretical null, {alternative} one-sample z-test)')
         if lsh:
             statistics['blind_detection'] = detection_statistics(
-                selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha, two_sided=two_sided,
+                selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha, one_sided=one_sided,
             )
             statistics['blind_detection'].update(lsh_metadata(lsh_bits, lsh_margin, method))
             click.echo(render_detection(statistics['blind_detection']), nl=False)
             click.echo('Blind power estimates are unavailable for dependent LSH scores.')
         else:
             statistics['blind_detection'] = report_detection(
-                selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha, two_sided=two_sided,
+                selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha, one_sided=one_sided,
             )
             report_detection_power(
                 selection.rewritten_scores, selection.rewrite_null_sd, sentences_per_observation, alpha,
-                two_sided=two_sided,
+                one_sided=one_sided,
             )
 
     elif not skipped:

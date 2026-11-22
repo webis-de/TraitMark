@@ -49,7 +49,7 @@ class DocumentBatchTests(unittest.TestCase):
         return source
 
     def invoke(self, operation, source, output, *extra, input='y\n'):
-        return self.runner.invoke(main, [operation, str(source), str(output), '--no-batch', *extra], input=input)
+        return self.runner.invoke(main, [operation, str(source), str(output), *extra], input=input)
 
     def test_jsonl_resume_and_recover_export(self):
         source = self.write_jsonl([{'id': 1, 'text': 'first\ntext'}, {'id': '1', 'text': 'second café'}])
@@ -114,7 +114,7 @@ class DocumentBatchTests(unittest.TestCase):
     def test_detect_many_without_output_prints_results_and_summary(self):
         source = self.write_jsonl([{'id': 'first', 'text': 'One.'}, {'id': 'second', 'text': 'Two.'}])
         with patch.object(detect, 'callback', return_value=detection_result()):
-            result = self.runner.invoke(main, ['detect-many', str(source), '--no-batch'])
+            result = self.runner.invoke(main, ['detect-many', str(source)])
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn('ID = "first"', result.output)
         self.assertIn('ID = "second"', result.output)
@@ -126,12 +126,12 @@ class DocumentBatchTests(unittest.TestCase):
         source.write_text('{"id":"first","text":"Only one sentence."}\n')
         output = self.root / 'output'
         with patch.object(detect, 'callback', return_value=detection_result()):
-            result = self.runner.invoke(main, ['detect-many', str(source), str(output), '--no-batch'])
+            result = self.runner.invoke(main, ['detect-many', str(source), str(output)])
             self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(self.records(output)[0]['id'], 'first')
         text = self.root / 'text'
         text.write_text('Only one sentence.')
-        result = self.runner.invoke(main, ['embed', str(text), '/dev/null', '--no-batch'])
+        result = self.runner.invoke(main, ['embed', str(text), '/dev/null'])
         self.assertEqual(result.exit_code, 0, result.output)
 
     def test_directory_detection_to_csv(self):
@@ -238,7 +238,7 @@ class DocumentBatchTests(unittest.TestCase):
             result = self.invoke('embed-many', source, output, '-d', '2', '-c', '1', '-j', '2')
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual((output / 'one.txt').read_text(), text)
-            self.assertEqual(generate.call_args.kwargs, {'no_batch': True, 'n_jobs': 2, 'thinking_effort': 'low'})
+            self.assertEqual(generate.call_args.kwargs, {'batch': False, 'n_jobs': 2, 'thinking_effort': 'low'})
             result = self.invoke('detect-many', output, reports, '-d', '2')
             self.assertEqual(result.exit_code, 0, result.output)
         first = (reports / 'one.txt').read_text().split('\n', 1)[1]

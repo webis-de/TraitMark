@@ -1,0 +1,73 @@
+"""Prepare API batch requests across a collection of documents."""
+
+import random
+from itertools import islice
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import click
+from openai import OpenAIError
+
+from .api_errors import describe_api_error
+from .paraphrasing import generate_paraphrases
+from .provider import api_client, embed_vectors, read_api_key
+from .rewrites import align_candidates, read_sentences
+from .scoring import random_direction
+
+
+def prepare_collection(command, documents, options):
+    method = options['method']
+    if method == 'semstamp' and options.get('lsh'):
+        raise click.UsageError('--lsh cannot be combined with --method semstamp.')
+    if command == 'embed' and options['max_candidate_sets'] > 1:
+        raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
+
+    groups = []
+    with TemporaryDirectory(prefix='watermark-input-') as temporary:
+        path = Path(temporary) / 'input.txt'
+        for key, text in documents:
+            path.write_text(text)
+            try:
+                _, spans = read_sentences(path, options['language'])
+                if method == 'semstamp' and len(spans) < 2:
+                    raise click.ClickException('SemStamp requires at least two sentences.')
+                if not options['lsh'] and method == 'contrastive' and len(spans) % 2:
+                    spans.pop()
+                groups.append([span.sent.strip() for span in spans])
+            except click.ClickException as exc:
+                raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
+
+    sentences = [sentence for group in groups for sentence in group]
+    if not sentences:
+        return {key: ([], []) if command == 'embed' else [] for key, _ in documents}
+    try:
+        with api_client(read_api_key(options['api_key_file']), options['endpoint']) as client:
+            if command == 'embed':
+                candidates = generate_paraphrases(
+                    client, sentences, options['paraphrase_model'], options['candidates'], batch=True,
+                    n_jobs=options['n_jobs'], thinking_effort=options['thinking_effort'],
+                )
+                texts = [text for sentence, alternatives in zip(sentences, candidates, strict=True)
+                         for text in (sentence, *alternatives)]
+            else:
+                candidates = None
+                texts = sentences
+            vectors = iter(embed_vectors(client, texts, options['embedding_model'], options['dimensions'],
+                                         batch=True))
+    except (OpenAIError, OSError, ValueError) as exc:
+        raise click.ClickException(describe_api_error(exc)) from exc
+
+    results = {}
+    candidate_iter = iter(candidates or [])
+    for (key, _), group in zip(documents, groups, strict=True):
+        if command == 'detect':
+            results[key] = list(islice(vectors, len(group)))
+            continue
+        alternatives = list(islice(candidate_iter, len(group)))
+        count = sum(1 + len(items) for items in alternatives)
+        document_vectors = list(islice(vectors, count))
+        rng = random.Random(options['seed'])
+        directions = ((0.,) * options['dimensions'] if options['lsh'] else
+                      random_direction(rng, options['dimensions']) for _ in group)
+        results[key] = (align_candidates(group, alternatives, document_vectors, directions), alternatives)
+    return results

@@ -78,13 +78,13 @@ class BeamSearchTests(unittest.TestCase):
         candidates = [['First option.', 'First other.'], ['Second option.', 'Second other.']]
         for two_sided in (False, True):
             results = [c.choose_rewrites(text, spans, sentences, candidates, 'ordinary', 3, 'en',
-                                         two_sided=two_sided, beams=width) for width in (1, 16)]
+                                         one_sided=not two_sided, beams=width) for width in (1, 16)]
             self.assertEqual(results[0], results[1])
 
     def test_search_roundtrip_with_boundary_filtering_single_and_many(self):
         for many in (False, True):
             for two_sided in (False, True):
-                with self.subTest(many=many, two_sided=two_sided), TemporaryDirectory() as temporary:
+                with self.subTest(many=many, one_sided=not two_sided), TemporaryDirectory() as temporary:
                     root = Path(temporary)
                     source = root / ('input.jsonl' if many else 'input.txt')
                     output = root / ('output.jsonl' if many else 'output.txt')
@@ -95,7 +95,7 @@ class BeamSearchTests(unittest.TestCase):
                     def embeddings(client, texts, *args, **kwargs):
                         return [scoring.unit([random.Random(item + str(i)).gauss(0, 1) for i in range(8)])
                                 for item in texts]
-                    args = ['--no-batch', '-d', '8'] + ([] if two_sided else ['--one-sided'])
+                    args = ['-d', '8'] + ([] if two_sided else ['--one-sided'])
                     embed_args = (['embed-many', str(source), str(output)] if many
                                   else ['embed', str(source), str(output)])
                     with patch.object(c, 'api_client', side_effect=lambda *a: nullcontext(None)), \
@@ -122,7 +122,7 @@ class BeamSearchTests(unittest.TestCase):
                 root = Path(temporary)
                 source, output = root / 'input.jsonl', root / 'output.jsonl'
                 source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n' for key in ('first', 'second')))
-                args = ['embed-many', str(source), str(output), '--no-batch']
+                args = ['embed-many', str(source), str(output)]
                 def callback(input_file, output_file, **options):
                     if input_file.read_text() == 'second':
                         raise KeyboardInterrupt()

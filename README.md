@@ -16,8 +16,8 @@ For OpenAI, set `OPENAI_API_KEY` or provide a key file with `--api-key`:
 
 ```sh
 export OPENAI_API_KEY='your-api-key'
-uv run posthoc-watermarking embed input.txt watermarked.txt --no-batch
-uv run posthoc-watermarking detect watermarked.txt --no-batch
+uv run posthoc-watermarking embed input.txt watermarked.txt
+uv run posthoc-watermarking detect watermarked.txt
 ```
 
 Use the same seed, scoring method, embedding model, dimensions, and
@@ -43,12 +43,16 @@ Extra sets are requested only for sentences with too few distinct candidates tha
 Contrastive embedding uses beam search to optimize the document's detection score (`--beams`, default 5).
 Use `--beams 1` for greedy selection.
 
-By default, requests use the hosted OpenAI Batch API. The examples use `--no-batch` for immediate requests instead.
+Requests run immediately by default. Use `--batch` to submit requests through the OpenAI Batch API.
+For collections, requests are combined across documents. Batch mode cannot be used with
+`--max-candidate-sets` greater than 1. Rerun the same command to reconnect to submitted batches, or add
+`--cancel` to request their cancellation. Batch tracking is stored in the current working directory.
+When restarting a checkpoint with changed settings, the previous tracked batches are cancelled first.
 
 Use `--endpoint` and select suitable models to work with an OpenAI-compatible server:
 
 ```sh
-uv run posthoc-watermarking embed input.txt watermarked.txt --no-batch \
+uv run posthoc-watermarking embed input.txt watermarked.txt \
   --endpoint http://localhost:8000/v1/ \
   --paraphrase-model qwen-3.5-9b --embedding-model embeddinggemma-300m \
   --thinking-effort none
@@ -66,7 +70,7 @@ uv run --extra inference inference-server --embedding-model google/embeddinggemm
 
 The command starts one vLLM process per model and exposes both through `http://127.0.0.1:8000/v1`. Use the same
 model names with `--embedding-model` and `--paraphrase-model` in the watermark command, set `--endpoint` to that
-address, and pass `--no-batch`. The selected generative model must support the structured output requests used by
+address. The selected generative model must support the structured output requests used by
 the CLI. The embedding model must support the requested `--dimensions`.
 
 Each backend defaults to 40% GPU memory utilization. Adjust `--embedding-gpu-memory-utilization` and
@@ -106,11 +110,11 @@ uv run posthoc-watermarking embed --help
 `embed-many` and `detect-many` accept an input directory or JSONL file, followed by an output path:
 
 ```sh
-uv run posthoc-watermarking embed-many texts/ watermarked/ --no-batch
+uv run posthoc-watermarking embed-many texts/ watermarked/
 mkdir -p reports
-uv run posthoc-watermarking detect-many watermarked/ reports/ --no-batch
-uv run posthoc-watermarking embed-many texts.jsonl watermarked.jsonl --no-batch
-uv run posthoc-watermarking detect-many watermarked.jsonl reports.csv --no-batch
+uv run posthoc-watermarking detect-many watermarked/ reports/
+uv run posthoc-watermarking embed-many texts.jsonl watermarked.jsonl
+uv run posthoc-watermarking detect-many watermarked.jsonl reports.csv
 ```
 
 Omit the output path from `detect-many` to print the reports and summary without saving them. Runs without an
