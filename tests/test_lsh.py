@@ -126,9 +126,10 @@ class SemanticLSHTests(unittest.TestCase):
         expected, _ = SemanticLSH(42, 2).score([opposite, direction], 'ordinary')
         self.assertEqual(selection.rewritten_scores, expected)
         with redirect_stdout(io.StringIO()):
-            rendered, _ = c.choose_lsh_rewrites(text, spans, embedded, paraphrases,
-                                               'ordinary', 2, 'en', 42, 3, 1., True)
+            rendered, selection = c.choose_lsh_rewrites(text, spans, embedded, paraphrases,
+                                                       'ordinary', 2, 'en', 42, 3, 1., True)
         self.assertEqual(rendered, text)
+        self.assertEqual(selection.lsh_margin_fallbacks, 2)
 
 
 class LSHCommandTests(unittest.TestCase):

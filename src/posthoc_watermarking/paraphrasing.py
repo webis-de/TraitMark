@@ -13,11 +13,11 @@
 # limitations under the License.
 
 import json
-import sys
 from concurrent.futures import CancelledError
 from queue import Empty, Queue
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 
+import click
 from openai import APIStatusError, OpenAI, OpenAIError
 from .provider import describe_api_error
 from tqdm import tqdm
@@ -103,6 +103,13 @@ def generate_paraphrases(
     if n_jobs < 1:
         raise ValueError('Number of jobs must be at least 1.')
     stopped = Event()
+    lock = Lock()
+    counts = {'retries': 0, 'fallbacks': 0}
+
+    def report_counts():
+        if counts['retries'] or counts['fallbacks']:
+            click.echo(f'Paraphrasing retries = {counts["retries"]}, '
+                       f'original sentences retained after failed attempts = {counts["fallbacks"]}', err=True)
 
     def generate(index: int, body: dict, failure: Exception | None = None) -> list[str]:
         first_attempt = 2 if failure is not None else 1
@@ -112,10 +119,8 @@ def generate_paraphrases(
             request_body = body
 
             if failure is not None:
-                tqdm.write(
-                    f'Paraphrasing sentence {index}: {failure} '
-                    f'Retrying ({attempt}/{MAX_PARAPHRASE_ATTEMPTS}).', file=sys.stderr,
-                )
+                with lock:
+                    counts['retries'] += 1
                 if not isinstance(failure, ContentRejected):
                     request_body = {
                         **body, 'instructions': body['instructions'] + (
@@ -140,10 +145,8 @@ def generate_paraphrases(
                 except (KeyError, TypeError, ValueError) as exc:
                     failure = exc
 
-        tqdm.write(
-            f'Paraphrasing sentence {index}: no usable output after {MAX_PARAPHRASE_ATTEMPTS} attempts '
-            f'({failure}). Using the original sentence.', file=sys.stderr,
-        )
+        with lock:
+            counts['fallbacks'] += 1
         return [body['input']]
 
     if not batch:
@@ -192,16 +195,19 @@ def generate_paraphrases(
                         jobs.put(item)
         finally:
             stopped.set()
+        report_counts()
         return paraphrases
 
     requests = (
         BatchRequest(f'sentence-{index}', paraphrase_body(sentence, model, count, thinking_effort=thinking_effort))
         for index, sentence in enumerate(sentences, start=1)
     )
-    return run_batches(
+    paraphrases = run_batches(
         client, '/v1/responses', 'Paraphrasing', requests,
         lambda body, _: parse_paraphrases(body, count),
         recover=lambda request, failure: generate(
             int(request.custom_id.removeprefix('sentence-')), request.body, failure,
         ),
     )
+    report_counts()
+    return paraphrases

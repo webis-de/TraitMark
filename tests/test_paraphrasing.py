@@ -96,11 +96,12 @@ class ParaphrasingTests(unittest.TestCase):
         client = MagicMock()
         bodies = [response(['too few']), response(['', 'invalid']), response([' a ', 'b'])]
         client.responses.create.side_effect = [NS(model_dump=lambda body=body: body) for body in bodies]
-        with patch.object(p.tqdm, 'write') as log:
+        with patch.object(p.click, 'echo') as log:
             result = p.generate_paraphrases(client, ['Original.'], 'model', 2, batch=False, n_jobs=1)
         self.assertEqual(result, [['a', 'b']])
         self.assertEqual(client.responses.create.call_count, 3)
-        self.assertEqual(log.call_count, 2)
+        self.assertIn('Paraphrasing retries = 2', log.call_args.args[0])
+        self.assertIn('retained after failed attempts = 0', log.call_args.args[0])
         self.assertIn('previous response was invalid', client.responses.create.call_args.kwargs['instructions'])
 
     def test_retry_exhaustion_uses_original_and_processes_next_sentence(self):
@@ -108,11 +109,23 @@ class ParaphrasingTests(unittest.TestCase):
         def create(**body):
             return NS(model_dump=lambda: response([] if body['input'] == 'First.' else ['New.', 'Other.']))
         client.responses.create.side_effect = create
-        with patch.object(p.tqdm, 'write') as log:
+        with patch.object(p.click, 'echo') as log:
             result = p.generate_paraphrases(client, ['First.', 'Second.'], 'model', 2, batch=False, n_jobs=1)
         self.assertEqual(result, [['First.'], ['New.', 'Other.']])
         self.assertEqual(client.responses.create.call_count, 4)
-        self.assertIn('Using the original sentence', log.call_args.args[0])
+        self.assertIn('Paraphrasing retries = 2', log.call_args.args[0])
+        self.assertIn('retained after failed attempts = 1', log.call_args.args[0])
+
+    def test_batch_recovery_reports_aggregate_retries(self):
+        client = MagicMock()
+        client.responses.create.return_value = NS(model_dump=lambda: response(['Valid.']))
+        def run(client, endpoint, stage, requests, parse, *, recover):
+            request = next(iter(requests))
+            return [recover(request, p.ContentRejected())]
+        with patch.object(p, 'run_batches', side_effect=run), patch.object(p.click, 'echo') as log:
+            result = p.generate_paraphrases(client, ['Original.'], 'model', 1, batch=True)
+        self.assertEqual(result, [['Valid.']])
+        self.assertIn('Paraphrasing retries = 1', log.call_args.args[0])
 
     def test_validation_errors_describe_the_invalid_output(self):
         for body, message in ((response(None), 'not an array'), (response(['one']), 'received 1 entries'),

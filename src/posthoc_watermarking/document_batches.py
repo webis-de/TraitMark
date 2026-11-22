@@ -438,9 +438,12 @@ def summarize_collection(db, operation, options):
         summarize = report_embedding_summary
     statistics = [json.loads(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
     summarize(statistics, options['method'], options['alpha'], one_sided=options.get('one_sided', False))
-    if operation == 'embed' and options.get('batch'):
+    if operation == 'embed':
         skipped = sum(item.get('boundary_skipped', 0) for item in statistics)
         click.echo(f'Candidates skipped to preserve sentence boundaries = {skipped}')
+        if options.get('lsh'):
+            fallbacks = sum(item.get('lsh_margin_fallbacks', 0) for item in statistics)
+            click.echo(f'Original sentences retained because of the LSH margin = {fallbacks}')
 
 
 def validate_pairing(method, lsh, pairing):
