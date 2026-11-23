@@ -474,6 +474,7 @@ def process_pending(db, command, documents, done, output, directory, options):
     operation = command.name
     columns = detection_columns(db) if operation == 'detect' else []
     batch_mode = options.get('batch', False)
+    commit_every = 10 if operation == 'detect' and batch_mode else 1
     pending = [(key, text) for key, text in documents if json.dumps(key) not in done]
 
     pool_context = nullcontext()
@@ -504,12 +505,13 @@ def process_pending(db, command, documents, done, output, directory, options):
                                    document_workers if pool is not None else 0, chunk_size, len(documents))
         if batch_mode and pending:
             results = tqdm(results, total=len(pending), desc='Scoring', unit='document')
-        for key, text, report, statistics in results:
+        for index, (key, text, report, statistics) in enumerate(results, start=1):
             token = json.dumps(key)
 
             db.execute('INSERT INTO results (id, text, report, statistics) VALUES (?, ?, ?, ?)',
                        (token, text, report, json.dumps(statistics) if statistics is not None else None))
-            db.commit()
+            if index % commit_every == 0:
+                db.commit()
 
             if output is not None and not directory and operation == 'detect':
                 new_fields = [field for field in ('id', *statistics) if field not in columns]
@@ -523,8 +525,6 @@ def process_pending(db, command, documents, done, output, directory, options):
                             columns = new_fields
                             writer.writeheader()
                         writer.writerow({'id': key, **statistics})
-                        stream.flush()
-                        os.fsync(stream.fileno())
             elif output is not None and not directory:
                 with output.open('a', newline='') as stream:
                     stream.write(result_line(key, text, statistics, operation))
@@ -634,10 +634,31 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
     with lock_checkpoint(state):
         with closing(sqlite3.connect(state, timeout=0)) as db:
             prepare_checkpoint(db, signature, targets, output, yes, options)
+            if operation == 'detect' and options.get('batch'):
+                # Keep committed groups durable for resume.
+                db.execute('PRAGMA journal_mode=WAL').fetchone()
+                db.execute('PRAGMA synchronous=FULL')
             done = restore_exports(db, documents, output, directory, operation)
             click.echo(f'{len(done)}/{len(documents)} documents already completed. Checkpoint: {state}', err=True)
-            process_pending(db, command, documents, done, output, directory, options)
+            try:
+                process_pending(db, command, documents, done, output, directory, options)
+                if db.in_transaction:
+                    db.commit()
+            except (KeyboardInterrupt, Exception) as exc:
+                if db.in_transaction and not isinstance(exc, sqlite3.Error):
+                    db.commit()
+                raise
             summarize_collection(db, operation, options)
+        if operation == 'detect' and not directory:
+            # The checkpoint can rebuild a partial CSV. Sync the completed file
+            # and its directory entry before discarding that recovery data.
+            with output.open('rb') as stream:
+                os.fsync(stream.fileno())
+            directory_fd = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
         remove_checkpoint(state)
     click.echo(f'Completed {len(documents)} documents. Output: {output}', err=True)
 

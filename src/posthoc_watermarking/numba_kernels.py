@@ -18,7 +18,7 @@ import math
 from functools import cache
 
 import numpy as np
-from numba import njit
+from numba import njit, prange
 
 
 @cache
@@ -27,8 +27,9 @@ def warm_alignment():
 
     vectors = np.zeros((1, 1))
     scores = np.empty((1, 3))
-    band_scores(vectors, np.ones(1, dtype=np.bool_), np.zeros((2, 1)), scores, 1, False, False)
-    best_band_score(scores, np.empty((2, 2, 3, 2)), 1, 1, 1., 1, False)
+    present = np.ones(1, dtype=np.bool_)
+    band_scores(vectors, present, np.ones((2, 1)), scores, 1, False, False)
+    comparison_hits(vectors, present, np.ones((1, 2, 1)), 1, 1, 1., False, False, False, 0., 0.)
 
 
 @njit(cache=True, nogil=True)
@@ -88,6 +89,119 @@ def best_band_score(scores, work, edits, drift, gap_cost, sign, contrastive):
 
 
 @njit(cache=True, nogil=True)
+def comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive, overlapping, one_sided,
+                    observed, fixed_observed):
+    """Normalize and score a block of independent Gaussian comparison keys."""
+
+    band = np.empty((len(vectors), 2 * drift + 1))
+    work = np.empty((2, edits + 1, 2 * drift + 1, 2))
+    fixed_hits = search_hits = 0
+    for key in keys:
+        for direction in key:
+            squared_norm = 0.
+            for value in direction:
+                squared_norm += value * value
+            norm = math.sqrt(squared_norm)
+            for d in range(len(direction)):
+                direction[d] /= norm
+        fixed = band_scores(vectors, present, key, band, drift, contrastive, overlapping)
+        score = best_band_score(band, work, edits, drift, gap_cost, 1, contrastive)
+        if not one_sided:
+            fixed = abs(fixed)
+            score = max(score, best_band_score(band, work, edits, drift, gap_cost, -1, contrastive))
+        fixed_hits += fixed >= fixed_observed
+        search_hits += score >= observed
+    return fixed_hits, search_hits
+
+
+@njit(cache=True, nogil=True, parallel=True)
+def parallel_comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive, overlapping, one_sided,
+                             observed, fixed_observed, workers):
+    """Score disjoint blocks of keys with independent scratch space."""
+
+    fixed_hits = search_hits = 0
+    for worker in prange(workers):
+        start = worker * len(keys) // workers
+        end = (worker + 1) * len(keys) // workers
+        fixed, search = comparison_hits(vectors, present, keys[start:end], edits, drift, gap_cost, contrastive,
+                                        overlapping, one_sided, observed, fixed_observed)
+        fixed_hits += fixed
+        search_hits += search
+    return fixed_hits, search_hits
+
+
+@njit(inline='always')
+def beam_slot(states, filled, rank):
+    """Find the insertion point after any ties."""
+
+    slot = filled
+    while slot > 0 and rank > states[slot - 1, 0]:
+        slot -= 1
+    return slot
+
+
+@njit(cache=True, nogil=True)
+def disjoint_indexes(candidates, counts, directions, beams):
+    """Find the best beam using sums of disjoint pair scores and variances."""
+
+    length, width, dimensions = candidates.shape
+    pairs = length // 2
+    options = np.empty((width * width, 2))
+    choices = np.empty((pairs, beams), dtype=np.int64)
+    parents = np.empty_like(choices)
+    # Each beam stores its rank, score sum, and null variance sum.
+    current = np.zeros((beams, 3))
+    following = np.empty_like(current)
+    active = 1
+
+    for pair in range(pairs):
+        left = 2 * pair
+        right = left + 1
+        second_count = counts[right]
+        for a in range(counts[left]):
+            for b in range(second_count):
+                score = squared = 0.
+                for d in range(dimensions):
+                    delta = candidates[left, a, d] - candidates[right, b, d]
+                    score += delta * (directions[left, d] - directions[right, d])
+                    squared += delta * delta
+                option = a * second_count + b
+                options[option, 0] = score
+                options[option, 1] = 2. * squared / dimensions
+
+        filled = 0
+        for parent in range(active):
+            for option in range(counts[left] * second_count):
+                score = current[parent, 1] + options[option, 0]
+                variance = current[parent, 2] + options[option, 1]
+                rank = score / math.sqrt(variance) if variance > 0. else -math.inf
+                slot = beam_slot(following, filled, rank)
+                if slot == beams:
+                    continue
+                for dest in range(min(filled, beams - 1), slot, -1):
+                    for field in range(3):
+                        following[dest, field] = following[dest - 1, field]
+                    choices[pair, dest] = choices[pair, dest - 1]
+                    parents[pair, dest] = parents[pair, dest - 1]
+                following[slot, 0] = rank
+                following[slot, 1] = score
+                following[slot, 2] = variance
+                choices[pair, slot] = option
+                parents[pair, slot] = parent
+                filled = min(filled + 1, beams)
+        current, following = following, current
+        active = filled
+
+    indexes = np.empty(length, dtype=np.int64)
+    slot = 0
+    for pair in range(pairs - 1, -1, -1):
+        right = 2 * pair + 1
+        indexes[right - 1], indexes[right] = divmod(choices[pair, slot], counts[right])
+        slot = parents[pair, slot]
+    return indexes
+
+
+@njit(cache=True, nogil=True)
 def overlapping_indexes(candidates, counts, directions, beams):
     """Keep beam scores incrementally and reconstruct the winning candidate indexes."""
 
@@ -133,10 +247,7 @@ def overlapping_indexes(candidates, counts, directions, beams):
                         for d in range(dimensions):
                             rank += candidates[i, choice, d] * directions[i, d]
 
-                # Insert after ties to keep Python's beam expansion order.
-                slot = filled
-                while slot > 0 and rank > following[slot - 1, 0]:
-                    slot -= 1
+                slot = beam_slot(following, filled, rank)
                 if slot == beams:
                     continue
                 for dest in range(min(filled, beams - 1), slot, -1):

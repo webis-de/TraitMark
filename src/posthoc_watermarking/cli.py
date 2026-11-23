@@ -310,7 +310,7 @@ def embed(
               help='Number of comparison keys with --align.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), show_default=True,
               default=len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1),
-              help='Worker processes for detect-many scoring or single-document alignment calibration.')
+              help='Worker processes for detect-many or threads for single-document alignment calibration.')
 @checkpointed
 def detect(
         input_file: Path,
