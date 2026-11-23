@@ -1,4 +1,4 @@
-id,method,seed,alpha,two_sided,score_unit,count,mean_score,score_sd,null_mean,null_sd,null_mean_sd,z_score,p_value,rejected,unpaired_sentence_excluded,embedding_model,dimensions,language
+id,scoring,seed,alpha,two_sided,score_unit,count,mean_score,score_sd,null_mean,null_sd,null_mean_sd,z_score,p_value,rejected,unpaired_sentence_excluded,embedding_model,dimensions,language
 news-2021-01-01-2021-12-31-bideninauguration-art-007,contrastive,42,0.01,True,pair,12,0.022471672097990354,0.13518580973974914,0.0,0.13949957075505678,0.04027005736363464,0.5580243379112518,0.5768277650288418,False,False,text-embedding-3-small,128,en
 news-2021-01-01-2021-12-31-bideninauguration-art-008,contrastive,42,0.01,True,pair,8,0.027743222974635367,0.051280651060010556,0.0,0.12155129314640084,0.042974871822906976,0.6455684868348425,0.5185588514214957,False,True,text-embedding-3-small,128,en
 news-2021-01-01-2021-12-31-bideninauguration-art-038,contrastive,42,0.01,True,pair,9,-0.05829994692471774,0.1221575263270838,0.0,0.13377392568687926,0.04459130856229309,-1.3074284833618188,0.19106722895242165,False,True,text-embedding-3-small,128,en

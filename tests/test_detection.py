@@ -3,9 +3,15 @@ import math
 import unittest
 
 from posthoc_watermarking.detection import detection_statistics, render_detection
+from posthoc_watermarking.document_batches import load_checkpoint_statistics
 
 
 class DetectionTests(unittest.TestCase):
+    def test_legacy_checkpoint_statistics_use_scoring_field(self):
+        saved = json.dumps({'method': 'contrastive', 'blind_detection': {'method': 'ordinary'}})
+        self.assertEqual(load_checkpoint_statistics(saved),
+                         {'scoring': 'contrastive', 'blind_detection': {'scoring': 'ordinary'}})
+
     def test_structured_statistics_render_in_existing_console_format(self):
         """Check that structured statistics render in existing console format."""
 
@@ -19,7 +25,7 @@ class DetectionTests(unittest.TestCase):
         self.assertIs(result['rejected'], False)
         self.assertIs(result['unpaired_sentence_excluded'], True)
         expected = (
-            'Method = ordinary, seed = 42\n'
+            'Scoring = ordinary, seed = 42\n'
             'Scored sentence count = 2\n'
             'Mean score = 0.200000\n'
             'Sample score SD = 0.141421\n'

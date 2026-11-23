@@ -157,11 +157,11 @@ def report_detection_power(
 
 
 def report_detection(
-        scores: list[float], null_sd: float, method: str, seed: int, alpha: float, one_sided: bool = False,
+        scores: list[float], null_sd: float, scoring: str, seed: int, alpha: float, one_sided: bool = False,
 ) -> dict:
     """Calculate and display blind detection statistics."""
 
-    statistics = detection_statistics(scores, null_sd, method, seed, alpha, one_sided=one_sided)
+    statistics = detection_statistics(scores, null_sd, scoring, seed, alpha, one_sided=one_sided)
     click.echo(render_detection(statistics), nl=False)
     return statistics
 
@@ -228,20 +228,20 @@ def report_paired_comparison(selection: Selection, sentences_per_observation: in
     return statistics
 
 
-def report_embedding(selection: Selection, unpaired: bool, method: str, seed: int, alpha: float,
+def report_embedding(selection: Selection, unpaired: bool, scoring: str, seed: int, alpha: float,
                      one_sided: bool = False, skipped: int = 0, *, lsh: bool = False,
                      lsh_bits: int = 3, lsh_margin: float = .02, overlapping: bool = False) -> dict:
     """Report embedding and detection statistics."""
 
     statistics = {
-        'blind_detection': detection_statistics([], 0., method, seed, alpha, one_sided=one_sided),
+        'blind_detection': detection_statistics([], 0., scoring, seed, alpha, one_sided=one_sided),
         'paired_comparison': None, 'original_mean': None, 'rewritten_mean': None,
         'unpaired_sentence_copied': unpaired,
     }
     if selection.original_scores:
         statistics.update(original_mean=fmean(selection.original_scores),
                           rewritten_mean=fmean(selection.rewritten_scores))
-        sentences_per_observation = 1 if method == 'ordinary' else 2
+        sentences_per_observation = 1 if scoring == 'ordinary' else 2
 
         statistics['paired_comparison'] = report_paired_comparison(selection, sentences_per_observation, alpha,
                                                                    lsh, overlapping)
@@ -250,17 +250,17 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
         click.echo(f'\nBlind detection (rewrite vs. theoretical null, {alternative} one-sample z-test)')
         if lsh or overlapping:
             statistics['blind_detection'] = detection_statistics(
-                selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha, one_sided=one_sided,
+                selection.rewritten_scores, selection.rewrite_null_sd, scoring, seed, alpha, one_sided=one_sided,
             )
             if lsh:
-                statistics['blind_detection'].update(lsh_metadata(lsh_bits, lsh_margin, method))
+                statistics['blind_detection'].update(lsh_metadata(lsh_bits, lsh_margin, scoring))
             else:
                 statistics['blind_detection'].update(score_unit='adjacent pair')
             click.echo(render_detection(statistics['blind_detection']), nl=False)
             click.echo('Blind power estimates are unavailable for dependent scores.')
         else:
             statistics['blind_detection'] = report_detection(
-                selection.rewritten_scores, selection.rewrite_null_sd, method, seed, alpha, one_sided=one_sided,
+                selection.rewritten_scores, selection.rewrite_null_sd, scoring, seed, alpha, one_sided=one_sided,
             )
             report_detection_power(
                 selection.rewritten_scores, selection.rewrite_null_sd, sentences_per_observation, alpha,
@@ -271,13 +271,13 @@ def report_embedding(selection: Selection, unpaired: bool, method: str, seed: in
         click.echo('No complete sentence pairs to score.')
 
     if skipped:
-        unit_label = 'sentence' if method == 'ordinary' else 'adjacent pair' if lsh or overlapping else 'pair'
+        unit_label = 'sentence' if scoring == 'ordinary' else 'adjacent pair' if lsh or overlapping else 'pair'
         statistics['blind_detection']['unavailable_score_count'] = skipped
         click.echo(f'Unavailable embeddings left {skipped} {unit_label} score(s) uncounted.')
     if unpaired:
         click.echo('The final unpaired sentence was copied unchanged.')
     if lsh:
-        statistics['blind_detection'].update(lsh_metadata(lsh_bits, lsh_margin, method))
+        statistics['blind_detection'].update(lsh_metadata(lsh_bits, lsh_margin, scoring))
     elif overlapping:
         statistics['blind_detection'].update(score_unit='adjacent pair')
 

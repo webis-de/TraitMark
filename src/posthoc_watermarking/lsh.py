@@ -112,7 +112,7 @@ class SemanticLSH:
             key_vectors.append(self.key_vector(anchor) if anchor is not None else None)
         return anchors, key_vectors
 
-    def score(self, vectors, method: str):
+    def score(self, vectors, scoring: str):
         '''Return local scores and an SD accounting for their shared randomness.
 
         Conditional on fixed text and public hashes, the score sum is a linear
@@ -121,9 +121,9 @@ class SemanticLSH:
         '''
 
         anchors, key_vectors = self.chain(vectors)
-        return grouped_scores(vectors, key_vectors, anchors, method, self.dimensions)
+        return grouped_scores(vectors, key_vectors, anchors, scoring, self.dimensions)
 
-    def _greedy_select(self, originals, candidates, method: str, sign: int):
+    def _greedy_select(self, originals, candidates, scoring: str, sign: int):
         """Select LSH candidates greedily."""
 
         chosen, indexes = [], []
@@ -132,7 +132,7 @@ class SemanticLSH:
         for original, alternatives in zip(originals, candidates, strict=True):
             anchor = self.signature(chosen[-1]) if chosen else None
             key_vector = self.key_vector(anchor)
-            objective = key_vector if method == 'ordinary' or not chosen else tuple(
+            objective = key_vector if scoring == 'ordinary' or not chosen else tuple(
                 a - b for a, b in zip(key_vector, previous_key_vector, strict=True))
             stable = [i for i, vector in enumerate(alternatives) if self.stable(vector)]
 
@@ -147,7 +147,7 @@ class SemanticLSH:
             previous_key_vector = key_vector
         return indexes, chosen, fallback
 
-    def select(self, originals, candidates, method: str, sign: int, beams: int = 16):
+    def select(self, originals, candidates, scoring: str, sign: int, beams: int = 16):
         '''Search candidate sequences using key vectors derived from local hashes.
 
         Prefixes are ranked by signed score divided by their grouped null SD.
@@ -157,7 +157,7 @@ class SemanticLSH:
 
         if beams < 1:
             raise ValueError('LSH beam count must be positive.')
-        greedy = self._greedy_select(originals, candidates, method, sign)
+        greedy = self._greedy_select(originals, candidates, scoring, sign)
         if beams == 1 or not originals:
             return greedy
 
@@ -168,7 +168,7 @@ class SemanticLSH:
 
             if not path.squared_norm:
                 # No contrastive edge exists for the first sentence yet.
-                if method == 'contrastive' and len(path.indexes) == 1:
+                if scoring == 'contrastive' and len(path.indexes) == 1:
                     return sign * math.sumprod(path.vectors[-1], path.key_vector)
                 return -math.inf
             return sign * path.total / math.sqrt(path.squared_norm / self.dimensions)
@@ -187,7 +187,7 @@ class SemanticLSH:
                 for index, vector, next_anchor in pool:
                     total = path.total
                     updates = []
-                    if method == 'ordinary':
+                    if scoring == 'ordinary':
                         total += math.sumprod(vector, key_vector)
                         updates = [(anchor, vector)]
                     elif path.vectors and path.anchor != anchor:
@@ -210,16 +210,16 @@ class SemanticLSH:
         def strength(choice):
             """Measure the watermark strength of a candidate selection."""
 
-            scores, sd = self.score(choice[1], method)
+            scores, sd = self.score(choice[1], scoring)
             return sign * sum(scores) / (sd * math.sqrt(len(scores))) if scores and sd else -math.inf
 
         choices = [greedy, *[(list(path.indexes), list(path.vectors), path.indexes.count(-1)) for path in paths]]
         return max(choices, key=strength)
 
 
-def metadata(bits: int, margin: float, method: str) -> dict:
+def metadata(bits: int, margin: float, scoring: str) -> dict:
     """Describe LSH settings in detection output."""
 
     return {'lsh': True, 'lsh_bits': bits, 'lsh_margin': margin,
-            'score_unit': 'sentence' if method == 'ordinary' else 'adjacent pair',
+            'score_unit': 'sentence' if scoring == 'ordinary' else 'adjacent pair',
             'null_variance_mode': 'grouped-directions', 'null_sd_is_effective': True}

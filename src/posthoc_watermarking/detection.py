@@ -28,7 +28,7 @@ class PreparedDetection(NamedTuple):
     unpaired: bool
 
 
-def detection_statistics(scores: list[float], null_sd: float, method: str, seed: int, alpha: float,
+def detection_statistics(scores: list[float], null_sd: float, scoring: str, seed: int, alpha: float,
                          unpaired: bool = False, one_sided: bool = False) -> dict:
     """Calculate blind detection statistics from watermark scores."""
 
@@ -38,8 +38,8 @@ def detection_statistics(scores: list[float], null_sd: float, method: str, seed:
     p_value = (math.erfc(abs(z_score) / math.sqrt(2)) if not one_sided
                else .5 * math.erfc(z_score / math.sqrt(2))) if z_score is not None else None
     return {
-        'method': method, 'seed': seed, 'alpha': alpha, 'two_sided': not one_sided,
-        'score_unit': 'sentence' if method == 'ordinary' else 'pair', 'count': count,
+        'scoring': scoring, 'seed': seed, 'alpha': alpha, 'two_sided': not one_sided,
+        'score_unit': 'sentence' if scoring == 'ordinary' else 'pair', 'count': count,
         'mean_score': fmean(scores) if scores else None,
         'score_sd': stdev(scores) if count > 1 else None,
         'null_mean': 0., 'null_sd': null_sd if count else None, 'null_mean_sd': null_mean_sd,
@@ -61,7 +61,7 @@ def render_detection(statistics: dict) -> str:
     sample_sd = f'{statistics['score_sd']:.6f}' if statistics['score_sd'] is not None else 'n/a'
     null_sd = f'{statistics['null_mean_sd']:.6f}' if statistics['null_mean_sd'] is not None else 'n/a'
     lines = [
-        f'Method = {statistics['method']}, seed = {statistics['seed']}',
+        f'Scoring = {statistics['scoring']}, seed = {statistics['seed']}',
         f'Scored {statistics['score_unit']} count = {statistics['count']}',
         f'Mean score = {statistics['mean_score']:.6f}',
         f'Sample score SD = {sample_sd}',
@@ -108,17 +108,17 @@ def render_detection(statistics: dict) -> str:
 def complete_detection_statistics(values: dict | None, options: dict) -> dict:
     """Fill in detection metadata for collection output."""
 
-    statistics = detection_statistics([], 0., options['method'], options['seed'], options['alpha'],
+    statistics = detection_statistics([], 0., options['scoring'], options['seed'], options['alpha'],
                                       one_sided=options.get('one_sided', False))
     statistics.update(values or {})
-    statistics['score_unit'] = ('transition' if statistics['method'] == 'semstamp' else
-                                'sentence' if statistics['method'] == 'ordinary' else 'pair')
-    if statistics['method'] == 'contrastive' and options.get('pairing') == 'overlapping':
+    statistics['score_unit'] = ('transition' if statistics['scoring'] == 'semstamp' else
+                                'sentence' if statistics['scoring'] == 'ordinary' else 'pair')
+    if statistics['scoring'] == 'contrastive' and options.get('pairing') == 'overlapping':
         statistics.update(score_unit='adjacent pair')
     if statistics.get('lsh', options.get('lsh', False)):
         statistics.update(lsh_metadata(
             statistics.get('lsh_bits', options.get('lsh_bits', 3)),
-            statistics.get('lsh_margin', options.get('lsh_margin', .02)), statistics['method']))
+            statistics.get('lsh_margin', options.get('lsh_margin', .02)), statistics['scoring']))
 
     for field in ('embedding_model', 'dimensions', 'language'):
         statistics[field] = options.get(field)

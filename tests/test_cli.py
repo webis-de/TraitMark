@@ -69,12 +69,12 @@ class CliTests(unittest.TestCase):
             self.assertIn('--lsh requires overlapping', result.output)
 
     def test_pairing_requires_contrastive_method(self):
-        """Check that pairing requires contrastive method."""
+        """Check that pairing requires contrastive scoring."""
 
         for command in ('embed', 'detect'):
-            for method in ('ordinary', 'semstamp'):
-                result = self.invoke(command, '--method', method, '--pairing', 'overlapping')
-                self.assertIn('--pairing requires --method contrastive', result.output)
+            for scoring in ('ordinary', 'semstamp'):
+                result = self.invoke(command, '--scoring', scoring, '--pairing', 'overlapping')
+                self.assertIn('--pairing requires --scoring contrastive', result.output)
 
     def test_reading_sentence_and_key_files(self):
         """Check that reading sentence and key files."""
@@ -251,14 +251,14 @@ class CliTests(unittest.TestCase):
     def test_detection_methods_unpaired_and_api_errors(self):
         """Check that detection methods unpaired and api errors."""
 
-        for method, count in (('ordinary', 3), ('contrastive', 2)):
-            with self.subTest(method=method), patch.object(c, 'api_client', return_value=nullcontext(None)) as factory, \
+        for scoring, count in (('ordinary', 3), ('contrastive', 2)):
+            with self.subTest(scoring=scoring), patch.object(c, 'api_client', return_value=nullcontext(None)) as factory, \
                  patch.object(c, 'embed_vectors', side_effect=lambda client, texts, *args, **kw: [(1, 0)] * len(texts)) as vectors:
-                result = self.invoke('detect', '--method', method, '--endpoint', 'http://example.test/v1')
+                result = self.invoke('detect', '--scoring', scoring, '--endpoint', 'http://example.test/v1')
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(len(vectors.call_args.args[1]), count)
                 factory.assert_called_once_with(None, 'http://example.test/v1')
-                if method == 'contrastive':
+                if scoring == 'contrastive':
                     self.assertIn('excluded from detection', result.output)
                     self.assertIn('zero null variance', result.output)
         for command in ('embed', 'detect'):
@@ -346,7 +346,7 @@ class CliTests(unittest.TestCase):
         with patch.object(c, 'api_client', return_value=nullcontext(client)), \
              patch.object(c, 'embed_vectors', return_value=vectors) as embeddings, \
              patch.object(c, 'random_key_vector', return_value=(1, 0)):
-            result = self.invoke('embed', '--method', 'ordinary', '-c', '10', '-j', '1')
+            result = self.invoke('embed', '--scoring', 'ordinary', '-c', '10', '-j', '1')
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(self.output.read_text(), 'The cat sleeps. The dog naps.')
         self.assertEqual(len(embeddings.call_args.args[1]), 13)

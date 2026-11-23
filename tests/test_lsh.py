@@ -15,7 +15,7 @@ from click.testing import CliRunner
 
 from posthoc_watermarking import cli as c
 from posthoc_watermarking import rewrites
-from posthoc_watermarking import scoring
+from posthoc_watermarking import scoring as scoring_module
 from posthoc_watermarking.detection import complete_detection_statistics, detection_statistics
 from posthoc_watermarking.lsh import SemanticLSH, metadata, normalized
 
@@ -71,29 +71,29 @@ class SemanticLSHTests(unittest.TestCase):
         hasher = SemanticLSH(42, 2, 1)
         hasher.planes = ((1., 0.),)
         vectors = [normalized(v) for v in ([3, 1], [2, 1], [-1, 2], [1, 4], [5, 1])]
-        for method in ('ordinary', 'contrastive'):
-            with self.subTest(method=method):
+        for scoring in ('ordinary', 'contrastive'):
+            with self.subTest(scoring=scoring):
                 anchors, key_vectors = hasher.chain(vectors)
                 coefficients = defaultdict(lambda: [0., 0.])
-                if method == 'ordinary':
+                if scoring == 'ordinary':
                     expected = [math.sumprod(v, r) for v, r in zip(vectors, key_vectors)]
                     terms = [(anchors[i], vectors[i]) for i in range(len(vectors))]
                 else:
-                    expected = [math.sumprod(scoring.difference(vectors[i-1], vectors[i]),
-                                             scoring.difference(key_vectors[i-1], key_vectors[i]))
+                    expected = [math.sumprod(scoring_module.difference(vectors[i-1], vectors[i]),
+                                             scoring_module.difference(key_vectors[i-1], key_vectors[i]))
                                 for i in range(1, len(vectors))]
                     terms = []
                     for i in range(1, len(vectors)):
-                        delta = scoring.difference(vectors[i-1], vectors[i])
+                        delta = scoring_module.difference(vectors[i-1], vectors[i])
                         terms.extend([(anchors[i-1], delta), (anchors[i], tuple(-x for x in delta))])
                 for anchor, coefficient in terms:
                     for j, value in enumerate(coefficient):
                         coefficients[anchor][j] += value
                 expected_variance = sum(sum(x*x for x in vector) for vector in coefficients.values()) / 2
-                scores, null_sd = hasher.score(vectors, method)
+                scores, null_sd = hasher.score(vectors, scoring)
                 self.assertEqual(scores, expected)
                 self.assertAlmostEqual(null_sd**2 * len(scores), expected_variance)
-                result = detection_statistics(scores, null_sd, method, 42, .01)
+                result = detection_statistics(scores, null_sd, scoring, 42, .01)
                 self.assertAlmostEqual(result['null_mean_sd'], math.sqrt(expected_variance) / len(scores))
         self.assertEqual(hasher.score([], 'ordinary'), ([], 0.))
         self.assertEqual(hasher.score([vectors[0]], 'contrastive'), ([], 0.))
@@ -114,7 +114,7 @@ class SemanticLSHTests(unittest.TestCase):
         self.assertEqual(fallbacks, 1)
         for sign in (1, -1):
             indexes, chosen, _ = hasher.select([original]*2, [[selected], alternatives], 'contrastive', sign, beams=1)
-            objective = scoring.difference(hasher.key_vector(0), hasher.key_vector(None))
+            objective = scoring_module.difference(hasher.key_vector(0), hasher.key_vector(None))
             expected = max(range(2), key=lambda i: sign * math.sumprod(alternatives[i], objective))
             self.assertEqual(indexes, [0, expected])
 
@@ -126,8 +126,8 @@ class SemanticLSHTests(unittest.TestCase):
         key_vector = SemanticLSH(42, 2).key_vector(None)
         opposite = tuple(-x for x in key_vector)
         paraphrases = [['Bad. Extra.', 'Good.'], ['Next.']]
-        embedded = [scoring.Sentence(opposite, [key_vector, opposite], (0., 0.)),
-                    scoring.Sentence(key_vector, [key_vector], (0., 0.))]
+        embedded = [scoring_module.Sentence(opposite, [key_vector, opposite], (0., 0.)),
+                    scoring_module.Sentence(key_vector, [key_vector], (0., 0.))]
         with redirect_stdout(io.StringIO()):
             rendered, selection = c.choose_lsh_rewrites(text, spans, embedded, paraphrases,
                                                         'ordinary', 2, 'en', 42, 3, 0., True)
@@ -146,10 +146,10 @@ class LSHCommandTests(unittest.TestCase):
     def test_roundtrip_single_and_many_with_both_methods_and_alternatives(self):
         """Check that roundtrip single and many with both methods and alternatives."""
 
-        for method in ('ordinary', 'contrastive'):
+        for scoring in ('ordinary', 'contrastive'):
             for many in (False, True):
                 for two_sided in (False, True):
-                    with self.subTest(method=method, many=many, one_sided=not two_sided), TemporaryDirectory() as temporary:
+                    with self.subTest(scoring=scoring, many=many, one_sided=not two_sided), TemporaryDirectory() as temporary:
                         root = Path(temporary)
                         source = root / ('input.jsonl' if many else 'input.txt')
                         output = root / ('output.jsonl' if many else 'output.txt')
@@ -160,7 +160,7 @@ class LSHCommandTests(unittest.TestCase):
 
                             return [normalized([random.Random(item + str(i)).gauss(0, 1) for i in range(8)])
                                     for item in texts]
-                        args = ['--lsh', '--lsh-margin', '0', '--method', method, '-d', '8']
+                        args = ['--lsh', '--lsh-margin', '0', '--scoring', scoring, '-d', '8']
                         if not two_sided:
                             args += ['--one-sided']
                         embed_args = (['embed-many', str(source), str(output)] if many
@@ -186,8 +186,8 @@ class LSHCommandTests(unittest.TestCase):
                         for prefix in ('Z-score =', 'Two-sided p-value' if two_sided else 'One-sided p-value'):
                             line = next(line for line in detected.output.splitlines() if line.startswith(prefix))
                             self.assertIn(line, embedded.output)
-                        count = 3 if method == 'ordinary' else 2
-                        unit = 'sentence' if method == 'ordinary' else 'adjacent pair'
+                        count = 3 if scoring == 'ordinary' else 2
+                        unit = 'sentence' if scoring == 'ordinary' else 'adjacent pair'
                         self.assertIn(f'Scored {unit} count = {count}', detected.output)
                         if many:
                             with reports.open() as stream:
@@ -225,13 +225,13 @@ class LSHCommandTests(unittest.TestCase):
             source, output = root / 'input.jsonl', root / 'output.jsonl'
             source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n' for key in ('first', 'second')))
             args = ['detect-many', str(source), str(output), '--lsh', '--lsh-bits', '4']
-            def detect(input_file, method, seed, alpha, lsh_bits, lsh_margin, **options):
+            def detect(input_file, scoring, seed, alpha, lsh_bits, lsh_margin, **options):
                 """Provide detect for the test."""
 
                 if input_file.read_text() == 'second':
                     raise KeyboardInterrupt()
-                stats = detection_statistics([.1], .5, method, seed, alpha)
-                stats.update(metadata(lsh_bits, lsh_margin, method))
+                stats = detection_statistics([.1], .5, scoring, seed, alpha)
+                stats.update(metadata(lsh_bits, lsh_margin, scoring))
                 return stats
             with patch.object(c.detect, 'callback', side_effect=detect):
                 result = CliRunner().invoke(c.main, args)
@@ -243,10 +243,10 @@ class LSHCommandTests(unittest.TestCase):
                     callback.assert_not_called()
                     self.assertIn('Input or settings changed', result.output)
                     self.assertEqual(output.read_bytes(), saved)
-            def complete(method, seed, alpha, **options):
+            def complete(scoring, seed, alpha, **options):
                 """Provide complete for the test."""
 
-                return detection_statistics([.1], .5, method, seed, alpha)
+                return detection_statistics([.1], .5, scoring, seed, alpha)
             with patch.object(c.detect, 'callback', side_effect=complete) as callback:
                 result = CliRunner().invoke(c.main, args + ['-y'])
             self.assertEqual(result.exit_code, 0, result.output)
@@ -261,7 +261,7 @@ class LSHCommandTests(unittest.TestCase):
     def test_completing_statistics_preserves_lsh_mode(self):
         """Check that completing statistics preserves lsh mode."""
 
-        options = {'method': 'contrastive', 'seed': 42, 'alpha': .01, 'lsh': True,
+        options = {'scoring': 'contrastive', 'seed': 42, 'alpha': .01, 'lsh': True,
                    'lsh_bits': 5, 'lsh_margin': .1}
         statistics = complete_detection_statistics(None, options)
         self.assertEqual(statistics['score_unit'], 'adjacent pair')

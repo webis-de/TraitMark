@@ -164,13 +164,13 @@ def calibrate_alignment(vectors, present, edits, drift, gap_cost, contrastive, o
     return fixed_hits, search_hits
 
 
-def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided, edits, resamples, *,
+def detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided, edits, resamples, *,
                    drift=DEFAULT_ALIGNMENT_DRIFT, n_jobs=1):
     """Calibrate the winning alignment against the same search with random keys."""
 
     length = len(vectors)
     overlapping = pairing == 'overlapping'
-    contrastive = method == 'contrastive'
+    contrastive = scoring == 'contrastive'
     gap_cost = 1 / math.sqrt(dimensions)
     if contrastive:
         # A contrastive observation is the difference of adjacent sentence
@@ -199,7 +199,7 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
     aligned, aligned_key_vectors, anchors = [], [], []
     previous = None
     for i, j in matches:
-        if method == 'contrastive' and previous is not None:
+        if scoring == 'contrastive' and previous is not None:
             old_i, old_j = previous
             if i != old_i + 1 or j != old_j + 1 or (not overlapping and j % 2 == 0):
                 aligned.append(None)
@@ -209,16 +209,16 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
         aligned_key_vectors.append(key_vectors[j])
         anchors.append(j)
         previous = i, j
-    observations, null_sd = grouped_scores(aligned, aligned_key_vectors, anchors, method, dimensions)
+    observations, null_sd = grouped_scores(aligned, aligned_key_vectors, anchors, scoring, dimensions)
 
-    statistics = detection_statistics(observations, null_sd, method, seed, alpha, one_sided=one_sided)
-    if method == 'contrastive' and not overlapping:
+    statistics = detection_statistics(observations, null_sd, scoring, seed, alpha, one_sided=one_sided)
+    if scoring == 'contrastive' and not overlapping:
         paired_length = length - length % 2
         fixed_observations, fixed_sd = score_vectors(vectors[:paired_length], key_vectors[:paired_length],
-                                                    method, dimensions)
+                                                    scoring, dimensions)
     else:
-        fixed_observations, fixed_sd = grouped_scores(vectors, key_vectors[:length], range(length), method, dimensions)
-    fixed_statistics = detection_statistics(fixed_observations, fixed_sd, method, seed, alpha, one_sided=one_sided)
+        fixed_observations, fixed_sd = grouped_scores(vectors, key_vectors[:length], range(length), scoring, dimensions)
+    fixed_statistics = detection_statistics(fixed_observations, fixed_sd, scoring, seed, alpha, one_sided=one_sided)
     search_estimable = statistics['z_score'] is not None
     fixed_estimable = fixed_statistics['z_score'] is not None
     if not search_estimable and fixed_estimable:

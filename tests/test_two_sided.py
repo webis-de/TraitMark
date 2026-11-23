@@ -98,10 +98,10 @@ class TwoSidedTests(unittest.TestCase):
     def test_embed_detect_agree_for_both_methods_and_single_or_many_input(self):
         """Check that embed detect agree for both methods and single or many input."""
 
-        for method in ('ordinary', 'contrastive'):
+        for scoring in ('ordinary', 'contrastive'):
             for many in (False, True):
                 for one_sided in (False, True):
-                    with self.subTest(method=method, many=many, one_sided=one_sided), TemporaryDirectory() as temporary:
+                    with self.subTest(scoring=scoring, many=many, one_sided=one_sided), TemporaryDirectory() as temporary:
                         root = Path(temporary)
                         source = root / ('input.jsonl' if many else 'input.txt')
                         output = root / ('output.jsonl' if many else 'output.txt')
@@ -116,7 +116,7 @@ class TwoSidedTests(unittest.TestCase):
                             """Provide embeddings for the test."""
 
                             return [vectors[item] for item in texts]
-                        arguments = ['--method', method, '-d', '2'] + (['--one-sided'] if one_sided else [])
+                        arguments = ['--scoring', scoring, '-d', '2'] + (['--one-sided'] if one_sided else [])
                         embed_args = (['embed-many', str(source), str(output)] if many
                                       else ['embed', str(source), str(output)])
                         with patch.object(c, 'api_client', side_effect=lambda *args: nullcontext(None)), \
@@ -181,12 +181,12 @@ class TwoSidedTests(unittest.TestCase):
             source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n'
                                       for key in ('first', 'second')))
             args = ['detect-many', str(source), str(output)]
-            def interrupted(input_file, method, seed, alpha, one_sided, **options):
+            def interrupted(input_file, scoring, seed, alpha, one_sided, **options):
                 """Provide interrupted for the test."""
 
                 if input_file.read_text() == 'second':
                     raise KeyboardInterrupt()
-                return detection_statistics([-1.], .1, method, seed, alpha, one_sided=one_sided)
+                return detection_statistics([-1.], .1, scoring, seed, alpha, one_sided=one_sided)
             with patch.object(c.detect, 'callback', side_effect=interrupted):
                 result = CliRunner().invoke(c.main, args)
             self.assertNotEqual(result.exit_code, 0)
@@ -197,10 +197,10 @@ class TwoSidedTests(unittest.TestCase):
             self.assertIn('Input or settings changed', result.output)
             callback.assert_not_called()
             self.assertEqual(output.read_bytes(), saved)
-            def complete(method, seed, alpha, one_sided, **options):
+            def complete(scoring, seed, alpha, one_sided, **options):
                 """Provide complete for the test."""
 
-                return detection_statistics([-1.], .1, method, seed, alpha, one_sided=one_sided)
+                return detection_statistics([-1.], .1, scoring, seed, alpha, one_sided=one_sided)
             with patch.object(c.detect, 'callback', side_effect=complete) as callback:
                 result = CliRunner().invoke(c.main, args + ['-y'])
             self.assertEqual(result.exit_code, 0, result.output)

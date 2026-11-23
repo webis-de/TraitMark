@@ -146,7 +146,7 @@ def report_statistic_table(rows: list[dict], fields: tuple[tuple[str, str], ...]
                    f'{min(values):>12.6g} {max(values):>12.6g}')
 
 
-def report_detection_summary(statistics: list[dict | None], method: str, alpha: float, title: str = 'Detection summary',
+def report_detection_summary(statistics: list[dict | None], scoring: str, alpha: float, title: str = 'Detection summary',
                              one_sided: bool = False) -> None:
     """Summarize detection results across documents."""
 
@@ -154,14 +154,14 @@ def report_detection_summary(statistics: list[dict | None], method: str, alpha: 
     tested = [item for item in scored if item['p_value'] is not None]
     rejected = sum(item['rejected'] for item in tested)
     click.echo(f'\n{title}')
-    click.echo(f'Method = {method}, alpha = {alpha}')
+    click.echo(f'Scoring = {scoring}, alpha = {alpha}')
     if one_sided:
         click.echo('Test alternative = one-sided')
     click.echo(f'Documents processed = {len(statistics)}')
     click.echo(f'Documents with scores = {len(scored)}')
     click.echo(f'Documents with estimable tests = {len(tested)}')
     click.echo(f'Documents without an estimable test = {len(statistics) - len(tested)}')
-    unit = 'sentence' if method == 'ordinary' else 'pair'
+    unit = 'sentence' if scoring == 'ordinary' else 'pair'
     if scored:
         unit = scored[0].get('score_unit', unit)
     click.echo(f'Total scored {unit} count = {sum(item['count'] for item in scored)}')
@@ -178,7 +178,7 @@ def report_detection_summary(statistics: list[dict | None], method: str, alpha: 
         report_statistic_table(scored, fields)
 
 
-def report_embedding_summary(statistics: list[dict], method: str, alpha: float, one_sided: bool = False) -> None:
+def report_embedding_summary(statistics: list[dict], scoring: str, alpha: float, one_sided: bool = False) -> None:
     """Summarize embedding results across documents."""
 
     click.echo('\nEmbedding summary')
@@ -186,7 +186,7 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float, 
     click.echo(f'Documents with an unpaired sentence copied = '
                f'{sum(item['unpaired_sentence_copied'] for item in statistics)}')
     dependent = any(item['blind_detection'].get('lsh', False) or
-                    (method == 'contrastive' and item['blind_detection'].get('score_unit') == 'adjacent pair')
+                    (scoring == 'contrastive' and item['blind_detection'].get('score_unit') == 'adjacent pair')
                     for item in statistics)
     if not dependent:
         paired = [item['paired_comparison'] for item in statistics if item['paired_comparison'] is not None]
@@ -203,7 +203,7 @@ def report_embedding_summary(statistics: list[dict], method: str, alpha: float, 
             report_statistic_table(rows, (('original_mean', 'Original mean'), ('rewritten_mean', 'Rewrite mean'),
                                           ('mean_delta', 'Mean delta'), ('d_z', 'Paired effect'),
                                           ('p_value', 'Paired p-value')))
-    report_detection_summary([item['blind_detection'] for item in statistics], method, alpha,
+    report_detection_summary([item['blind_detection'] for item in statistics], scoring, alpha,
                              title='Blind detection summary', one_sided=one_sided)
 
 
@@ -251,7 +251,7 @@ def checkpoint_signature(operation, source, output, options, documents):
     drift = settings.pop('alignment_drift', DEFAULT_ALIGNMENT_DRIFT)
     if settings.get('align'):
         settings['alignment_calibration'] = ('weighted-fixed-and-search-contrast-gap-v2'
-                                             if settings.get('method') == 'contrastive'
+                                             if settings.get('scoring') == 'contrastive'
                                              else 'weighted-fixed-and-search-v1')
         if drift < settings.get('alignment_edits', 2):
             settings['alignment_drift'] = drift
@@ -261,6 +261,9 @@ def checkpoint_signature(operation, source, output, options, documents):
     if settings.get('max_candidate_sets') == 1:
         settings.pop('max_candidate_sets')
     settings['endpoint'] = settings.get('endpoint') or os.environ.get('OPENAI_BASE_URL')
+    # Preserve the existing checkpoint signature across the CLI rename.
+    if 'scoring' in settings:
+        settings['method'] = settings.pop('scoring')
 
     return json.dumps({
         'version': 1, 'operation': operation, 'source': str(source), 'output': str(output),
@@ -324,7 +327,7 @@ def prepare_checkpoint(db, signature, targets, output, yes, options=None):
 def render_document_detection(key, statistics):
     """Format a document detection report."""
 
-    if statistics.get('method') == 'semstamp':
+    if statistics.get('scoring') == 'semstamp':
         from .semstamp import render
         report = render(statistics)
     else:
@@ -340,12 +343,25 @@ def export_document(output, key, text):
     atomic_text(target, text)
 
 
+def load_checkpoint_statistics(saved):
+    """Read statistics written before or after the scoring option was renamed."""
+
+    def rename(value):
+        if isinstance(value, dict):
+            return {('scoring' if key == 'method' else key): rename(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [rename(item) for item in value]
+        return value
+
+    return rename(json.loads(saved))
+
+
 def detection_columns(db):
     """Collect the detection CSV columns stored in a checkpoint."""
 
     columns = []
     for saved, report in db.execute('SELECT statistics, report FROM results ORDER BY rowid'):
-        statistics = json.loads(saved)
+        statistics = load_checkpoint_statistics(saved)
         for field in ('id', *statistics):
             if field not in columns:
                 columns.append(field)
@@ -363,7 +379,7 @@ def restore_exports(db, documents, output, directory, operation):
         for token, (text, report, statistics) in saved.items():
             key = json.loads(token)
             if operation == 'detect':
-                detection = json.loads(statistics)
+                detection = load_checkpoint_statistics(statistics)
                 text = render_document_detection(key, detection)
             export_document(output, key, text)
         return set(saved)
@@ -378,7 +394,7 @@ def restore_exports(db, documents, output, directory, operation):
             if token not in saved:
                 continue
             text, report, statistics = saved[token]
-            detection = json.loads(statistics) if operation == 'detect' else None
+            detection = load_checkpoint_statistics(statistics) if operation == 'detect' else None
             if operation == 'detect':
                 writer.writerow({'id': key, **detection})
             else:
@@ -558,8 +574,8 @@ def process_pending(db, command, documents, done, output, directory, options):
 def summarize_collection(db, operation, options):
     """Print the final summary for a collection."""
 
-    if options['method'] == 'semstamp':
-        statistics = [json.loads(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
+    if options['scoring'] == 'semstamp':
+        statistics = [load_checkpoint_statistics(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
         if operation == 'embed':
             measured = [item for item in statistics if item.get('no_green_candidate_count') is not None]
             missing = sum(item['no_green_candidate_count'] for item in measured)
@@ -576,8 +592,8 @@ def summarize_collection(db, operation, options):
         summarize = report_detection_summary
     else:
         summarize = report_embedding_summary
-    statistics = [json.loads(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
-    summarize(statistics, options['method'], options['alpha'], one_sided=options.get('one_sided', False))
+    statistics = [load_checkpoint_statistics(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
+    summarize(statistics, options['scoring'], options['alpha'], one_sided=options.get('one_sided', False))
     if operation == 'embed':
         skipped = sum(item.get('boundary_skipped', 0) for item in statistics)
         click.echo(f'Candidates skipped to preserve sentence boundaries = {skipped}')
@@ -586,19 +602,19 @@ def summarize_collection(db, operation, options):
             click.echo(f'Original sentences retained because of the LSH margin = {fallbacks}')
 
 
-def validate_pairing(method, lsh, pairing):
+def validate_pairing(scoring, lsh, pairing):
     """Validate contrastive pairing options."""
 
-    if pairing is not None and method != 'contrastive':
-        raise click.UsageError('--pairing requires --method contrastive.')
-    if lsh and method == 'contrastive' and pairing == 'non-overlapping':
+    if pairing is not None and scoring != 'contrastive':
+        raise click.UsageError('--pairing requires --scoring contrastive.')
+    if lsh and scoring == 'contrastive' and pairing == 'non-overlapping':
         raise click.UsageError('--lsh requires overlapping contrastive pairs.')
 
 
-def validate_alignment(align, method, lsh):
+def validate_alignment(align, scoring, lsh):
     """Check whether the requested watermark uses positional key vectors."""
 
-    if align and (lsh or method == 'semstamp'):
+    if align and (lsh or scoring == 'semstamp'):
         raise click.UsageError('--align requires a positional watermark (ordinary or contrastive without --lsh).')
 
 
@@ -608,8 +624,8 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
     options = options.copy()
     yes = options.pop('yes', False)
 
-    validate_pairing(options.get('method'), options.get('lsh'), options.get('pairing'))
-    validate_alignment(options.get('align'), options.get('method'), options.get('lsh'))
+    validate_pairing(options.get('scoring'), options.get('lsh'), options.get('pairing'))
+    validate_alignment(options.get('align'), options.get('scoring'), options.get('lsh'))
 
     if options.get('batch') and output is None:
         raise click.UsageError('--batch requires an output file.')
