@@ -13,6 +13,9 @@
 # limitations under the License.
 
 import os
+import hashlib
+import json
+import sqlite3
 from collections.abc import Sequence
 from itertools import batched, chain
 from pathlib import Path
@@ -87,9 +90,38 @@ def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
 
 
 def embed_vectors(
-        client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, batch: bool = False
+        client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, batch: bool = False,
+        _skip_cache: bool = False,
 ) -> list[Vector | None]:
     """Embed texts and normalize their vectors."""
+
+    if not _skip_cache and getattr(client, '_embedding_cache_enabled', False) is True:
+        endpoint = str(client.base_url).rstrip('/')
+        hashes = [hashlib.sha256(text.encode('utf-8')).hexdigest() for text in texts]
+        with sqlite3.connect(Path.cwd() / 'embedding-cache.sqlite', timeout=30) as db:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('CREATE TABLE IF NOT EXISTS embeddings (endpoint TEXT, model TEXT, dimensions INTEGER, '
+                       'hash TEXT, vector TEXT NOT NULL, PRIMARY KEY (endpoint, model, dimensions, hash))')
+            found = {}
+            for digest in set(hashes):
+                row = db.execute('SELECT vector FROM embeddings WHERE endpoint=? AND model=? AND dimensions=? '
+                                 'AND hash=?', (endpoint, model, dimensions, digest)).fetchone()
+                if row:
+                    found[digest] = tuple(json.loads(row[0]))
+            missing = {}
+            for digest, value in zip(hashes, texts, strict=True):
+                if digest not in found:
+                    missing.setdefault(digest, value)
+            if missing:
+                # Release the database lock during network requests.
+                vectors = embed_vectors(client, list(missing.values()), model, dimensions, batch=batch,
+                                        _skip_cache=True)
+                for digest, vector in zip(missing, vectors, strict=True):
+                    found[digest] = vector
+                    if vector is not None:
+                        db.execute('INSERT OR IGNORE INTO embeddings VALUES (?, ?, ?, ?, ?)',
+                                   (endpoint, model, dimensions, digest, json.dumps(vector)))
+            return [found[digest] for digest in hashes]
 
     requests = (
         BatchRequest(

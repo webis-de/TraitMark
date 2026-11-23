@@ -156,6 +156,7 @@ cython_debug/
 *.key
 
 # State databases
+embedding-cache.sqlite*
 *.sqlite
 *.sqlite3-journal
 .~*

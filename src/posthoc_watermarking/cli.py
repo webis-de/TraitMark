@@ -16,7 +16,7 @@ import random
 from pathlib import Path
 
 import click
-from openai import OpenAIError
+from openai import OpenAI, OpenAIError
 
 from .batch_tracking import cancel_current_batches
 from .bertscore import bertscore, bertscore_many
@@ -66,6 +66,7 @@ def text_options(command):
                      type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
                      metavar='FILE', help='Read the OpenAI API key from FILE. Defaults to OPENAI_API_KEY.'),
         click.option('--endpoint', help='API base URL. Defaults to OPENAI_BASE_URL or the OpenAI endpoint.'),
+        click.option('--no-cache', is_flag=True, help='Disable the shared embedding cache.'),
         click.option('-e', '--embedding-model', default=DEFAULT_EMBEDDING_MODEL, show_default=True,
                      help='Embedding model that supports the dimensions parameter.'),
         click.option('--pairing', type=click.Choice(['non-overlapping', 'overlapping']), default=None,
@@ -183,6 +184,7 @@ def embed(
         prepared=None,
         cancel: bool = False,
         pairing: str | None = None,
+        no_cache: bool = False,
 ) -> dict:
     '''Watermark INPUT_FILE and report the change in scores.'''
 
@@ -223,6 +225,8 @@ def embed(
     elif sentences:
         try:
             with api_client(api_key, endpoint) as client:
+                if isinstance(client, OpenAI):
+                    client._embedding_cache_enabled = not no_cache
                 embedded, paraphrases = load_candidates(
                     client, text, spans, sentences, paraphrase_model=paraphrase_model,
                     embedding_model=embedding_model, candidates=candidates,
@@ -309,6 +313,7 @@ def detect(
         cancel: bool = False,
         output_file: Path | None = None,
         pairing: str | None = None,
+        no_cache: bool = False,
 ) -> dict:
     '''Measure watermark alignment in INPUT_FILE.'''
 
@@ -357,6 +362,8 @@ def detect(
     try:
         if prepared is None:
             with api_client(api_key, endpoint) as client:
+                if isinstance(client, OpenAI):
+                    client._embedding_cache_enabled = not no_cache
                 vectors = embed_vectors(client, sentences, embedding_model, dimensions, batch=batch)
         else:
             vectors = prepared

@@ -18,7 +18,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import click
-from openai import OpenAIError
+from openai import OpenAI, OpenAIError
 from tqdm import tqdm
 
 from .paraphrasing import generate_paraphrases
@@ -57,6 +57,8 @@ def prepare_collection(command, documents, options):
         return {key: ([], []) if command == 'embed' else [] for key, _ in documents}
     try:
         with api_client(read_api_key(options['api_key_file']), options['endpoint']) as client:
+            if isinstance(client, OpenAI):
+                client._embedding_cache_enabled = not options.get('no_cache', False)
             if command == 'embed':
                 candidates = generate_paraphrases(
                     client, sentences, options['paraphrase_model'], options['candidates'], batch=True,
