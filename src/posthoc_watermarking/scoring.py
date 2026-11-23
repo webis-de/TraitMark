@@ -21,6 +21,10 @@ from heapq import nlargest
 from itertools import batched
 from statistics import fmean
 
+import numpy as np
+
+from .numba_kernels import overlapping_indexes
+
 type Vector = Sequence[float]
 
 
@@ -225,25 +229,23 @@ def select_overlapping(sentences, dimensions, beams):
 
     if not sentences:
         return Selection('Adjacent pairs / contrastive', [], [], [], 0., 0.)
+    if beams < 1:
+        raise ValueError('Beam count must be positive.')
+    if any(item is not None and not item.candidates for item in sentences):
+        raise ValueError('Each sentence must have at least one candidate.')
     directions = [item.direction if item is not None else None for item in sentences]
     anchors = list(range(len(sentences)))
-    paths = [((), ())]
-    for position, item in enumerate(sentences):
-        alternatives = enumerate(item.candidates) if item is not None else [(0, None)]
-        alternatives = list(alternatives)
-        expanded = [(indexes + (index,), vectors + (vector,))
-                    for indexes, vectors in paths for index, vector in alternatives]
-        def rank(path):
-            """Rank a candidate path by its current watermark strength."""
-
-            scores, sd = grouped_scores(path[1], directions[:position + 1], anchors[:position + 1],
-                                        'contrastive', dimensions)
-            if scores and sd:
-                return sum(scores) / (sd * math.sqrt(len(scores)))
-            return math.sumprod(path[1][-1], directions[position]) if path[1][-1] is not None else 0.
-        paths = nlargest(beams, expanded, key=rank)
-    indexes, vectors = max(paths, key=rank)
+    counts = np.array([len(item.candidates) if item is not None else 0 for item in sentences])
+    candidates = np.zeros((len(sentences), max(1, int(counts.max())), dimensions))
+    keys = np.zeros((len(sentences), dimensions))
+    for i, item in enumerate(sentences):
+        if item is not None:
+            candidates[i, :counts[i]] = item.candidates
+            keys[i] = item.direction
+    indexes = overlapping_indexes(candidates, counts, keys, beams).tolist()
+    vectors = [item.candidates[index] if item is not None else None
+               for item, index in zip(sentences, indexes, strict=True)]
     originals = [item.original if item is not None else None for item in sentences]
     original_scores, original_sd = grouped_scores(originals, directions, anchors, 'contrastive', dimensions)
     scores, sd = grouped_scores(vectors, directions, anchors, 'contrastive', dimensions)
-    return Selection('Adjacent pairs / contrastive', list(indexes), original_scores, scores, original_sd, sd)
+    return Selection('Adjacent pairs / contrastive', indexes, original_scores, scores, original_sd, sd)

@@ -19,7 +19,10 @@ import signal
 from contextlib import nullcontext
 from functools import partial
 
+import numpy as np
+
 from .detection import detection_statistics
+from .numba_kernels import band_scores, best_band_score, warm_alignment
 from .scoring import difference, grouped_scores, random_direction, score_vectors
 
 
@@ -86,33 +89,30 @@ def best_path(scores, length, edits, gap_cost, sign, *, drift, trace=False):
     return best, (list(reversed(matches)), gaps)
 
 
-def search_alignment(key, *, valid, length, method, overlapping, dimensions, edits, drift, gap_cost, one_sided,
-                     trace=False):
+def search_alignment(key, *, length, method, overlapping, dimensions, edits, drift, gap_cost, one_sided,
+                     workspace, trace=False):
     """Find the best path under one key."""
 
     rng = random.Random(key)
     directions = [random_direction(rng, dimensions) for _ in range(length + drift)]
-    if method == 'contrastive':
-        key_vectors = [None] + [difference(left, right)
-                                for left, right in zip(directions, directions[1:])]
-    else:
-        key_vectors = directions
-    scores = {}
-    for i, vector in enumerate(valid):
-        if vector is None:
-            continue
-        for j in range(max(0, i - drift), i + drift + 1):
-            direction = key_vectors[j]
-            if direction is None or (method == 'contrastive' and not overlapping and j % 2 == 0):
-                continue
-            score = math.sumprod(vector, direction)
-            scores[i, j, True] = score
-            if method == 'ordinary':
-                scores[i, j, False] = score
+    contrastive = method == 'contrastive'
+    vectors, present, band, work = workspace
+    fixed_score = band_scores(vectors, present, np.asarray(directions), band, drift, contrastive, overlapping)
+    if not trace:
+        score = best_band_score(band, work, edits, drift, gap_cost, 1, contrastive)
+        if not one_sided:
+            fixed_score = abs(fixed_score)
+            score = max(score, best_band_score(band, work, edits, drift, gap_cost, -1, contrastive))
+        return score, None, None, fixed_score
+
+    # Reconstruct the observed path with native floats so the report and its
+    # rejection decision use JSON-serializable scalar types.
+    scores = {(i, i + column - drift, adjacent): float(value)
+              for i, row in enumerate(band) for column, value in enumerate(row)
+              for adjacent in ((True,) if contrastive else (True, False))}
 
     # The null keys receive exactly the same offset/gap/sign search as the
     # real key, so the empirical rank accounts for selecting the best path.
-    fixed_score = sum(scores.get((i, i, True), 0.) for i in range(length))
     result = best_path(scores, length, edits, gap_cost, 1, drift=drift, trace=trace)
     if not one_sided:
         fixed_score = abs(fixed_score)
@@ -122,12 +122,14 @@ def search_alignment(key, *, valid, length, method, overlapping, dimensions, edi
     return *result, directions, fixed_score
 
 
-def scoring_workers(n_jobs, task_count):
+def scoring_workers(n_jobs, task_count, *, alignment=False):
     """Create a scoring pool, with interrupts handled by the parent."""
 
     workers = min(n_jobs, task_count)
     if workers <= 1:
         return nullcontext()
+    if alignment:
+        warm_alignment()
     return multiprocessing.get_context('spawn').Pool(
         workers, initializer=signal.signal, initargs=(signal.SIGINT, signal.SIG_IGN),
     )
@@ -160,9 +162,20 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
     else:
         valid = vectors
 
-    search = partial(search_alignment, valid=valid, length=length, method=method, overlapping=overlapping,
-                     dimensions=dimensions, edits=edits, drift=min(drift, edits), gap_cost=gap_cost,
-                     one_sided=one_sided)
+    drift = min(drift, edits)
+    dense = np.zeros((length, dimensions))
+    present = np.zeros(length, dtype=np.bool_)
+    for i, vector in enumerate(valid[:length]):
+        if vector is not None:
+            dense[i] = vector
+            present[i] = True
+    band = np.empty((length, 2 * drift + 1))
+    work = np.empty((2, edits + 1, 2 * drift + 1, 2))
+    workspace = (dense, present, band, work)
+
+    search = partial(search_alignment, length=length, method=method, overlapping=overlapping,
+                     dimensions=dimensions, edits=edits, drift=drift, gap_cost=gap_cost,
+                     one_sided=one_sided, workspace=workspace)
     score, (matches, gaps), directions, fixed_score = search(seed, trace=True)
     # Rebuild the chosen path for grouped_scores. Insert separators wherever a
     # contrastive pair was broken so its score cannot bridge an edit.
@@ -197,7 +210,7 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
     fixed_p = search_p = None
     if search_estimable or fixed_estimable:
         compare = partial(count_exceedances, search=search, score=score, fixed_score=fixed_score)
-        with scoring_workers(n_jobs, resamples) as workers:
+        with scoring_workers(n_jobs, resamples, alignment=True) as workers:
             if workers is None:
                 fixed_hits, search_hits = compare(resamples)
             else:
