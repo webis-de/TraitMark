@@ -23,7 +23,7 @@ from numba import config, get_num_threads, set_num_threads
 
 from .detection import detection_statistics
 from .numba_kernels import band_scores, comparison_hits, parallel_comparison_hits, warm_alignment
-from .scoring import difference, grouped_scores, random_direction, score_vectors
+from .scoring import difference, grouped_scores, random_key_vector, score_vectors
 
 
 FIXED_PATH_WEIGHT = .8
@@ -94,9 +94,9 @@ def trace_alignment(key, vectors, present, edits, drift, gap_cost, contrastive, 
 
     length, dimensions = vectors.shape
     rng = random.Random(key)
-    directions = [random_direction(rng, dimensions) for _ in range(length + drift)]
+    key_vectors = [random_key_vector(rng, dimensions) for _ in range(length + drift)]
     band = np.empty((length, 2 * drift + 1))
-    fixed_score = band_scores(vectors, present, np.asarray(directions), band, drift, contrastive, overlapping)
+    fixed_score = band_scores(vectors, present, np.asarray(key_vectors), band, drift, contrastive, overlapping)
 
     # Reconstruct the observed path with native floats so the report and its
     # rejection decision use JSON-serializable scalar types.
@@ -112,7 +112,7 @@ def trace_alignment(key, vectors, present, edits, drift, gap_cost, contrastive, 
         negative = best_path(scores, length, edits, gap_cost, -1, drift=drift, trace=True)
         if negative[0] > result[0]:
             result = negative
-    return *result, directions, fixed_score
+    return *result, key_vectors, fixed_score
 
 
 def scoring_workers(n_jobs, task_count, *, alignment=False):
@@ -147,7 +147,7 @@ def calibrate_alignment(vectors, present, edits, drift, gap_cost, contrastive, o
         for start in range(0, resamples, block_size):
             count = min(block_size, resamples - start)
             # Normalized independent Gaussians give the same null distribution
-            # as the seeded generator used to produce observed key directions.
+            # as the seeded generator used to produce observed key vectors.
             keys = rng.standard_normal((count, *key_shape))
             args = (vectors, present, keys, edits, drift, gap_cost, contrastive, overlapping, one_sided,
                     score, fixed_score)
@@ -186,33 +186,33 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
         if vector is not None:
             dense[i] = vector
             present[i] = True
-    score, (matches, gaps), directions, fixed_score = trace_alignment(
+    score, (matches, gaps), key_vectors, fixed_score = trace_alignment(
         seed, dense, present, edits, drift, gap_cost, contrastive, overlapping, one_sided,
     )
     # Rebuild the chosen path for grouped_scores. Insert separators wherever a
     # contrastive pair was broken so its score cannot bridge an edit.
-    aligned, aligned_directions, anchors = [], [], []
+    aligned, aligned_key_vectors, anchors = [], [], []
     previous = None
     for i, j in matches:
         if method == 'contrastive' and previous is not None:
             old_i, old_j = previous
             if i != old_i + 1 or j != old_j + 1 or (not overlapping and j % 2 == 0):
                 aligned.append(None)
-                aligned_directions.append(None)
+                aligned_key_vectors.append(None)
                 anchors.append(None)
         aligned.append(vectors[i])
-        aligned_directions.append(directions[j])
+        aligned_key_vectors.append(key_vectors[j])
         anchors.append(j)
         previous = i, j
-    observations, null_sd = grouped_scores(aligned, aligned_directions, anchors, method, dimensions)
+    observations, null_sd = grouped_scores(aligned, aligned_key_vectors, anchors, method, dimensions)
 
     statistics = detection_statistics(observations, null_sd, method, seed, alpha, one_sided=one_sided)
     if method == 'contrastive' and not overlapping:
         paired_length = length - length % 2
-        fixed_observations, fixed_sd = score_vectors(vectors[:paired_length], directions[:paired_length],
+        fixed_observations, fixed_sd = score_vectors(vectors[:paired_length], key_vectors[:paired_length],
                                                     method, dimensions)
     else:
-        fixed_observations, fixed_sd = grouped_scores(vectors, directions[:length], range(length), method, dimensions)
+        fixed_observations, fixed_sd = grouped_scores(vectors, key_vectors[:length], range(length), method, dimensions)
     fixed_statistics = detection_statistics(fixed_observations, fixed_sd, method, seed, alpha, one_sided=one_sided)
     search_estimable = statistics['z_score'] is not None
     fixed_estimable = fixed_statistics['z_score'] is not None

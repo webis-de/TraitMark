@@ -69,7 +69,7 @@ class BeamSearchTests(unittest.TestCase):
         self.assertEqual(hasher.select([], [], 'ordinary', 1), ([], [], 0))
         with self.assertRaises(ValueError):
             hasher.select([], [], 'ordinary', 1, beams=0)
-        # Identical vectors and directions produce zero-variance completions.
+        # Identical vectors and key vectors produce zero-variance completions.
         vector = normalized([1.] * 8)
         result = hasher.select([vector] * 3, [[vector]] * 3, 'contrastive', 1)
         self.assertEqual(result[0], [0, 0, 0])

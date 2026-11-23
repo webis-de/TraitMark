@@ -22,15 +22,15 @@ from posthoc_watermarking.lsh import SemanticLSH, metadata, normalized
 
 class SemanticLSHTests(unittest.TestCase):
     def test_public_hashes_keyed_directions_and_margin(self):
-        """Check that public hashes keyed directions and margin."""
+        """Check that public hashes key vectors and margin."""
 
         first, second = SemanticLSH(42, 2, 1, .02), SemanticLSH(43, 2, 1, .02)
         self.assertEqual(first.planes, second.planes)
         self.assertEqual(first.signature([3, 4]), second.signature([3, 4]))
-        self.assertEqual(first.direction(1), SemanticLSH(42, 2, 1).direction(1))
-        self.assertNotEqual(first.direction(1), second.direction(1))
-        self.assertNotEqual(first.direction(None), first.direction(0))
-        self.assertAlmostEqual(math.hypot(*first.direction(0)), 1.)
+        self.assertEqual(first.key_vector(1), SemanticLSH(42, 2, 1).key_vector(1))
+        self.assertNotEqual(first.key_vector(1), second.key_vector(1))
+        self.assertNotEqual(first.key_vector(None), first.key_vector(0))
+        self.assertAlmostEqual(math.hypot(*first.key_vector(0)), 1.)
         first.planes = ((1., 0.),)
         self.assertEqual(first.signature([1, 2]), first.signature([2, 4]))
         self.assertEqual(first.signature([1, 2]), first.signature([1.001, 1.999]))
@@ -73,14 +73,14 @@ class SemanticLSHTests(unittest.TestCase):
         vectors = [normalized(v) for v in ([3, 1], [2, 1], [-1, 2], [1, 4], [5, 1])]
         for method in ('ordinary', 'contrastive'):
             with self.subTest(method=method):
-                anchors, directions = hasher.chain(vectors)
+                anchors, key_vectors = hasher.chain(vectors)
                 coefficients = defaultdict(lambda: [0., 0.])
                 if method == 'ordinary':
-                    expected = [math.sumprod(v, r) for v, r in zip(vectors, directions)]
+                    expected = [math.sumprod(v, r) for v, r in zip(vectors, key_vectors)]
                     terms = [(anchors[i], vectors[i]) for i in range(len(vectors))]
                 else:
                     expected = [math.sumprod(scoring.difference(vectors[i-1], vectors[i]),
-                                             scoring.difference(directions[i-1], directions[i]))
+                                             scoring.difference(key_vectors[i-1], key_vectors[i]))
                                 for i in range(1, len(vectors))]
                     terms = []
                     for i in range(1, len(vectors)):
@@ -106,7 +106,7 @@ class SemanticLSHTests(unittest.TestCase):
         hasher.planes = ((1., 0.),)
         original, selected = (1., 0.), (-1., 0.)
         alternatives = [(1., 0.), (-1., 0.)]
-        expected = max(range(2), key=lambda i: math.sumprod(alternatives[i], hasher.direction(0)))
+        expected = max(range(2), key=lambda i: math.sumprod(alternatives[i], hasher.key_vector(0)))
         indexes, chosen, fallbacks = hasher.select([original]*3,
                                                   [[selected], alternatives, [(0., 1.)]], 'ordinary', 1, beams=1)
         self.assertEqual(indexes, [0, expected, -1])
@@ -114,7 +114,7 @@ class SemanticLSHTests(unittest.TestCase):
         self.assertEqual(fallbacks, 1)
         for sign in (1, -1):
             indexes, chosen, _ = hasher.select([original]*2, [[selected], alternatives], 'contrastive', sign, beams=1)
-            objective = scoring.difference(hasher.direction(0), hasher.direction(None))
+            objective = scoring.difference(hasher.key_vector(0), hasher.key_vector(None))
             expected = max(range(2), key=lambda i: sign * math.sumprod(alternatives[i], objective))
             self.assertEqual(indexes, [0, expected])
 
@@ -123,17 +123,17 @@ class SemanticLSHTests(unittest.TestCase):
 
         text = 'Original. Second.'
         spans = rewrites.sentence_spans(pysbd.Segmenter(language='en', char_span=True), text)
-        direction = SemanticLSH(42, 2).direction(None)
-        opposite = tuple(-x for x in direction)
+        key_vector = SemanticLSH(42, 2).key_vector(None)
+        opposite = tuple(-x for x in key_vector)
         paraphrases = [['Bad. Extra.', 'Good.'], ['Next.']]
-        embedded = [scoring.Sentence(opposite, [direction, opposite], (0., 0.)),
-                    scoring.Sentence(direction, [direction], (0., 0.))]
+        embedded = [scoring.Sentence(opposite, [key_vector, opposite], (0., 0.)),
+                    scoring.Sentence(key_vector, [key_vector], (0., 0.))]
         with redirect_stdout(io.StringIO()):
             rendered, selection = c.choose_lsh_rewrites(text, spans, embedded, paraphrases,
                                                         'ordinary', 2, 'en', 42, 3, 0., True)
         self.assertEqual(rendered, 'Good. Next.')
         self.assertEqual(paraphrases[0], ['Bad. Extra.', 'Good.'])
-        expected, _ = SemanticLSH(42, 2).score([opposite, direction], 'ordinary')
+        expected, _ = SemanticLSH(42, 2).score([opposite, key_vector], 'ordinary')
         self.assertEqual(selection.rewritten_scores, expected)
         with redirect_stdout(io.StringIO()):
             rendered, selection = c.choose_lsh_rewrites(text, spans, embedded, paraphrases,

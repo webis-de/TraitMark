@@ -123,7 +123,7 @@ class TwoSidedTests(unittest.TestCase):
                              patch.object(c, 'generate_paraphrases', return_value=[
                                  ['First plus.', 'First minus.'], ['Second plus.', 'Second minus.']]) as generate, \
                              patch.object(c, 'embed_vectors', side_effect=embeddings):
-                            with patch.object(c, 'random_direction', side_effect=[(1., 0.), (-1., 0.)]):
+                            with patch.object(c, 'random_key_vector', side_effect=[(1., 0.), (-1., 0.)]):
                                 embedded = CliRunner().invoke(c.main, embed_args + arguments + ['-c', '2'])
                             self.assertEqual(embedded.exit_code, 0, embedded.output)
                             generate.assert_called_once()
@@ -134,7 +134,7 @@ class TwoSidedTests(unittest.TestCase):
                                 detect_args = ['detect-many', str(output), str(reports)]
                             else:
                                 detect_args = ['detect', str(output)]
-                            with patch.object(c, 'random_direction', side_effect=[(1., 0.), (-1., 0.)]):
+                            with patch.object(c, 'random_key_vector', side_effect=[(1., 0.), (-1., 0.)]):
                                 detected = CliRunner().invoke(c.main, detect_args + arguments)
                             self.assertEqual(detected.exit_code, 0, detected.output)
                             alternative = 'One-sided' if one_sided else 'Two-sided'

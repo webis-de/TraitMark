@@ -22,9 +22,9 @@ class BeamSearchTests(unittest.TestCase):
         """Provide sentences for the test."""
 
         rng = random.Random(seed)
-        return [scoring.Sentence(c.random_direction(rng, dimensions),
-                           [c.random_direction(rng, dimensions) for _ in range(2)],
-                           c.random_direction(rng, dimensions)) for _ in range(count)]
+        return [scoring.Sentence(c.random_key_vector(rng, dimensions),
+                           [c.random_key_vector(rng, dimensions) for _ in range(2)],
+                           c.random_key_vector(rng, dimensions)) for _ in range(count)]
 
     def z_score(self, selection):
         """Provide z score for the test."""
@@ -39,7 +39,7 @@ class BeamSearchTests(unittest.TestCase):
         for sign in (1, -1):
             sentences = self.sentences()
             for sentence in sentences:
-                sentence.direction = tuple(sign * value for value in sentence.direction)
+                sentence.key_vector = tuple(sign * value for value in sentence.key_vector)
             def oracle(indexes):
                 """Provide oracle for the test."""
 
@@ -47,7 +47,7 @@ class BeamSearchTests(unittest.TestCase):
                 for i in range(0, len(sentences), 2):
                     a, b = sentences[i:i+2]
                     delta = [x-y for x, y in zip(a.candidates[indexes[i]], b.candidates[indexes[i+1]])]
-                    total += sum(value * (r-s) for value, r, s in zip(delta, a.direction, b.direction))
+                    total += sum(value * (r-s) for value, r, s in zip(delta, a.key_vector, b.key_vector))
                     variance += 2 * sum(value*value for value in delta) / 3
                 return total / math.sqrt(variance) if variance else -math.inf
             exhaustive = max(oracle(indexes) for indexes in itertools.product(range(2), repeat=4))

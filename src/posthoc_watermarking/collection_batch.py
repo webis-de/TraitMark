@@ -24,7 +24,7 @@ from .detection import PreparedDetection
 from .paraphrasing import generate_paraphrases
 from .provider import api_client, describe_api_error, embed_vectors, read_api_key
 from .rewrites import align_candidates, segment_text
-from .scoring import random_direction
+from .scoring import random_key_vector
 
 
 def segment_document(document, *, language, method, use_pairs):
@@ -93,7 +93,7 @@ def prepare_collection(command, documents, options, *, pool=None):
         count = sum(1 + len(items) for items in alternatives)
         document_vectors = list(islice(vectors, count))
         rng = random.Random(options['seed'])
-        directions = ((0.,) * options['dimensions'] if options['lsh'] else
-                      random_direction(rng, options['dimensions']) for _ in group)
-        results[key] = (align_candidates(group, alternatives, document_vectors, directions), alternatives)
+        key_vectors = ((0.,) * options['dimensions'] if options['lsh'] else
+                      random_key_vector(rng, options['dimensions']) for _ in group)
+        results[key] = (align_candidates(group, alternatives, document_vectors, key_vectors), alternatives)
     return results

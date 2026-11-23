@@ -33,13 +33,13 @@ def warm_alignment():
 
 
 @njit(cache=True, nogil=True)
-def band_scores(vectors, present, keys, scores, drift, contrastive, overlapping):
+def band_scores(vectors, present, key_vectors, scores, drift, contrastive, overlapping):
     """Fill the match scores for offsets in the alignment band.
 
     :param vectors: Observed vectors, shape (length, dimensions).
                     Contrastive scoring expects differences of adjacent embeddings.
     :param present: Boolean mask identifying available observed vectors.
-    :param keys: Unit key vectors, shape (length + drift, dimensions).
+    :param key_vectors: Unit key vectors, shape (length + drift, dimensions).
     :param scores: Output array of shape (length, 2 * drift + 1), overwritten in place.
                    Column offset + drift represents that key offset.
     :param drift: Maximum absolute offset from the observed position.
@@ -60,10 +60,10 @@ def band_scores(vectors, present, keys, scores, drift, contrastive, overlapping)
                 continue
             score = 0.
             for d in range(dimensions):
-                direction = keys[j, d]
+                component = key_vectors[j, d]
                 if contrastive:
-                    direction = keys[j - 1, d] - direction
-                score += vectors[i, d] * direction
+                    component = key_vectors[j - 1, d] - component
+                score += vectors[i, d] * component
             scores[i, j - i + drift] = score
             if j == i:
                 fixed += score
@@ -121,7 +121,7 @@ def comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive,
     :param vectors: Observed vectors, shape (length, dimensions).
     :param present: Boolean mask identifying available observed vectors.
     :param keys: Gaussian samples, shape (samples, length + drift, dimensions).
-                 Each direction is normalized in place and must have nonzero norm.
+                 Each key vector is normalized in place and must have nonzero norm.
     :param edits: Maximum number of insertions and deletions.
     :param drift: Maximum absolute offset between text and key positions.
     :param gap_cost: Penalty per insertion or deletion.
@@ -139,13 +139,13 @@ def comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive,
     work = np.empty((2, edits + 1, 2 * drift + 1, 2))
     fixed_hits = search_hits = 0
     for key in keys:
-        for direction in key:
+        for key_vector in key:
             squared_norm = 0.
-            for value in direction:
+            for value in key_vector:
                 squared_norm += value * value
             norm = math.sqrt(squared_norm)
-            for d in range(len(direction)):
-                direction[d] /= norm
+            for d in range(len(key_vector)):
+                key_vector[d] /= norm
         fixed = band_scores(vectors, present, key, band, drift, contrastive, overlapping)
         score = best_band_score(band, work, edits, drift, gap_cost, 1, contrastive)
         if not one_sided:
@@ -164,7 +164,7 @@ def parallel_comparison_hits(vectors, present, keys, edits, drift, gap_cost, con
     :param vectors: Observed vectors, shape (length, dimensions).
     :param present: Boolean mask identifying available observed vectors.
     :param keys: Gaussian samples, shape (samples, length + drift, dimensions),
-                 normalized in place. Every direction must have nonzero norm.
+                 normalized in place. Every key vector must have nonzero norm.
     :param edits: Maximum number of insertions and deletions.
     :param drift: Maximum absolute offset between text and key positions.
     :param gap_cost: Penalty per insertion or deletion.
@@ -208,13 +208,13 @@ def beam_slot(states, filled, rank):
 
 
 @njit(cache=True, nogil=True)
-def disjoint_indexes(candidates, counts, directions, beams):
+def disjoint_indexes(candidates, counts, key_vectors, beams):
     """Find the best beam using sums of disjoint pair scores and variances.
 
     :param candidates: Candidate vectors, shape (sentences, max candidates, dimensions).
                        The number of sentences must be even.
     :param counts: Number of valid candidates for each sentence.
-    :param directions: Key vectors, shape (sentences, dimensions).
+    :param key_vectors: Key vectors, shape (sentences, dimensions).
     :param beams: Positive maximum number of paths retained at each pair.
 
     :return: Array of selected candidate indexes, one per sentence.
@@ -239,7 +239,7 @@ def disjoint_indexes(candidates, counts, directions, beams):
                 score = squared = 0.
                 for d in range(dimensions):
                     delta = candidates[left, a, d] - candidates[right, b, d]
-                    score += delta * (directions[left, d] - directions[right, d])
+                    score += delta * (key_vectors[left, d] - key_vectors[right, d])
                     squared += delta * delta
                 option = a * second_count + b
                 options[option, 0] = score
@@ -278,13 +278,13 @@ def disjoint_indexes(candidates, counts, directions, beams):
 
 
 @njit(cache=True, nogil=True)
-def overlapping_indexes(candidates, counts, directions, beams):
+def overlapping_indexes(candidates, counts, key_vectors, beams):
     """Keep beam scores incrementally and reconstruct the winning candidate indexes.
 
     :param candidates: Candidate vectors, shape (sentences, max candidates, dimensions).
                        Rows with a zero count represent missing embeddings.
     :param counts: Number of valid candidates for each sentence.
-    :param directions: Key vectors, shape (sentences, dimensions).
+    :param key_vectors: Key vectors, shape (sentences, dimensions).
     :param beams: Positive maximum number of paths retained at each position.
 
     :return: Array of selected candidate indexes, one per sentence. Missing sentences receive index zero.
@@ -318,7 +318,7 @@ def overlapping_indexes(candidates, counts, directions, beams):
                         coefficient = incoming + delta
                         coefficient_squared += coefficient * coefficient
                         tail_squared += delta * delta
-                        pair_score += delta * (directions[i - 1, d] - directions[i, d])
+                        pair_score += delta * (key_vectors[i - 1, d] - key_vectors[i, d])
                     finished += coefficient_squared
                     total += pair_score
                 else:
@@ -331,7 +331,7 @@ def overlapping_indexes(candidates, counts, directions, beams):
                     rank = 0.
                     if counts[i]:
                         for d in range(dimensions):
-                            rank += candidates[i, choice, d] * directions[i, d]
+                            rank += candidates[i, choice, d] * key_vectors[i, d]
 
                 slot = beam_slot(following, filled, rank)
                 if slot == beams:

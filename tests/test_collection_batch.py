@@ -108,12 +108,12 @@ class CollectionBatchTests(unittest.TestCase):
 
         import random
 
-        from posthoc_watermarking.scoring import difference, random_direction, unit
+        from posthoc_watermarking.scoring import difference, random_key_vector, unit
 
         rng = random.Random(42)
-        directions = [random_direction(rng, 128) for _ in range(8)]
+        key_vectors = [random_key_vector(rng, 128) for _ in range(8)]
         vectors = []
-        for left, right in zip(directions[::2], directions[1::2], strict=True):
+        for left, right in zip(key_vectors[::2], key_vectors[1::2], strict=True):
             vector = unit(difference(left, right))
             vectors.extend((vector, tuple(-value for value in vector)))
         self.source.write_text(json.dumps({'id': 'one', 'text': 'One. Two. Three. Four. Five. Six. Seven.'}) + '\n')
