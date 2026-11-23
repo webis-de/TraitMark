@@ -481,7 +481,7 @@ def process_pending(db, command, documents, done, output, directory, options):
     document_workers = min(jobs, len(pending)) if operation == 'detect' else 0
     if document_workers > 1:
         # Workers score whole documents, including calibration, without spawning nested pools.
-        pool_context = scoring_workers(document_workers, len(pending))
+        pool_context = scoring_workers(document_workers, len(pending), alignment=options.get('align', False))
     with pool_context as pool, TemporaryDirectory(prefix='watermark-batch-') as temporary:
         prepared = {}
         if batch_mode and pending:
