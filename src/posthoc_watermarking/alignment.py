@@ -17,12 +17,12 @@ import multiprocessing
 import random
 import signal
 from contextlib import nullcontext
-from functools import partial
 
 import numpy as np
+from numba import config, get_num_threads, set_num_threads
 
 from .detection import detection_statistics
-from .numba_kernels import band_scores, best_band_score, warm_alignment
+from .numba_kernels import band_scores, comparison_hits, parallel_comparison_hits, warm_alignment
 from .scoring import difference, grouped_scores, random_direction, score_vectors
 
 
@@ -89,21 +89,14 @@ def best_path(scores, length, edits, gap_cost, sign, *, drift, trace=False):
     return best, (list(reversed(matches)), gaps)
 
 
-def search_alignment(key, *, length, method, overlapping, dimensions, edits, drift, gap_cost, one_sided,
-                     workspace, trace=False):
-    """Find the best path under one key."""
+def trace_alignment(key, vectors, present, edits, drift, gap_cost, contrastive, overlapping, one_sided):
+    """Find and trace the best path under the observed key."""
 
+    length, dimensions = vectors.shape
     rng = random.Random(key)
     directions = [random_direction(rng, dimensions) for _ in range(length + drift)]
-    contrastive = method == 'contrastive'
-    vectors, present, band, work = workspace
+    band = np.empty((length, 2 * drift + 1))
     fixed_score = band_scores(vectors, present, np.asarray(directions), band, drift, contrastive, overlapping)
-    if not trace:
-        score = best_band_score(band, work, edits, drift, gap_cost, 1, contrastive)
-        if not one_sided:
-            fixed_score = abs(fixed_score)
-            score = max(score, best_band_score(band, work, edits, drift, gap_cost, -1, contrastive))
-        return score, None, None, fixed_score
 
     # Reconstruct the observed path with native floats so the report and its
     # rejection decision use JSON-serializable scalar types.
@@ -113,10 +106,10 @@ def search_alignment(key, *, length, method, overlapping, dimensions, edits, dri
 
     # The null keys receive exactly the same offset/gap/sign search as the
     # real key, so the empirical rank accounts for selecting the best path.
-    result = best_path(scores, length, edits, gap_cost, 1, drift=drift, trace=trace)
+    result = best_path(scores, length, edits, gap_cost, 1, drift=drift, trace=True)
     if not one_sided:
         fixed_score = abs(fixed_score)
-        negative = best_path(scores, length, edits, gap_cost, -1, drift=drift, trace=trace)
+        negative = best_path(scores, length, edits, gap_cost, -1, drift=drift, trace=True)
         if negative[0] > result[0]:
             result = negative
     return *result, directions, fixed_score
@@ -135,15 +128,38 @@ def scoring_workers(n_jobs, task_count, *, alignment=False):
     )
 
 
-def count_exceedances(count, *, search, score, fixed_score):
-    """Score a chunk of independent random comparison keys."""
+def calibrate_alignment(vectors, present, edits, drift, gap_cost, contrastive, overlapping, one_sided,
+                        score, fixed_score, resamples, n_jobs):
+    """Generate and score comparison keys in bounded groups."""
 
-    rng = random.SystemRandom()
+    length, dimensions = vectors.shape
+    key_shape = (length + drift, dimensions)
+    # Limit each worker's temporary Gaussian array to about 8 MiB.
+    block_size = max(1, (1 << 20) // math.prod(key_shape))
+    workers = min(n_jobs, resamples, block_size, config.NUMBA_NUM_THREADS)
+    rng = np.random.default_rng()
     fixed_hits = search_hits = 0
-    for _ in range(count):
-        comparison, _, _, fixed_comparison = search(rng.getrandbits(128))
-        fixed_hits += fixed_comparison >= fixed_score
-        search_hits += comparison >= score
+    previous_threads = None
+    if workers > 1:
+        previous_threads = get_num_threads()
+        set_num_threads(workers)
+    try:
+        for start in range(0, resamples, block_size):
+            count = min(block_size, resamples - start)
+            # Normalized independent Gaussians give the same null distribution
+            # as the seeded generator used to produce observed key directions.
+            keys = rng.standard_normal((count, *key_shape))
+            args = (vectors, present, keys, edits, drift, gap_cost, contrastive, overlapping, one_sided,
+                    score, fixed_score)
+            if workers > 1 and count > 1:
+                fixed, search = parallel_comparison_hits(*args, min(workers, count))
+            else:
+                fixed, search = comparison_hits(*args)
+            fixed_hits += fixed
+            search_hits += search
+    finally:
+        if previous_threads is not None:
+            set_num_threads(previous_threads)
     return fixed_hits, search_hits
 
 
@@ -153,8 +169,9 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
 
     length = len(vectors)
     overlapping = pairing == 'overlapping'
+    contrastive = method == 'contrastive'
     gap_cost = 1 / math.sqrt(dimensions)
-    if method == 'contrastive':
+    if contrastive:
         # A contrastive observation is the difference of adjacent sentence
         # embeddings. Position zero has no preceding sentence to pair with.
         valid = [None] + [difference(left, right) if left is not None and right is not None else None
@@ -169,14 +186,9 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
         if vector is not None:
             dense[i] = vector
             present[i] = True
-    band = np.empty((length, 2 * drift + 1))
-    work = np.empty((2, edits + 1, 2 * drift + 1, 2))
-    workspace = (dense, present, band, work)
-
-    search = partial(search_alignment, length=length, method=method, overlapping=overlapping,
-                     dimensions=dimensions, edits=edits, drift=drift, gap_cost=gap_cost,
-                     one_sided=one_sided, workspace=workspace)
-    score, (matches, gaps), directions, fixed_score = search(seed, trace=True)
+    score, (matches, gaps), directions, fixed_score = trace_alignment(
+        seed, dense, present, edits, drift, gap_cost, contrastive, overlapping, one_sided,
+    )
     # Rebuild the chosen path for grouped_scores. Insert separators wherever a
     # contrastive pair was broken so its score cannot bridge an edit.
     aligned, aligned_directions, anchors = [], [], []
@@ -209,15 +221,10 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
 
     fixed_p = search_p = None
     if search_estimable or fixed_estimable:
-        compare = partial(count_exceedances, search=search, score=score, fixed_score=fixed_score)
-        with scoring_workers(n_jobs, resamples, alignment=True) as workers:
-            if workers is None:
-                fixed_hits, search_hits = compare(resamples)
-            else:
-                chunks = min(n_jobs, resamples)
-                size, extra = divmod(resamples, chunks)
-                counts = workers.map(compare, [size + (i < extra) for i in range(chunks)])
-                fixed_hits, search_hits = map(sum, zip(*counts, strict=True))
+        fixed_hits, search_hits = calibrate_alignment(
+            dense, present, edits, drift, gap_cost, contrastive, overlapping, one_sided,
+            score, fixed_score, resamples, n_jobs,
+        )
         fixed_p = (1 + fixed_hits) / (1 + resamples) if fixed_estimable else None
         search_p = (1 + search_hits) / (1 + resamples) if search_estimable else None
         # Weighted Bonferroni keeps the combined false-positive rate at alpha.

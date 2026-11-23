@@ -17,13 +17,12 @@ import random
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from heapq import nlargest
 from itertools import batched
 from statistics import fmean
 
 import numpy as np
 
-from .numba_kernels import overlapping_indexes
+from .numba_kernels import disjoint_indexes, overlapping_indexes
 
 type Vector = Sequence[float]
 
@@ -128,46 +127,37 @@ def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 
     if beams == 1 or not sentences:
         return selection
 
-    baseline = (sum(rewritten_scores), sum(rewrite_null_variances), tuple(indexes))
-    best = search_contrastive(sentences, dimensions, beams, baseline)
-    selection.indexes = list(best)
+    best = disjoint_indexes(*pack_candidates(sentences, dimensions), beams).tolist()
     scores, variances = [], []
     for (first, second), (a, b) in zip(batched(sentences, 2), batched(best, 2), strict=True):
         direction = difference(first.direction, second.direction)
         score, variance = contrast_pair_score(first.candidates[a], second.candidates[b], direction, dimensions)
         scores.append(score)
         variances.append(variance)
-    selection.rewritten_scores = scores
-    selection.rewrite_null_sd = math.sqrt(fmean(variances))
+    # Pruning is approximate. Compare against the raw-score optimum using the
+    # same scoring functions as the final report, keeping the baseline on ties.
+    def strength(scores, variances):
+        variance = sum(variances)
+        return sum(scores) / math.sqrt(variance) if variance else -math.inf
 
+    if strength(scores, variances) > strength(rewritten_scores, rewrite_null_variances):
+        selection.indexes = best
+        selection.rewritten_scores = scores
+        selection.rewrite_null_sd = math.sqrt(fmean(variances))
     return selection
 
 
-def search_contrastive(sentences, dimensions, beams, baseline):
-    """Search candidate combinations for stronger contrastive scores."""
+def pack_candidates(sentences, dimensions):
+    """Pack the variable number of candidates per sentence for the kernels."""
 
-    def strength(path):
-        """Measure the watermark strength of a candidate selection."""
-
-        total, variance, _ = path
-        return total / math.sqrt(variance) if variance else -math.inf
-
-    paths = [(0., 0., ())]
-    for first, second in batched(sentences, 2):
-        direction = difference(first.direction, second.direction)
-        options = []
-        for a, first_vector in enumerate(first.candidates):
-            for b, second_vector in enumerate(second.candidates):
-                score, variance = contrast_pair_score(first_vector, second_vector, direction, dimensions)
-                options.append((a, b, score, variance))
-        paths = nlargest(beams, (
-            (total + score, variance + pair_variance, (*indexes, a, b))
-            for total, variance, indexes in paths
-            for a, b, score, pair_variance in options
-        ), key=strength)
-
-    # Pruning is approximate. Always retain the raw-score optimum.
-    return max([baseline, *paths], key=strength)[2]
+    counts = np.array([len(item.candidates) if item is not None else 0 for item in sentences])
+    candidates = np.zeros((len(sentences), max(1, int(counts.max())), dimensions))
+    keys = np.zeros((len(sentences), dimensions))
+    for i, item in enumerate(sentences):
+        if item is not None:
+            candidates[i, :counts[i]] = item.candidates
+            keys[i] = item.direction
+    return candidates, counts, keys
 
 
 def score_vectors(vectors, directions, method, dimensions):
@@ -235,14 +225,7 @@ def select_overlapping(sentences, dimensions, beams):
         raise ValueError('Each sentence must have at least one candidate.')
     directions = [item.direction if item is not None else None for item in sentences]
     anchors = list(range(len(sentences)))
-    counts = np.array([len(item.candidates) if item is not None else 0 for item in sentences])
-    candidates = np.zeros((len(sentences), max(1, int(counts.max())), dimensions))
-    keys = np.zeros((len(sentences), dimensions))
-    for i, item in enumerate(sentences):
-        if item is not None:
-            candidates[i, :counts[i]] = item.candidates
-            keys[i] = item.direction
-    indexes = overlapping_indexes(candidates, counts, keys, beams).tolist()
+    indexes = overlapping_indexes(*pack_candidates(sentences, dimensions), beams).tolist()
     vectors = [item.candidates[index] if item is not None else None
                for item, index in zip(sentences, indexes, strict=True)]
     originals = [item.original if item is not None else None for item in sentences]
