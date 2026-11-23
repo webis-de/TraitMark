@@ -13,21 +13,37 @@
 # limitations under the License.
 
 import random
+from functools import partial
 from itertools import islice
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import click
 from openai import OpenAI, OpenAIError
 from tqdm import tqdm
 
+from .detection import PreparedDetection
 from .paraphrasing import generate_paraphrases
 from .provider import api_client, describe_api_error, embed_vectors, read_api_key
-from .rewrites import align_candidates, read_sentences
+from .rewrites import align_candidates, segment_text
 from .scoring import random_direction
 
 
-def prepare_collection(command, documents, options):
+def segment_document(document, *, language, method, use_pairs):
+    """Return the sentences to embed and whether a final sentence was excluded."""
+
+    key, text = document
+    try:
+        spans = segment_text(text.removeprefix('\ufeff'), language)
+        if method == 'semstamp' and len(spans) < 2:
+            raise click.ClickException('SemStamp requires at least two sentences.')
+        unpaired = use_pairs and len(spans) % 2 == 1
+        if unpaired:
+            spans.pop()
+        return [span.sent.strip() for span in spans], unpaired
+    except click.ClickException as exc:
+        raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
+
+
+def prepare_collection(command, documents, options, *, pool=None):
     """Prepare paraphrases and embeddings for a document collection."""
 
     method = options['method']
@@ -36,25 +52,17 @@ def prepare_collection(command, documents, options):
     if command == 'embed' and options['max_candidate_sets'] > 1:
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
 
-    groups = []
-    with TemporaryDirectory(prefix='watermark-input-') as temporary:
-        path = Path(temporary) / 'input.txt'
-        for key, text in documents:
-            path.write_text(text)
-            try:
-                _, spans = read_sentences(path, options['language'])
-                if method == 'semstamp' and len(spans) < 2:
-                    raise click.ClickException('SemStamp requires at least two sentences.')
-                if (not options.get('align') and not options['lsh'] and options.get('pairing') != 'overlapping'
-                        and method == 'contrastive' and len(spans) % 2):
-                    spans.pop()
-                groups.append([span.sent.strip() for span in spans])
-            except click.ClickException as exc:
-                raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
+    use_pairs = (method == 'contrastive' and not options.get('align') and not options['lsh']
+                 and options.get('pairing') != 'overlapping')
+    segment = partial(segment_document, language=options['language'], method=method, use_pairs=use_pairs)
+    groups = pool.map(segment, documents) if pool is not None else list(map(segment, documents))
 
-    sentences = [sentence for group in groups for sentence in group]
+    sentences = [sentence for group, _ in groups for sentence in group]
+    if not sentences and command == 'embed':
+        return {key: ([], []) for key, _ in documents}
     if not sentences:
-        return {key: ([], []) if command == 'embed' else [] for key, _ in documents}
+        return {key: PreparedDetection([], 0, unpaired)
+                for (key, _), (_, unpaired) in zip(documents, groups, strict=True)}
     try:
         with api_client(read_api_key(options['api_key_file']), options['endpoint']) as client:
             if isinstance(client, OpenAI):
@@ -77,9 +85,9 @@ def prepare_collection(command, documents, options):
     results = {}
     candidate_iter = iter(candidates or [])
     groups_by_document = zip(documents, groups, strict=True)
-    for (key, _), group in tqdm(groups_by_document, total=len(documents), desc='Preparing', unit='document'):
+    for (key, _), (group, unpaired) in tqdm(groups_by_document, total=len(documents), desc='Preparing', unit='document'):
         if command == 'detect':
-            results[key] = list(islice(vectors, len(group)))
+            results[key] = PreparedDetection(list(islice(vectors, len(group))), len(group), unpaired)
             continue
         alternatives = list(islice(candidate_iter, len(group)))
         count = sum(1 + len(items) for items in alternatives)

@@ -14,8 +14,18 @@
 
 import math
 from statistics import fmean, stdev
+from typing import NamedTuple
 
 from .lsh import metadata as lsh_metadata
+from .scoring import Vector
+
+
+class PreparedDetection(NamedTuple):
+    """Detection embeddings and the sentence layout used to request them."""
+
+    vectors: list[Vector | None]
+    sentence_count: int
+    unpaired: bool
 
 
 def detection_statistics(scores: list[float], null_sd: float, method: str, seed: int, alpha: float,

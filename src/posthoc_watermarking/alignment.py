@@ -13,7 +13,11 @@
 # limitations under the License.
 
 import math
+import multiprocessing
 import random
+import signal
+from contextlib import nullcontext
+from functools import partial
 
 from .detection import detection_statistics
 from .scoring import difference, grouped_scores, random_direction
@@ -71,7 +75,59 @@ def best_path(scores, length, edits, gap_cost, sign, *, trace=False):
     return best, (list(reversed(matches)), gaps)
 
 
-def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided, edits, resamples):
+def search_alignment(key, *, valid, length, method, overlapping, dimensions, edits, gap_cost, one_sided, trace=False):
+    """Find the best path under one key."""
+
+    rng = random.Random(key)
+    directions = [random_direction(rng, dimensions) for _ in range(length + edits)]
+    if method == 'contrastive':
+        key_vectors = [None] + [difference(left, right)
+                                for left, right in zip(directions, directions[1:])]
+    else:
+        key_vectors = directions
+    scores = {}
+    for i, vector in enumerate(valid):
+        if vector is None:
+            continue
+        for j in range(max(0, i - edits), i + edits + 1):
+            direction = key_vectors[j]
+            if direction is None or (method == 'contrastive' and not overlapping and j % 2 == 0):
+                continue
+            score = math.sumprod(vector, direction)
+            scores[i, j, True] = score
+            if method == 'ordinary':
+                scores[i, j, False] = score
+
+    # The null keys receive exactly the same offset/gap/sign search as the
+    # real key, so the empirical rank accounts for selecting the best path.
+    result = best_path(scores, length, edits, gap_cost, 1, trace=trace)
+    if not one_sided:
+        negative = best_path(scores, length, edits, gap_cost, -1, trace=trace)
+        if negative[0] > result[0]:
+            result = negative
+    return *result, directions
+
+
+def scoring_workers(n_jobs, task_count):
+    """Create a scoring pool, with interrupts handled by the parent."""
+
+    workers = min(n_jobs, task_count)
+    if workers <= 1:
+        return nullcontext()
+    return multiprocessing.get_context('spawn').Pool(
+        workers, initializer=signal.signal, initargs=(signal.SIGINT, signal.SIG_IGN),
+    )
+
+
+def count_exceedances(count, *, search, score):
+    """Score a chunk of independent random comparison keys."""
+
+    rng = random.SystemRandom()
+    return sum(search(rng.getrandbits(128))[0] >= score for _ in range(count))
+
+
+def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided, edits, resamples, *,
+                   n_jobs=1):
     """Calibrate the winning alignment against the same search with random keys."""
 
     length = len(vectors)
@@ -85,36 +141,8 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
     else:
         valid = vectors
 
-    def search(key, trace=False):
-        rng = random.Random(key)
-        directions = [random_direction(rng, dimensions) for _ in range(length + edits)]
-        if method == 'contrastive':
-            key_vectors = [None] + [difference(left, right)
-                                    for left, right in zip(directions, directions[1:])]
-        else:
-            key_vectors = directions
-        scores = {}
-        for i, vector in enumerate(valid):
-            if vector is None:
-                continue
-            for j in range(max(0, i - edits), i + edits + 1):
-                direction = key_vectors[j]
-                if direction is None or (method == 'contrastive' and not overlapping and j % 2 == 0):
-                    continue
-                score = math.sumprod(vector, direction)
-                scores[i, j, True] = score
-                if method == 'ordinary':
-                    scores[i, j, False] = score
-
-        # The null keys receive exactly the same offset/gap/sign search as the
-        # real key, so the empirical rank accounts for selecting the best path.
-        result = best_path(scores, length, edits, gap_cost, 1, trace=trace)
-        if not one_sided:
-            negative = best_path(scores, length, edits, gap_cost, -1, trace=trace)
-            if negative[0] > result[0]:
-                result = negative
-        return *result, directions
-
+    search = partial(search_alignment, valid=valid, length=length, method=method, overlapping=overlapping,
+                     dimensions=dimensions, edits=edits, gap_cost=gap_cost, one_sided=one_sided)
     score, (matches, gaps), directions = search(seed, trace=True)
     # Rebuild the chosen path for grouped_scores. Insert separators wherever a
     # contrastive pair was broken so its score cannot bridge an edit.
@@ -135,8 +163,14 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
 
     statistics = detection_statistics(observations, null_sd, method, seed, alpha, one_sided=one_sided)
     if statistics['z_score'] is not None:
-        rng = random.SystemRandom()
-        exceedances = sum(search(rng.getrandbits(128))[0] >= score for _ in range(resamples))
+        compare = partial(count_exceedances, search=search, score=score)
+        with scoring_workers(n_jobs, resamples) as workers:
+            if workers is None:
+                exceedances = compare(resamples)
+            else:
+                chunks = min(n_jobs, resamples)
+                size, extra = divmod(resamples, chunks)
+                exceedances = sum(workers.map(compare, [size + (i < extra) for i in range(chunks)]))
         p_value = (1 + exceedances) / (1 + resamples)
         statistics.update(p_value=p_value, rejected=p_value <= alpha)
     statistics.update(alignment_score=score, alignment_gaps=gaps, alignment_resamples=resamples)
