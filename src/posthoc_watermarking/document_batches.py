@@ -30,7 +30,7 @@ from tempfile import TemporaryDirectory
 import click
 from tqdm import tqdm
 
-from .alignment import scoring_workers
+from .alignment import DEFAULT_ALIGNMENT_DRIFT, scoring_workers
 from .detection import PreparedDetection, complete_detection_statistics, render_detection
 
 type DocumentId = str | int
@@ -248,7 +248,12 @@ def checkpoint_signature(operation, source, output, options, documents):
     if not settings.get('lsh'):
         for key in ('lsh', 'lsh_bits', 'lsh_margin'):
             settings.pop(key, None)
-    if not settings.get('align'):
+    drift = settings.pop('alignment_drift', DEFAULT_ALIGNMENT_DRIFT)
+    if settings.get('align'):
+        settings['alignment_calibration'] = 'weighted-fixed-and-search-v1'
+        if drift < settings.get('alignment_edits', 2):
+            settings['alignment_drift'] = drift
+    else:
         for key in ('align', 'alignment_edits', 'alignment_resamples'):
             settings.pop(key, None)
     if settings.get('max_candidate_sets') == 1:

@@ -79,8 +79,15 @@ def render_detection(statistics: dict) -> str:
             f'Penalized alignment score = {statistics["alignment_score"]:.6g}',
             f'Random comparison keys = {statistics["alignment_resamples"]}',
         ])
+        for field, label in (('alignment_fixed_p_value', 'Fixed path'), ('alignment_search_p_value', 'Edit search')):
+            if (p_value := statistics.get(field)) is not None:
+                lines.append(f'{label} p-value before weighting = {p_value:.6g}')
+        if (z_score := statistics.get('alignment_fixed_z_score')) is not None:
+            lines.append(f'Fixed path z-score = {z_score:+.6f}')
     if statistics['p_value'] is not None:
         calibration = 'random-key calibration' if aligned else 'normal approximation'
+        if 'alignment_fixed_p_value' in statistics:
+            calibration = 'weighted random-key calibration'
         z_label = 'Z-score of selected alignment' if aligned else 'Z-score'
         lines.extend([
             f'{z_label} = {statistics['z_score']:+.6f}',
