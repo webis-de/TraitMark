@@ -18,13 +18,16 @@ from pathlib import Path
 import click
 from openai import OpenAI, OpenAIError
 
+from .alignment import detect_aligned
 from .batch_tracking import cancel_current_batches
 from .bertscore import bertscore, bertscore_many
 from .detection import detection_statistics, render_detection
-from .document_batches import checkpointed, confirm_overwrite, register_many_commands, validate_pairing
+from .document_batches import checkpointed, confirm_overwrite, register_many_commands, validate_alignment, \
+    validate_pairing
 from .lsh import SemanticLSH, metadata as lsh_metadata
 from .paraphrasing import generate_paraphrases
-from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, describe_api_error, embed_vectors, read_api_key
+from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, describe_api_error, embed_vectors, \
+    read_api_key
 from .reporting import report_embedding
 from .rewrites import align_candidates, choose_lsh_rewrites, choose_rewrites, read_sentences, replenish_candidates
 from .scoring import grouped_scores, random_direction, score_vectors
@@ -289,6 +292,11 @@ def embed(
 @main.command()
 @text_options
 @click.argument('output_file', required=False, type=click.Path(dir_okay=False, writable=True, path_type=Path))
+@click.option('--align', is_flag=True, help='Search for sentence insertions and deletions with random-key calibration.')
+@click.option('--alignment-edits', type=click.IntRange(min=1), default=2, show_default=True,
+              help='Maximum total insertions and deletions with --align.')
+@click.option('--alignment-resamples', type=click.IntRange(min=1), default=999, show_default=True,
+              help='Number of comparison keys with --align.')
 @checkpointed
 def detect(
         input_file: Path,
@@ -314,6 +322,9 @@ def detect(
         output_file: Path | None = None,
         pairing: str | None = None,
         no_cache: bool = False,
+        align: bool = False,
+        alignment_edits: int = 2,
+        alignment_resamples: int = 999,
 ) -> dict:
     '''Measure watermark alignment in INPUT_FILE.'''
 
@@ -324,10 +335,11 @@ def detect(
         return
 
     validate_pairing(method, lsh, pairing)
+    validate_alignment(align, method, lsh)
     _, spans = read_sentences(input_file, language)
     if output_file is not None:
         if output_file.resolve() == input_file.resolve() or (api_key_file and
-                                                              output_file.resolve() == api_key_file.resolve()):
+                                                             output_file.resolve() == api_key_file.resolve()):
             raise click.BadParameter('Choose an output file distinct from the input and API key files.',
                                      param_hint='output_file')
         if output_file.is_file():
@@ -337,13 +349,15 @@ def detect(
         """Write or display a detection report."""
 
         if output_file is not None:
-            with click.open_file(output_file.absolute(), 'w', atomic=not output_file.exists() or output_file.is_file()) as stream:
+            with click.open_file(output_file.absolute(), 'w',
+                                 atomic=not output_file.exists() or output_file.is_file()) as stream:
                 stream.write(report)
         if render:
             click.echo(report, nl=False)
+
     if method == 'semstamp' and lsh:
         raise click.UsageError('--lsh cannot be combined with --method semstamp.')
-    unpaired = not lsh and pairing != 'overlapping' and method == 'contrastive' and len(spans) % 2 == 1
+    unpaired = not align and not lsh and pairing != 'overlapping' and method == 'contrastive' and len(spans) % 2 == 1
 
     if unpaired:
         spans.pop()
@@ -369,6 +383,15 @@ def detect(
             vectors = prepared
     except (OpenAIError, OSError, ValueError) as exc:
         raise click.ClickException(describe_api_error(exc)) from exc
+
+    if align:
+        statistics = detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
+                                    alignment_edits, alignment_resamples)
+        statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
+        if pairing == 'overlapping':
+            statistics.update(score_unit='adjacent pair')
+        output_report(render_detection(statistics))
+        return statistics
 
     if method == 'semstamp':
         partitions = semstamp.Partitions(dimensions, seed, semstamp_bits, semstamp_margin)
@@ -401,7 +424,6 @@ def detect(
     if len(scores) != observations:
         statistics['unavailable_score_count'] = observations - len(scores)
     output_report(render_detection(statistics))
-
 
     return statistics
 

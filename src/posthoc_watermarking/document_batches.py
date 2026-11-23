@@ -246,6 +246,9 @@ def checkpoint_signature(operation, source, output, options, documents):
     if not settings.get('lsh'):
         for key in ('lsh', 'lsh_bits', 'lsh_margin'):
             settings.pop(key, None)
+    if not settings.get('align'):
+        for key in ('align', 'alignment_edits', 'alignment_resamples'):
+            settings.pop(key, None)
     if settings.get('max_candidate_sets') == 1:
         settings.pop('max_candidate_sets')
     settings['endpoint'] = settings.get('endpoint') or os.environ.get('OPENAI_BASE_URL')
@@ -498,6 +501,13 @@ def validate_pairing(method, lsh, pairing):
         raise click.UsageError('--lsh requires overlapping contrastive pairs.')
 
 
+def validate_alignment(align, method, lsh):
+    """Check whether the requested watermark uses positional directions."""
+
+    if align and (lsh or method == 'semstamp'):
+        raise click.UsageError('--align requires a positional watermark (ordinary or contrastive without --lsh).')
+
+
 def run_collection(command: click.Command, source: Path, output: Path | None, options: dict) -> None:
     """Run or resume an embedding or detection collection."""
 
@@ -505,6 +515,7 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
     yes = options.pop('yes', False)
 
     validate_pairing(options.get('method'), options.get('lsh'), options.get('pairing'))
+    validate_alignment(options.get('align'), options.get('method'), options.get('lsh'))
 
     if options.get('batch') and output is None:
         raise click.UsageError('--batch requires an output file.')
