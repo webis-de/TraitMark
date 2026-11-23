@@ -79,6 +79,8 @@ def render_detection(statistics: dict) -> str:
             f'Penalized alignment score = {statistics["alignment_score"]:.6g}',
             f'Random comparison keys = {statistics["alignment_resamples"]}',
         ])
+        if 'alignment_gap_cost' in statistics:
+            lines.append(f'Gap cost = {statistics["alignment_gap_cost"]:.6g}')
         for field, label in (('alignment_fixed_p_value', 'Fixed path'), ('alignment_search_p_value', 'Edit search')):
             if (p_value := statistics.get(field)) is not None:
                 lines.append(f'{label} p-value before weighting = {p_value:.6g}')

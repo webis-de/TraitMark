@@ -250,7 +250,9 @@ def checkpoint_signature(operation, source, output, options, documents):
             settings.pop(key, None)
     drift = settings.pop('alignment_drift', DEFAULT_ALIGNMENT_DRIFT)
     if settings.get('align'):
-        settings['alignment_calibration'] = 'weighted-fixed-and-search-v1'
+        settings['alignment_calibration'] = ('weighted-fixed-and-search-contrast-gap-v2'
+                                             if settings.get('method') == 'contrastive'
+                                             else 'weighted-fixed-and-search-v1')
         if drift < settings.get('alignment_edits', 2):
             settings['alignment_drift'] = drift
     else:

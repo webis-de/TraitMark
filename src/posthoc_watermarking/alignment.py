@@ -17,13 +17,14 @@ import multiprocessing
 import random
 import signal
 from contextlib import nullcontext
+from statistics import fmean
 
 import numpy as np
 from numba import config, get_num_threads, set_num_threads
 
 from .detection import detection_statistics
 from .numba_kernels import band_scores, comparison_hits, parallel_comparison_hits, warm_alignment
-from .scoring import difference, grouped_scores, random_key_vector, score_vectors
+from .scoring import contrast_null_variance, difference, grouped_scores, random_key_vector, score_vectors
 
 
 FIXED_PATH_WEIGHT = .8
@@ -176,6 +177,10 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
         # embeddings. Position zero has no preceding sentence to pair with.
         valid = [None] + [difference(left, right) if left is not None and right is not None else None
                           for left, right in zip(vectors, vectors[1:])]
+        # Any adjacent pair may become eligible after an alignment shift.
+        variances = [contrast_null_variance(delta, dimensions) for delta in valid if delta is not None]
+        if variances:
+            gap_cost = math.sqrt(fmean(variances))
     else:
         valid = vectors
 
@@ -230,7 +235,8 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
         # Weighted Bonferroni keeps the combined false-positive rate at alpha.
         p_value = min(1., (fixed_p or 1.) / FIXED_PATH_WEIGHT, (search_p or 1.) / EDIT_SEARCH_WEIGHT)
         statistics.update(p_value=p_value, rejected=p_value <= alpha)
-    statistics.update(alignment_score=score, alignment_gaps=gaps, alignment_resamples=resamples,
+    statistics.update(alignment_score=score, alignment_gaps=gaps, alignment_gap_cost=gap_cost,
+                      alignment_resamples=resamples,
                       alignment_fixed_p_value=fixed_p, alignment_search_p_value=search_p,
                       alignment_fixed_z_score=fixed_statistics['z_score'])
     return statistics
