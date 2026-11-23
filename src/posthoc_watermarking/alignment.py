@@ -20,10 +20,15 @@ from contextlib import nullcontext
 from functools import partial
 
 from .detection import detection_statistics
-from .scoring import difference, grouped_scores, random_direction
+from .scoring import difference, grouped_scores, random_direction, score_vectors
 
 
-def best_path(scores, length, edits, gap_cost, sign, *, trace=False):
+FIXED_PATH_WEIGHT = .8
+EDIT_SEARCH_WEIGHT = .2
+DEFAULT_ALIGNMENT_DRIFT = 2
+
+
+def best_path(scores, length, edits, gap_cost, sign, *, drift, trace=False):
     """Maximize signed score minus gap costs over a band of the alignment grid."""
 
     # Each layer fixes the observed-text index. A state records the key index,
@@ -37,7 +42,11 @@ def best_path(scores, length, edits, gap_cost, sign, *, trace=False):
     for i in range(length + 1):
         following = {}
         for gaps in range(edits + 1):
-            for j in range(max((i - gaps) % 2, i - gaps), i + gaps + 1, 2):
+            radius = min(gaps, drift)
+            lower = max(0, i - radius)
+            # Each gap changes the offset by one, so j - i and gaps have the same parity.
+            first = lower + (i - gaps - lower) % 2
+            for j in range(first, i + radius + 1, 2):
                 for adjacent in (True, False):
                     state = (j, gaps, adjacent)
                     value = current.get(state)
@@ -59,8 +68,10 @@ def best_path(scores, length, edits, gap_cost, sign, *, trace=False):
                     if gaps < edits:
                         # Skip a key position (text deletion), or skip an observed
                         # position (text insertion), paying per gap.
-                        update(following, i + 1, (j, gaps + 1, False), value - gap_cost)
-                        update(current, i, (j + 1, gaps + 1, False), value - gap_cost)
+                        if j - i > -drift:
+                            update(following, i + 1, (j, gaps + 1, False), value - gap_cost)
+                        if j - i < drift:
+                            update(current, i, (j + 1, gaps + 1, False), value - gap_cost)
         current = following
 
     if parents is None:
@@ -75,11 +86,12 @@ def best_path(scores, length, edits, gap_cost, sign, *, trace=False):
     return best, (list(reversed(matches)), gaps)
 
 
-def search_alignment(key, *, valid, length, method, overlapping, dimensions, edits, gap_cost, one_sided, trace=False):
+def search_alignment(key, *, valid, length, method, overlapping, dimensions, edits, drift, gap_cost, one_sided,
+                     trace=False):
     """Find the best path under one key."""
 
     rng = random.Random(key)
-    directions = [random_direction(rng, dimensions) for _ in range(length + edits)]
+    directions = [random_direction(rng, dimensions) for _ in range(length + drift)]
     if method == 'contrastive':
         key_vectors = [None] + [difference(left, right)
                                 for left, right in zip(directions, directions[1:])]
@@ -89,7 +101,7 @@ def search_alignment(key, *, valid, length, method, overlapping, dimensions, edi
     for i, vector in enumerate(valid):
         if vector is None:
             continue
-        for j in range(max(0, i - edits), i + edits + 1):
+        for j in range(max(0, i - drift), i + drift + 1):
             direction = key_vectors[j]
             if direction is None or (method == 'contrastive' and not overlapping and j % 2 == 0):
                 continue
@@ -100,12 +112,14 @@ def search_alignment(key, *, valid, length, method, overlapping, dimensions, edi
 
     # The null keys receive exactly the same offset/gap/sign search as the
     # real key, so the empirical rank accounts for selecting the best path.
-    result = best_path(scores, length, edits, gap_cost, 1, trace=trace)
+    fixed_score = sum(scores.get((i, i, True), 0.) for i in range(length))
+    result = best_path(scores, length, edits, gap_cost, 1, drift=drift, trace=trace)
     if not one_sided:
-        negative = best_path(scores, length, edits, gap_cost, -1, trace=trace)
+        fixed_score = abs(fixed_score)
+        negative = best_path(scores, length, edits, gap_cost, -1, drift=drift, trace=trace)
         if negative[0] > result[0]:
             result = negative
-    return *result, directions
+    return *result, directions, fixed_score
 
 
 def scoring_workers(n_jobs, task_count):
@@ -119,15 +133,20 @@ def scoring_workers(n_jobs, task_count):
     )
 
 
-def count_exceedances(count, *, search, score):
+def count_exceedances(count, *, search, score, fixed_score):
     """Score a chunk of independent random comparison keys."""
 
     rng = random.SystemRandom()
-    return sum(search(rng.getrandbits(128))[0] >= score for _ in range(count))
+    fixed_hits = search_hits = 0
+    for _ in range(count):
+        comparison, _, _, fixed_comparison = search(rng.getrandbits(128))
+        fixed_hits += fixed_comparison >= fixed_score
+        search_hits += comparison >= score
+    return fixed_hits, search_hits
 
 
 def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided, edits, resamples, *,
-                   n_jobs=1):
+                   drift=DEFAULT_ALIGNMENT_DRIFT, n_jobs=1):
     """Calibrate the winning alignment against the same search with random keys."""
 
     length = len(vectors)
@@ -142,8 +161,9 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
         valid = vectors
 
     search = partial(search_alignment, valid=valid, length=length, method=method, overlapping=overlapping,
-                     dimensions=dimensions, edits=edits, gap_cost=gap_cost, one_sided=one_sided)
-    score, (matches, gaps), directions = search(seed, trace=True)
+                     dimensions=dimensions, edits=edits, drift=min(drift, edits), gap_cost=gap_cost,
+                     one_sided=one_sided)
+    score, (matches, gaps), directions, fixed_score = search(seed, trace=True)
     # Rebuild the chosen path for grouped_scores. Insert separators wherever a
     # contrastive pair was broken so its score cannot bridge an edit.
     aligned, aligned_directions, anchors = [], [], []
@@ -162,16 +182,35 @@ def detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
     observations, null_sd = grouped_scores(aligned, aligned_directions, anchors, method, dimensions)
 
     statistics = detection_statistics(observations, null_sd, method, seed, alpha, one_sided=one_sided)
-    if statistics['z_score'] is not None:
-        compare = partial(count_exceedances, search=search, score=score)
+    if method == 'contrastive' and not overlapping:
+        paired_length = length - length % 2
+        fixed_observations, fixed_sd = score_vectors(vectors[:paired_length], directions[:paired_length],
+                                                    method, dimensions)
+    else:
+        fixed_observations, fixed_sd = grouped_scores(vectors, directions[:length], range(length), method, dimensions)
+    fixed_statistics = detection_statistics(fixed_observations, fixed_sd, method, seed, alpha, one_sided=one_sided)
+    search_estimable = statistics['z_score'] is not None
+    fixed_estimable = fixed_statistics['z_score'] is not None
+    if not search_estimable and fixed_estimable:
+        statistics = fixed_statistics
+
+    fixed_p = search_p = None
+    if search_estimable or fixed_estimable:
+        compare = partial(count_exceedances, search=search, score=score, fixed_score=fixed_score)
         with scoring_workers(n_jobs, resamples) as workers:
             if workers is None:
-                exceedances = compare(resamples)
+                fixed_hits, search_hits = compare(resamples)
             else:
                 chunks = min(n_jobs, resamples)
                 size, extra = divmod(resamples, chunks)
-                exceedances = sum(workers.map(compare, [size + (i < extra) for i in range(chunks)]))
-        p_value = (1 + exceedances) / (1 + resamples)
+                counts = workers.map(compare, [size + (i < extra) for i in range(chunks)])
+                fixed_hits, search_hits = map(sum, zip(*counts, strict=True))
+        fixed_p = (1 + fixed_hits) / (1 + resamples) if fixed_estimable else None
+        search_p = (1 + search_hits) / (1 + resamples) if search_estimable else None
+        # Weighted Bonferroni keeps the combined false-positive rate at alpha.
+        p_value = min(1., (fixed_p or 1.) / FIXED_PATH_WEIGHT, (search_p or 1.) / EDIT_SEARCH_WEIGHT)
         statistics.update(p_value=p_value, rejected=p_value <= alpha)
-    statistics.update(alignment_score=score, alignment_gaps=gaps, alignment_resamples=resamples)
+    statistics.update(alignment_score=score, alignment_gaps=gaps, alignment_resamples=resamples,
+                      alignment_fixed_p_value=fixed_p, alignment_search_p_value=search_p,
+                      alignment_fixed_z_score=fixed_statistics['z_score'])
     return statistics

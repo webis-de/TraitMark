@@ -20,7 +20,7 @@ from pathlib import Path
 import click
 from openai import OpenAI, OpenAIError
 
-from .alignment import detect_aligned
+from .alignment import DEFAULT_ALIGNMENT_DRIFT, detect_aligned
 from .batch_tracking import cancel_current_batches
 from .bertscore import bertscore, bertscore_many
 from .detection import PreparedDetection, detection_statistics, render_detection
@@ -301,9 +301,11 @@ def embed(
 @main.command()
 @text_options
 @click.argument('output_file', required=False, type=click.Path(dir_okay=False, writable=True, path_type=Path))
-@click.option('--align', is_flag=True, help='Search for sentence insertions and deletions with random-key calibration.')
+@click.option('--align', is_flag=True, help='Combine fixed and edit-search alignment with random-key calibration.')
 @click.option('--alignment-edits', type=click.IntRange(min=1), default=2, show_default=True,
               help='Maximum total insertions and deletions with --align.')
+@click.option('--alignment-drift', type=click.IntRange(min=1), default=DEFAULT_ALIGNMENT_DRIFT, show_default=True,
+              help='Maximum offset in either direction between sentence and key positions with --align.')
 @click.option('--alignment-resamples', type=click.IntRange(min=1), default=999, show_default=True,
               help='Number of comparison keys with --align.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), show_default=True,
@@ -336,6 +338,7 @@ def detect(
         no_cache: bool = False,
         align: bool = False,
         alignment_edits: int = 2,
+        alignment_drift: int = DEFAULT_ALIGNMENT_DRIFT,
         alignment_resamples: int = 999,
         n_jobs: int = 1,
         defer_scoring: bool = False,
@@ -404,7 +407,7 @@ def detect(
 
     settings = dict(method=method, pairing=pairing, dimensions=dimensions, language=language,
                     embedding_model=embedding_model, seed=seed, alpha=alpha, one_sided=one_sided,
-                    unpaired=unpaired, align=align, alignment_edits=alignment_edits,
+                    unpaired=unpaired, align=align, alignment_edits=alignment_edits, alignment_drift=alignment_drift,
                     alignment_resamples=alignment_resamples, lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
                     semstamp_bits=semstamp_bits, semstamp_margin=semstamp_margin, sentence_count=sentence_count)
     if defer_scoring:
@@ -417,13 +420,13 @@ def detect(
 
 
 def score_detection(vectors, *, method, pairing, dimensions, language, embedding_model, seed, alpha, one_sided,
-                    unpaired, align, alignment_edits, alignment_resamples, lsh, lsh_bits, lsh_margin,
+                    unpaired, align, alignment_edits, alignment_drift, alignment_resamples, lsh, lsh_bits, lsh_margin,
                     semstamp_bits, semstamp_margin, sentence_count, n_jobs=1):
     """Score prepared detection embeddings without API calls or report writes."""
 
     if align:
         statistics = detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
-                                    alignment_edits, alignment_resamples, n_jobs=n_jobs)
+                                    alignment_edits, alignment_resamples, drift=alignment_drift, n_jobs=n_jobs)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
         if pairing == 'overlapping':
             statistics.update(score_unit='adjacent pair')

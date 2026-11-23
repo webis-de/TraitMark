@@ -125,8 +125,11 @@ output path do not create a checkpoint for resuming. A file output contains CSV 
 input, an existing output directory receives individual reports, while a new or existing file receives CSV.
 
 Use `--align` with `detect` or `detect-many` to recover positional watermarks after sentence insertions or
-deletions. The search defaults to two total edits and 999 random comparison keys. The reported p-value accounts
-for the alignment search. Use the same seed, method, and pairing as when embedding.
+deletions. The search defaults to two total edits, a maximum offset of two sentences, and 999 random comparison keys.
+Use `--alignment-edits 6 --alignment-drift 2` to allow six edits while keeping the alignment within two sentences
+of the original key positions. The reported p-value combines
+a fixed path and an edit search, with 80% of the significance budget assigned to the fixed path. Use the same seed,
+method, and pairing as when embedding.
 
 Directories are searched recursively for `.txt` files, preserving relative paths in the output directory. JSONL
 input requires unique IDs and one text per record. Watermarked JSONL output uses the same format.
