@@ -62,10 +62,19 @@ def render_detection(statistics: dict) -> str:
         lines.insert(1, f'Seed synchronization = LSH ({statistics['lsh_bits']} bits, '
                         f'margin = {statistics['lsh_margin']:g})')
     alternative = 'Two-sided' if statistics.get('two_sided', True) else 'One-sided'
-    if statistics['p_value'] is not None:
+    aligned = 'alignment_resamples' in statistics
+    if aligned:
         lines.extend([
-            f'Z-score = {statistics['z_score']:+.6f}',
-            f'{alternative} p-value (normal approximation) = {statistics['p_value']:.6g}',
+            f'Alignment gaps = {statistics["alignment_gaps"]}',
+            f'Penalized alignment score = {statistics["alignment_score"]:.6g}',
+            f'Random comparison keys = {statistics["alignment_resamples"]}',
+        ])
+    if statistics['p_value'] is not None:
+        calibration = 'random-key calibration' if aligned else 'normal approximation'
+        z_label = 'Z-score of selected alignment' if aligned else 'Z-score'
+        lines.extend([
+            f'{z_label} = {statistics['z_score']:+.6f}',
+            f'{alternative} p-value ({calibration}) = {statistics['p_value']:.6g}',
             f'Reject the null hypothesis = {'yes' if statistics['rejected'] else 'no'}',
         ])
     else:

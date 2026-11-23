@@ -103,6 +103,34 @@ class CollectionBatchTests(unittest.TestCase):
         with scores.open() as stream:
             self.assertEqual([row['id'] for row in csv.DictReader(stream)], ['first', 'second'])
 
+    def test_aligned_batch_recovers_pairing_after_prefix_deletion(self):
+        """Send all remaining sentences to the detector and recover the original key positions."""
+
+        import random
+
+        from posthoc_watermarking.scoring import difference, random_direction, unit
+
+        rng = random.Random(42)
+        directions = [random_direction(rng, 128) for _ in range(8)]
+        vectors = []
+        for left, right in zip(directions[::2], directions[1::2], strict=True):
+            vector = unit(difference(left, right))
+            vectors.extend((vector, tuple(-value for value in vector)))
+        self.source.write_text(json.dumps({'id': 'one', 'text': 'One. Two. Three. Four. Five. Six. Seven.'}) + '\n')
+        output = self.root / 'scores.csv'
+        with patch.object(collection_batch, 'api_client', return_value=nullcontext(None)), \
+                patch.object(collection_batch, 'embed_vectors', return_value=vectors[1:]) as embed:
+            result = self.runner.invoke(cli.main, ['detect-many', str(self.source), str(output), '--batch',
+                                                  '--align', '--alignment-edits', '1', '--alignment-resamples', '9'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(len(embed.call_args.args[1]), 7)
+        with output.open() as stream:
+            row = next(csv.DictReader(stream))
+        self.assertEqual(row['count'], '3')
+        self.assertEqual(row['alignment_gaps'], '1')
+        self.assertEqual(row['unpaired_sentence_excluded'], 'False')
+        self.assertGreaterEqual(float(row['p_value']), .1)
+
     def test_overlapping_batch_keeps_odd_final_sentence(self):
         """Check that overlapping batch keeps odd final sentence."""
 

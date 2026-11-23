@@ -124,6 +124,10 @@ Omit the output path from `detect-many` to print the reports and summary without
 output path do not create a checkpoint for resuming. A file output contains CSV detection statistics. For directory
 input, an existing output directory receives individual reports, while a new or existing file receives CSV.
 
+Use `--align` with `detect` or `detect-many` to recover positional watermarks after sentence insertions or
+deletions. The search defaults to two total edits and 999 random comparison keys. The reported p-value accounts
+for the alignment search. Use the same seed, method, and pairing as when embedding.
+
 Directories are searched recursively for `.txt` files, preserving relative paths in the output directory. JSONL
 input requires unique IDs and one text per record. Watermarked JSONL output uses the same format.
 
