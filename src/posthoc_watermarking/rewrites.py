@@ -92,7 +92,7 @@ def choose_rewrites(
         choices = []
         for sign in (1, -1):
             # One sign for the whole document: each branch filters its own candidate copies.
-            branch = [Sentence(item.original, list(item.candidates), tuple(sign * value for value in item.direction))
+            branch = [Sentence(item.original, list(item.candidates), tuple(sign * value for value in item.key_vector))
                       if item is not None else None for item in embedded]
             rendered, selection = choose_rewrites(
                 text, spans, branch, [list(items) for items in paraphrases], method, dimensions, language,
@@ -330,7 +330,7 @@ def align_candidates(sentences, paraphrases, vectors, key_vectors):
 
     embedded = []
     remaining_vectors = iter(vectors)
-    for index, (alternatives, direction) in enumerate(zip(paraphrases, key_vectors, strict=True)):
+    for index, (alternatives, key_vector) in enumerate(zip(paraphrases, key_vectors, strict=True)):
         original = next(remaining_vectors)
         valid = [(candidate, vector) for candidate, vector in zip(
             alternatives, islice(remaining_vectors, len(alternatives)), strict=True
@@ -343,6 +343,6 @@ def align_candidates(sentences, paraphrases, vectors, key_vectors):
         if not valid:
             valid = [(sentences[index], original)]
         paraphrases[index] = [candidate for candidate, _ in valid]
-        embedded.append(Sentence(original, [vector for _, vector in valid], direction))
+        embedded.append(Sentence(original, [vector for _, vector in valid], key_vector))
 
     return embedded

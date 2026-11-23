@@ -345,7 +345,7 @@ class CliTests(unittest.TestCase):
         vectors = [(0, 1), (0, 1), (0, 1), (1, 0), *[(-1, 0)] * 9]
         with patch.object(c, 'api_client', return_value=nullcontext(client)), \
              patch.object(c, 'embed_vectors', return_value=vectors) as embeddings, \
-             patch.object(c, 'random_direction', return_value=(1, 0)):
+             patch.object(c, 'random_key_vector', return_value=(1, 0)):
             result = self.invoke('embed', '--method', 'ordinary', '-c', '10', '-j', '1')
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(self.output.read_text(), 'The cat sleeps. The dog naps.')

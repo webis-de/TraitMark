@@ -29,7 +29,7 @@ class _Beam:
     vectors: tuple
     anchor: int | None
     next_anchor: int | None
-    direction: tuple | None
+    key_vector: tuple | None
     total: float
     coefficients: dict
     squared_norm: float
@@ -67,7 +67,7 @@ class SemanticLSH:
             raise ValueError('Invalid LSH dimensions, bit count, or margin.')
         self.seed, self.dimensions, self.bits, self.margin = seed, dimensions, bits, margin
         self.planes = hyperplanes(dimensions, bits)
-        self._directions = {}
+        self._key_vectors = {}
 
     def projections(self, vector):
         """Project an embedding onto the LSH hyperplanes."""
@@ -87,16 +87,16 @@ class SemanticLSH:
 
         return min(abs(value) for value in self.projections(vector)) >= self.margin
 
-    def direction(self, anchor: int | None):
+    def key_vector(self, anchor: int | None):
         """Derive the key vector for an LSH anchor."""
 
-        if anchor not in self._directions:
+        if anchor not in self._key_vectors:
             label = 'start' if anchor is None else str(anchor)
             message = f'posthoc-watermarking:lsh-direction:v1:{self.dimensions}:{self.bits}:{label}'.encode()
             digest = hmac.new(str(self.seed).encode(), message, hashlib.sha256).digest()
             rng = random.Random(int.from_bytes(digest, 'big'))
-            self._directions[anchor] = normalized([rng.gauss(0, 1) for _ in range(self.dimensions)])
-        return self._directions[anchor]
+            self._key_vectors[anchor] = normalized([rng.gauss(0, 1) for _ in range(self.dimensions)])
+        return self._key_vectors[anchor]
 
     def chain(self, vectors):
         """Derive anchors and key vectors for a sequence of embeddings."""
@@ -104,13 +104,13 @@ class SemanticLSH:
         if not vectors:
             return [], []
         anchors = [None]
-        directions = [self.direction(None)]
+        key_vectors = [self.key_vector(None)]
         for vector in vectors[:-1]:
             # An unavailable predecessor is a gap, while a real start uses the start key.
             anchor = self.signature(vector) if vector is not None else None
             anchors.append(anchor)
-            directions.append(self.direction(anchor) if anchor is not None else None)
-        return anchors, directions
+            key_vectors.append(self.key_vector(anchor) if anchor is not None else None)
+        return anchors, key_vectors
 
     def score(self, vectors, method: str):
         '''Return local scores and an SD accounting for their shared randomness.
@@ -120,20 +120,20 @@ class SemanticLSH:
         coefficients for each hash before computing variance to account for collisions and overlapping edges.
         '''
 
-        anchors, directions = self.chain(vectors)
-        return grouped_scores(vectors, directions, anchors, method, self.dimensions)
+        anchors, key_vectors = self.chain(vectors)
+        return grouped_scores(vectors, key_vectors, anchors, method, self.dimensions)
 
     def _greedy_select(self, originals, candidates, method: str, sign: int):
         """Select LSH candidates greedily."""
 
         chosen, indexes = [], []
-        previous_direction = None
+        previous_key_vector = None
         fallback = 0
         for original, alternatives in zip(originals, candidates, strict=True):
             anchor = self.signature(chosen[-1]) if chosen else None
-            direction = self.direction(anchor)
-            objective = direction if method == 'ordinary' or not chosen else tuple(
-                a - b for a, b in zip(direction, previous_direction, strict=True))
+            key_vector = self.key_vector(anchor)
+            objective = key_vector if method == 'ordinary' or not chosen else tuple(
+                a - b for a, b in zip(key_vector, previous_key_vector, strict=True))
             stable = [i for i, vector in enumerate(alternatives) if self.stable(vector)]
 
             if stable:
@@ -144,7 +144,7 @@ class SemanticLSH:
                 fallback += 1
             indexes.append(index)
             chosen.append(vector)
-            previous_direction = direction
+            previous_key_vector = key_vector
         return indexes, chosen, fallback
 
     def select(self, originals, candidates, method: str, sign: int, beams: int = 16):
@@ -169,7 +169,7 @@ class SemanticLSH:
             if not path.squared_norm:
                 # No contrastive edge exists for the first sentence yet.
                 if method == 'contrastive' and len(path.indexes) == 1:
-                    return sign * math.sumprod(path.vectors[-1], path.direction)
+                    return sign * math.sumprod(path.vectors[-1], path.key_vector)
                 return -math.inf
             return sign * path.total / math.sqrt(path.squared_norm / self.dimensions)
 
@@ -182,18 +182,18 @@ class SemanticLSH:
             expanded = []
             for path in paths:
                 anchor = path.next_anchor
-                direction = self.direction(anchor)
+                key_vector = self.key_vector(anchor)
 
                 for index, vector, next_anchor in pool:
                     total = path.total
                     updates = []
                     if method == 'ordinary':
-                        total += math.sumprod(vector, direction)
+                        total += math.sumprod(vector, key_vector)
                         updates = [(anchor, vector)]
                     elif path.vectors and path.anchor != anchor:
                         delta = tuple(a - b for a, b in zip(path.vectors[-1], vector, strict=True))
                         total += math.sumprod(delta, tuple(a - b for a, b in
-                                                           zip(path.direction, direction, strict=True)))
+                                                           zip(path.key_vector, key_vector, strict=True)))
                         updates = [(path.anchor, delta), (anchor, tuple(-value for value in delta))]
                     coefficients = path.coefficients.copy()
                     squared_norm = path.squared_norm
@@ -204,7 +204,7 @@ class SemanticLSH:
                         squared_norm += math.sumprod(new, new) - math.sumprod(old, old)
                         coefficients[key] = new
                     expanded.append(_Beam((*path.indexes, index), (*path.vectors, vector), anchor,
-                                          next_anchor, direction, total, coefficients, max(0., squared_norm)))
+                                          next_anchor, key_vector, total, coefficients, max(0., squared_norm)))
             paths = nlargest(beams, expanded, key=rank)
 
         def strength(choice):

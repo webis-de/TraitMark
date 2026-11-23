@@ -31,7 +31,7 @@ from .paraphrasing import generate_paraphrases
 from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, describe_api_error, embed_vectors, \
     read_api_key
 from .rewrites import align_candidates, choose_lsh_rewrites, choose_rewrites, read_sentences, replenish_candidates
-from .scoring import grouped_scores, random_direction, score_vectors
+from .scoring import grouped_scores, random_key_vector, score_vectors
 from . import semstamp
 
 
@@ -137,7 +137,7 @@ def load_candidates(
     ]
     vectors = embed_vectors(client, texts, embedding_model, dimensions, batch=batch)
     rng = random.Random(seed)
-    key_vectors = ((0.,) * dimensions if lsh else random_direction(rng, dimensions) for _ in sentences)
+    key_vectors = ((0.,) * dimensions if lsh else random_key_vector(rng, dimensions) for _ in sentences)
     embedded = align_candidates(sentences, paraphrases, vectors, key_vectors)
 
     if max_candidate_sets > 1:
@@ -443,12 +443,12 @@ def score_detection(vectors, *, method, pairing, dimensions, language, embedding
         scores, null_sd = SemanticLSH(seed, dimensions, lsh_bits, lsh_margin).score(vectors, method)
     else:
         rng = random.Random(seed)
-        directions = (random_direction(rng, dimensions) for _ in range(sentence_count))
+        key_vectors = (random_key_vector(rng, dimensions) for _ in range(sentence_count))
         if pairing == 'overlapping' and method == 'contrastive':
-            directions = list(directions)
-            scores, null_sd = grouped_scores(vectors, directions, list(range(len(vectors))), method, dimensions)
+            key_vectors = list(key_vectors)
+            scores, null_sd = grouped_scores(vectors, key_vectors, list(range(len(vectors))), method, dimensions)
         else:
-            scores, null_sd = score_vectors(vectors, directions, method, dimensions)
+            scores, null_sd = score_vectors(vectors, key_vectors, method, dimensions)
 
     statistics = detection_statistics(scores, null_sd, method, seed, alpha, unpaired, one_sided=one_sided)
     statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)

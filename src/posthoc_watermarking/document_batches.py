@@ -581,7 +581,7 @@ def validate_pairing(method, lsh, pairing):
 
 
 def validate_alignment(align, method, lsh):
-    """Check whether the requested watermark uses positional directions."""
+    """Check whether the requested watermark uses positional key vectors."""
 
     if align and (lsh or method == 'semstamp'):
         raise click.UsageError('--align requires a positional watermark (ordinary or contrastive without --lsh).')

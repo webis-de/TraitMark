@@ -31,7 +31,7 @@ type Vector = Sequence[float]
 class Sentence:
     original: Vector
     candidates: list[Vector]
-    direction: Vector
+    key_vector: Vector
 
 
 def unit(vector: Vector) -> Vector:
@@ -49,7 +49,7 @@ def difference(left: Vector, right: Vector) -> Vector:
     return tuple(a - b for a, b in zip(left, right, strict=True))
 
 
-def random_direction(rng: random.Random, dimensions: int) -> Vector:
+def random_key_vector(rng: random.Random, dimensions: int) -> Vector:
     """Generate a random unit key vector."""
 
     return unit([rng.gauss(0, 1) for _ in range(dimensions)])
@@ -80,22 +80,22 @@ def select_ordinary(sentences: list[Sentence], dimensions: int) -> Selection:
     original_scores = []
     rewritten_scores = []
     for sentence in sentences:
-        scores = [math.sumprod(vector, sentence.direction) for vector in sentence.candidates]
+        scores = [math.sumprod(vector, sentence.key_vector) for vector in sentence.candidates]
         selected = max(range(len(scores)), key=scores.__getitem__)
         indexes.append(selected)
-        original_scores.append(math.sumprod(sentence.original, sentence.direction))
+        original_scores.append(math.sumprod(sentence.original, sentence.key_vector))
         rewritten_scores.append(scores[selected])
     null_sd = 1 / math.sqrt(dimensions)
     return Selection('Sentence / ordinary', indexes, original_scores, rewritten_scores, null_sd, null_sd)
 
 
 def contrast_pair_score(
-        first: Vector, second: Vector, direction: Vector, dimensions: int,
+        first: Vector, second: Vector, contrast_vector: Vector, dimensions: int,
 ) -> tuple[float, float]:
     """Score a sentence pair and compute its null variance."""
 
     delta = difference(first, second)
-    return math.sumprod(delta, direction), contrast_null_variance(delta, dimensions)
+    return math.sumprod(delta, contrast_vector), contrast_null_variance(delta, dimensions)
 
 
 def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 1) -> Selection:
@@ -106,18 +106,18 @@ def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 
     indexes, original_scores, rewritten_scores = [], [], []
     null_variances, rewrite_null_variances = [], []
     for first, second in batched(sentences, 2):
-        direction = difference(first.direction, second.direction)
+        contrast_vector = difference(first.key_vector, second.key_vector)
         # The pair objective adds the first projection and subtracts the second.
         best_first = max(range(len(first.candidates)),
-                         key=lambda i: math.sumprod(first.candidates[i], direction))
+                         key=lambda i: math.sumprod(first.candidates[i], contrast_vector))
         best_second = min(range(len(second.candidates)),
-                          key=lambda i: math.sumprod(second.candidates[i], direction))
+                          key=lambda i: math.sumprod(second.candidates[i], contrast_vector))
         indexes.extend((best_first, best_second))
-        score, variance = contrast_pair_score(first.original, second.original, direction, dimensions)
+        score, variance = contrast_pair_score(first.original, second.original, contrast_vector, dimensions)
         original_scores.append(score)
         null_variances.append(variance)
         score, variance = contrast_pair_score(first.candidates[best_first], second.candidates[best_second],
-                                              direction, dimensions)
+                                              contrast_vector, dimensions)
         rewritten_scores.append(score)
         rewrite_null_variances.append(variance)
     null_sd = math.sqrt(fmean(null_variances)) if null_variances else 0.
@@ -130,8 +130,8 @@ def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 
     best = disjoint_indexes(*pack_candidates(sentences, dimensions), beams).tolist()
     scores, variances = [], []
     for (first, second), (a, b) in zip(batched(sentences, 2), batched(best, 2), strict=True):
-        direction = difference(first.direction, second.direction)
-        score, variance = contrast_pair_score(first.candidates[a], second.candidates[b], direction, dimensions)
+        contrast_vector = difference(first.key_vector, second.key_vector)
+        score, variance = contrast_pair_score(first.candidates[a], second.candidates[b], contrast_vector, dimensions)
         scores.append(score)
         variances.append(variance)
     # Pruning is approximate. Compare against the raw-score optimum using the
@@ -156,17 +156,17 @@ def pack_candidates(sentences, dimensions):
     for i, item in enumerate(sentences):
         if item is not None:
             candidates[i, :counts[i]] = item.candidates
-            keys[i] = item.direction
+            keys[i] = item.key_vector
     return candidates, counts, keys
 
 
-def score_vectors(vectors, directions, method, dimensions):
+def score_vectors(vectors, key_vectors, method, dimensions):
     """Score embeddings against their key vectors."""
 
     if method == 'ordinary':
         scores = [
-            math.sumprod(vector, direction)
-            for vector, direction in zip(vectors, directions, strict=True)
+            math.sumprod(vector, key_vector)
+            for vector, key_vector in zip(vectors, key_vectors, strict=True)
             if vector is not None
         ]
         null_sd = 1 / math.sqrt(dimensions)
@@ -174,7 +174,7 @@ def score_vectors(vectors, directions, method, dimensions):
         scores = []
         null_variances = []
         for (first, second), (r_first, r_second) in zip(
-                batched(vectors, 2), batched(directions, 2), strict=True
+                batched(vectors, 2), batched(key_vectors, 2), strict=True
         ):
             if first is None or second is None:
                 continue
@@ -185,28 +185,28 @@ def score_vectors(vectors, directions, method, dimensions):
     return scores, null_sd
 
 
-def grouped_scores(vectors, directions, anchors, method, dimensions):
+def grouped_scores(vectors, key_vectors, anchors, method, dimensions):
     """Score sentences or overlapping pairs, grouping contributions by key vector."""
 
     coefficients = defaultdict(lambda: [0.] * dimensions)
     scores = []
     if method == 'ordinary':
-        observations = ((vector, direction, ((anchor, vector),))
-                        for vector, direction, anchor in zip(vectors, directions, anchors, strict=True)
-                        if vector is not None and direction is not None)
+        observations = ((vector, key_vector, ((anchor, vector),))
+                        for vector, key_vector, anchor in zip(vectors, key_vectors, anchors, strict=True)
+                        if vector is not None and key_vector is not None)
     else:
         def pairs():
             """Yield valid adjacent-pair scores and key contributions."""
 
             for i in range(1, len(vectors)):
-                if any(value is None for value in (vectors[i - 1], vectors[i], directions[i - 1], directions[i])):
+                if any(value is None for value in (vectors[i - 1], vectors[i], key_vectors[i - 1], key_vectors[i])):
                     continue
                 delta = difference(vectors[i - 1], vectors[i])
-                direction = difference(directions[i - 1], directions[i])
-                yield delta, direction, ((anchors[i - 1], delta), (anchors[i], tuple(-x for x in delta)))
+                contrast_vector = difference(key_vectors[i - 1], key_vectors[i])
+                yield delta, contrast_vector, ((anchors[i - 1], delta), (anchors[i], tuple(-x for x in delta)))
         observations = pairs()
-    for vector, direction, contributions in observations:
-        scores.append(math.sumprod(vector, direction))
+    for vector, scoring_vector, contributions in observations:
+        scores.append(math.sumprod(vector, scoring_vector))
         for anchor, contribution in contributions:
             for i, value in enumerate(contribution):
                 coefficients[anchor][i] += value
@@ -223,12 +223,12 @@ def select_overlapping(sentences, dimensions, beams):
         raise ValueError('Beam count must be positive.')
     if any(item is not None and not item.candidates for item in sentences):
         raise ValueError('Each sentence must have at least one candidate.')
-    directions = [item.direction if item is not None else None for item in sentences]
+    key_vectors = [item.key_vector if item is not None else None for item in sentences]
     anchors = list(range(len(sentences)))
     indexes = overlapping_indexes(*pack_candidates(sentences, dimensions), beams).tolist()
     vectors = [item.candidates[index] if item is not None else None
                for item, index in zip(sentences, indexes, strict=True)]
     originals = [item.original if item is not None else None for item in sentences]
-    original_scores, original_sd = grouped_scores(originals, directions, anchors, 'contrastive', dimensions)
-    scores, sd = grouped_scores(vectors, directions, anchors, 'contrastive', dimensions)
+    original_scores, original_sd = grouped_scores(originals, key_vectors, anchors, 'contrastive', dimensions)
+    scores, sd = grouped_scores(vectors, key_vectors, anchors, 'contrastive', dimensions)
     return Selection('Adjacent pairs / contrastive', indexes, original_scores, scores, original_sd, sd)

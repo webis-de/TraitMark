@@ -31,11 +31,11 @@ class ScoringTests(unittest.TestCase):
         """Check that overlapping scores group shared key vectors."""
 
         vectors = [(1., 0.), (0., 1.), (-1., 0.)]
-        directions = [(1., 0.), (0., 1.), (1., 0.)]
-        scores, sd = scoring.grouped_scores(vectors, directions, [0, 1, 2], 'contrastive', 2)
+        key_vectors = [(1., 0.), (0., 1.), (1., 0.)]
+        scores, sd = scoring.grouped_scores(vectors, key_vectors, [0, 1, 2], 'contrastive', 2)
         self.assertEqual(scores, [2., 0.])
         self.assertAlmostEqual(sd, math.sqrt(2))
-        scores, sd = scoring.grouped_scores([vectors[0], None, vectors[2]], directions, [0, 1, 2],
+        scores, sd = scoring.grouped_scores([vectors[0], None, vectors[2]], key_vectors, [0, 1, 2],
                                             'contrastive', 2)
         self.assertEqual((scores, sd), ([], 0.))
 
@@ -49,10 +49,10 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(scoring.difference([3, 2], [1, 4]), (2, -2))
         with self.assertRaises(ValueError):
             scoring.difference([1], [1, 2])
-        direction = scoring.random_direction(random.Random(42), 128)
-        self.assertAlmostEqual(math.hypot(*direction), 1)
-        self.assertEqual(direction, scoring.random_direction(random.Random(42), 128))
-        self.assertNotEqual(direction, scoring.random_direction(random.Random(43), 128))
+        key_vector = scoring.random_key_vector(random.Random(42), 128)
+        self.assertAlmostEqual(math.hypot(*key_vector), 1)
+        self.assertEqual(key_vector, scoring.random_key_vector(random.Random(42), 128))
+        self.assertNotEqual(key_vector, scoring.random_key_vector(random.Random(43), 128))
         self.assertEqual(scoring.contrast_null_variance([3, 4], 10), 5)
 
     def test_ordinary_selection(self):
@@ -77,7 +77,7 @@ class ScoringTests(unittest.TestCase):
 
             a, b = pair
             return sum((x-y)*(r-s) for x,y,r,s in zip(
-                first.candidates[a], second.candidates[b], first.direction, second.direction))
+                first.candidates[a], second.candidates[b], first.key_vector, second.key_vector))
         expected = max(itertools.product(range(3), repeat=2), key=score)
         self.assertEqual(result.indexes, list(expected))
         self.assertAlmostEqual(result.rewritten_scores[0], score(expected))
