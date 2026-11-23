@@ -7,9 +7,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from click.testing import CliRunner
+from openai import OpenAI
 
 from posthoc_watermarking import cli, collection_batch
 from posthoc_watermarking import document_batches
+from posthoc_watermarking import provider
 
 
 class CollectionBatchTests(unittest.TestCase):
@@ -23,6 +25,42 @@ class CollectionBatchTests(unittest.TestCase):
         self.source.write_text(''.join(json.dumps({'id': key, 'text': text}) + '\n' for key, text in [
             ('first', 'First. Second.'), ('second', 'Third. Fourth.')]))
         self.runner = CliRunner()
+
+    def test_batch_detection_caches_partial_hits(self):
+        """Collection batches reuse cached embeddings and submit only misses."""
+
+        output = self.root / 'scores.csv'
+        args = ['detect-many', str(self.source), str(output), '--batch', '--method', 'ordinary', '-d', '2']
+        requested = []
+
+        def batches(client, endpoint, stage, requests, parse, **kwargs):
+            results = []
+            for request in requests:
+                texts = list(request.body['input'])
+                requested.extend(texts)
+                body = {'data': [{'index': i, 'embedding': [1., 0.]} for i in range(len(texts))]}
+                results.append(parse(body, len(texts)))
+            return results
+
+        def client(*args):
+            return OpenAI(api_key='test', base_url='https://example.invalid/v1')
+
+        with self.runner.isolated_filesystem(temp_dir=self.root), \
+                patch.object(collection_batch, 'api_client', side_effect=client), \
+                patch.object(provider, 'run_batches', side_effect=batches):
+            first = self.runner.invoke(cli.main, args)
+            self.assertEqual(first.exit_code, 0, repr(first.exception))
+            self.assertEqual(requested, ['First.', 'Second.', 'Third.', 'Fourth.'])
+            self.assertTrue(Path('embedding-cache.sqlite').is_file())
+            requested.clear()
+            self.source.write_text(json.dumps({'id': 'first', 'text': 'First. New.'}) + '\n')
+            second = self.runner.invoke(cli.main, args + ['-y'])
+            self.assertEqual(second.exit_code, 0, repr(second.exception))
+            self.assertEqual(requested, ['New.'])
+            requested.clear()
+            third = self.runner.invoke(cli.main, args + ['-y', '--no-cache'])
+            self.assertEqual(third.exit_code, 0, repr(third.exception))
+            self.assertEqual(requested, ['First.', 'New.'])
 
     def test_embed_and_detect_batch_combine_documents(self):
         """Check that embed and detect batch combine documents."""

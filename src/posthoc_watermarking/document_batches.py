@@ -242,7 +242,7 @@ def checkpoint_signature(operation, source, output, options, documents):
     """Match resumable work by content and settings without storing credentials."""
 
     settings = {key: value for key, value in options.items()
-                if key not in {'api_key_file', 'n_jobs', 'batch', 'cancel'}}
+                if key not in {'api_key_file', 'n_jobs', 'batch', 'cancel', 'no_cache'}}
     if not settings.get('lsh'):
         for key in ('lsh', 'lsh_bits', 'lsh_margin'):
             settings.pop(key, None)
