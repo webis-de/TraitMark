@@ -34,7 +34,20 @@ def warm_alignment():
 
 @njit(cache=True, nogil=True)
 def band_scores(vectors, present, keys, scores, drift, contrastive, overlapping):
-    """Fill the match scores for offsets in the alignment band."""
+    """Fill the match scores for offsets in the alignment band.
+
+    :param vectors: Observed vectors, shape (length, dimensions).
+                    Contrastive scoring expects differences of adjacent embeddings.
+    :param present: Boolean mask identifying available observed vectors.
+    :param keys: Unit key vectors, shape (length + drift, dimensions).
+    :param scores: Output array of shape (length, 2 * drift + 1), overwritten in place.
+                   Column offset + drift represents that key offset.
+    :param drift: Maximum absolute offset from the observed position.
+    :param contrastive: Score adjacent differences of key vectors.
+    :param overlapping: Include every adjacent pair when contrastive is true.
+
+    :return: Sum of scores at zero offset.
+    """
 
     length, dimensions = vectors.shape
     scores.fill(0.)
@@ -59,7 +72,19 @@ def band_scores(vectors, present, keys, scores, drift, contrastive, overlapping)
 
 @njit(cache=True, nogil=True)
 def best_band_score(scores, work, edits, drift, gap_cost, sign, contrastive):
-    """Score a path using rolling rows indexed by gap count, offset, and adjacency."""
+    """Score the best path using rolling dynamic programming rows.
+
+    :param scores: Match scores, shape (length, 2 * drift + 1).
+    :param work: Scratch array of shape (2, edits + 1, 2 * drift + 1, 2),
+                 overwritten in place. The last axis records match adjacency.
+    :param edits: Maximum number of insertions and deletions.
+    :param drift: Maximum absolute offset between text and key positions.
+    :param gap_cost: Penalty per insertion or deletion.
+    :param sign: Score direction, either 1 or -1.
+    :param contrastive: Require adjacent matches to score a pair.
+
+    :return: Maximum signed score after subtracting gap penalties.
+    """
 
     current, following = work[0], work[1]
     current.fill(-math.inf)
@@ -89,9 +114,26 @@ def best_band_score(scores, work, edits, drift, gap_cost, sign, contrastive):
 
 
 @njit(cache=True, nogil=True)
-def comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive, overlapping, one_sided,
-                    observed, fixed_observed):
-    """Normalize and score a block of independent Gaussian comparison keys."""
+def comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive, overlapping, one_sided, observed,
+                    fixed_observed):
+    """Normalize and score a block of independent Gaussian comparison keys.
+
+    :param vectors: Observed vectors, shape (length, dimensions).
+    :param present: Boolean mask identifying available observed vectors.
+    :param keys: Gaussian samples, shape (samples, length + drift, dimensions).
+                 Each direction is normalized in place and must have nonzero norm.
+    :param edits: Maximum number of insertions and deletions.
+    :param drift: Maximum absolute offset between text and key positions.
+    :param gap_cost: Penalty per insertion or deletion.
+    :param contrastive: Score adjacent differences instead of individual vectors.
+    :param overlapping: Include every adjacent pair when contrastive is true.
+    :param one_sided: Search only the positive score direction.
+    :param observed: Real key's best penalized alignment score.
+    :param fixed_observed: Real key's fixed-path score, absolute if two-sided.
+
+    :return: Counts of comparison keys whose fixed-path and searched scores,
+             respectively, are at least as large as the observed scores.
+    """
 
     band = np.empty((len(vectors), 2 * drift + 1))
     work = np.empty((2, edits + 1, 2 * drift + 1, 2))
@@ -117,7 +159,25 @@ def comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive,
 @njit(cache=True, nogil=True, parallel=True)
 def parallel_comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive, overlapping, one_sided,
                              observed, fixed_observed, workers):
-    """Score disjoint blocks of keys with independent scratch space."""
+    """Score disjoint blocks of keys with independent scratch space.
+
+    :param vectors: Observed vectors, shape (length, dimensions).
+    :param present: Boolean mask identifying available observed vectors.
+    :param keys: Gaussian samples, shape (samples, length + drift, dimensions),
+                 normalized in place. Every direction must have nonzero norm.
+    :param edits: Maximum number of insertions and deletions.
+    :param drift: Maximum absolute offset between text and key positions.
+    :param gap_cost: Penalty per insertion or deletion.
+    :param contrastive: Score adjacent differences instead of individual vectors.
+    :param overlapping: Include every adjacent pair when contrastive is true.
+    :param one_sided: Search only the positive score direction.
+    :param observed: Real key's best penalized alignment score.
+    :param fixed_observed: Real key's fixed-path score, absolute if two-sided.
+    :param workers: Number of disjoint blocks to distribute across Numba threads.
+
+    :return: Counts of comparison keys whose fixed-path and searched scores, respectively,
+             are at least as large as the observed scores.
+    """
 
     fixed_hits = search_hits = 0
     for worker in prange(workers):
@@ -132,7 +192,14 @@ def parallel_comparison_hits(vectors, present, keys, edits, drift, gap_cost, con
 
 @njit(inline='always')
 def beam_slot(states, filled, rank):
-    """Find the insertion point after any ties."""
+    """Find the insertion point after any ties.
+
+    :param states: Beam states sorted by descending rank in column zero.
+    :param filled: Number of populated rows in states.
+    :param rank: Rank to insert.
+
+    :return: Zero-based insertion index, after existing equal ranks.
+    """
 
     slot = filled
     while slot > 0 and rank > states[slot - 1, 0]:
@@ -142,7 +209,16 @@ def beam_slot(states, filled, rank):
 
 @njit(cache=True, nogil=True)
 def disjoint_indexes(candidates, counts, directions, beams):
-    """Find the best beam using sums of disjoint pair scores and variances."""
+    """Find the best beam using sums of disjoint pair scores and variances.
+
+    :param candidates: Candidate vectors, shape (sentences, max candidates, dimensions).
+                       The number of sentences must be even.
+    :param counts: Number of valid candidates for each sentence.
+    :param directions: Key vectors, shape (sentences, dimensions).
+    :param beams: Positive maximum number of paths retained at each pair.
+
+    :return: Array of selected candidate indexes, one per sentence.
+    """
 
     length, width, dimensions = candidates.shape
     pairs = length // 2
@@ -203,7 +279,16 @@ def disjoint_indexes(candidates, counts, directions, beams):
 
 @njit(cache=True, nogil=True)
 def overlapping_indexes(candidates, counts, directions, beams):
-    """Keep beam scores incrementally and reconstruct the winning candidate indexes."""
+    """Keep beam scores incrementally and reconstruct the winning candidate indexes.
+
+    :param candidates: Candidate vectors, shape (sentences, max candidates, dimensions).
+                       Rows with a zero count represent missing embeddings.
+    :param counts: Number of valid candidates for each sentence.
+    :param directions: Key vectors, shape (sentences, dimensions).
+    :param beams: Positive maximum number of paths retained at each position.
+
+    :return: Array of selected candidate indexes, one per sentence. Missing sentences receive index zero.
+    """
 
     length, _, dimensions = candidates.shape
     choices = np.empty((length, beams), dtype=np.int64)
@@ -239,6 +324,7 @@ def overlapping_indexes(candidates, counts, directions, beams):
                 else:
                     finished += current[parent, 3]
                 variance = (finished + tail_squared) / dimensions
+
                 if variance > 0.:
                     rank = total / math.sqrt(variance)
                 else:
@@ -270,4 +356,5 @@ def overlapping_indexes(candidates, counts, directions, beams):
     for i in range(length - 1, -1, -1):
         indexes[i] = choices[i, slot]
         slot = parents[i, slot]
+
     return indexes
