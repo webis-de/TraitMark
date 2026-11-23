@@ -29,17 +29,17 @@ class BeamSearchTests(unittest.TestCase):
                       for _ in originals]
         hasher = SemanticLSH(42, 3, margin=0.)
         improvements = 0
-        for method in ('ordinary', 'contrastive'):
+        for scoring in ('ordinary', 'contrastive'):
             for sign in (1, -1):
                 def strength(vectors):
                     """Provide strength for the test."""
 
-                    scores, sd = hasher.score(vectors, method)
+                    scores, sd = hasher.score(vectors, scoring)
                     return sign * sum(scores) / (sd * math.sqrt(len(scores))) if scores and sd else -math.inf
                 exhaustive = max(strength(vectors) for vectors in itertools.product(*candidates))
-                indexes, selected, fallback = hasher.select(originals, candidates, method, sign, beams=16)
-                greedy = hasher.select(originals, candidates, method, sign, beams=1)
-                with self.subTest(method=method, sign=sign):
+                indexes, selected, fallback = hasher.select(originals, candidates, scoring, sign, beams=16)
+                greedy = hasher.select(originals, candidates, scoring, sign, beams=1)
+                with self.subTest(scoring=scoring, sign=sign):
                     self.assertAlmostEqual(strength(selected), exhaustive)
                     self.assertGreaterEqual(strength(selected), strength(greedy[1]))
                     self.assertEqual(selected, [pool[i] for pool, i in zip(candidates, indexes)])
@@ -51,17 +51,17 @@ class BeamSearchTests(unittest.TestCase):
         """Check that pruned search keeps greedy baseline and handles fallbacks."""
 
         rng = random.Random(21)
-        for method in ('ordinary', 'contrastive'):
+        for scoring in ('ordinary', 'contrastive'):
             for sign in (1, -1):
                 originals = [normalized([rng.gauss(0, 1) for _ in range(8)]) for _ in range(8)]
                 candidates = [[normalized([rng.gauss(0, 1) for _ in range(8)]) for _ in range(3)]
                               for _ in originals]
                 candidates[3] = []
                 hasher = SemanticLSH(42, 8, margin=0.)
-                greedy = hasher.select(originals, candidates, method, sign, beams=1)
-                result = hasher.select(originals, candidates, method, sign, beams=2)
-                scores, sd = hasher.score(result[1], method)
-                old_scores, old_sd = hasher.score(greedy[1], method)
+                greedy = hasher.select(originals, candidates, scoring, sign, beams=1)
+                result = hasher.select(originals, candidates, scoring, sign, beams=2)
+                scores, sd = hasher.score(result[1], scoring)
+                old_scores, old_sd = hasher.score(greedy[1], scoring)
                 self.assertGreaterEqual(sign * sum(scores) / sd, sign * sum(old_scores) / old_sd)
                 self.assertEqual(result[0][3], -1)
                 self.assertEqual(result[1][3], originals[3])

@@ -619,7 +619,7 @@ class DocumentBatchTests(unittest.TestCase):
         from posthoc_watermarking.reporting import report_detection
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('positive', 'negative', 'zero', 'unscored')])
         output = self.root / 'results.jsonl'
-        def callback(input_file, method, seed, alpha, **options):
+        def callback(input_file, scoring, seed, alpha, **options):
             """Provide callback for the test."""
 
             text = input_file.read_text()
@@ -628,7 +628,7 @@ class DocumentBatchTests(unittest.TestCase):
                 return None
             scores, null_sd = {'positive': ([1, 1], .1), 'negative': ([-1, -1], .1),
                                'zero': ([0, 0], 0)}[text]
-            return report_detection(scores, null_sd, method, seed, alpha)
+            return report_detection(scores, null_sd, scoring, seed, alpha)
         with patch.object(detect, 'callback', callback):
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
@@ -654,19 +654,19 @@ class DocumentBatchTests(unittest.TestCase):
         from posthoc_watermarking.reporting import report_detection
         source = self.write_jsonl([{'id': 'first', 'text': 'first'}, {'id': 'second', 'text': 'second'}])
         output = self.root / 'results.jsonl'
-        def first_run(input_file, method, seed, alpha, **options):
+        def first_run(input_file, scoring, seed, alpha, **options):
             """Provide first run for the test."""
 
             if input_file.read_text() == 'second':
                 raise KeyboardInterrupt()
-            return report_detection([1, 1], .1, method, seed, alpha)
+            return report_detection([1, 1], .1, scoring, seed, alpha)
         with patch.object(detect, 'callback', first_run):
             result = self.invoke('detect-many', source, output)
         self.assertNotEqual(result.exit_code, 0)
-        def second_run(method, seed, alpha, **options):
+        def second_run(scoring, seed, alpha, **options):
             """Provide second run for the test."""
 
-            return report_detection([-1, -1], .1, method, seed, alpha)
+            return report_detection([-1, -1], .1, scoring, seed, alpha)
         with patch.object(detect, 'callback', side_effect=second_run) as callback:
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
@@ -739,7 +739,7 @@ class DocumentBatchTests(unittest.TestCase):
         output = self.root / 'result.jsonl'
         with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
              patch.object(cli, 'embed_vectors', return_value=[(1., 0.), (1., 0.)]):
-            result = self.invoke('detect-many', source, output, '-d', '2', '--method', 'contrastive')
+            result = self.invoke('detect-many', source, output, '-d', '2', '--scoring', 'contrastive')
         self.assertEqual(result.exit_code, 0, result.output)
         short, zero = self.records(output)
         self.assertEqual(short['count'], 0)
@@ -784,7 +784,7 @@ class DocumentBatchTests(unittest.TestCase):
         from posthoc_watermarking.scoring import Selection
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('strong', 'weak', 'short')])
         output = self.root / 'watermarked.jsonl'
-        def callback(input_file, output_file, method, seed, alpha, **options):
+        def callback(input_file, output_file, scoring, seed, alpha, **options):
             """Provide callback for the test."""
 
             key = input_file.read_text()
@@ -792,7 +792,7 @@ class DocumentBatchTests(unittest.TestCase):
             original, rewritten = {'strong': ([-.1, -.2, -.3], [1., 1.1, 1.2]),
                                    'weak': ([.1], [.1]), 'short': ([], [])}[key]
             selection = Selection('Contrast pair / contrastive', [], original, rewritten, .1, .1)
-            return report_embedding(selection, key == 'short', method, seed, alpha)
+            return report_embedding(selection, key == 'short', scoring, seed, alpha)
         with patch.object(embed, 'callback', callback):
             result = self.invoke('embed-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
@@ -817,14 +817,14 @@ class DocumentBatchTests(unittest.TestCase):
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('first', 'second')])
         output = self.root / 'watermarked.jsonl'
         fail = True
-        def callback(input_file, output_file, method, seed, alpha, **options):
+        def callback(input_file, output_file, scoring, seed, alpha, **options):
             """Provide callback for the test."""
 
             if fail and input_file.read_text() == 'second':
                 raise KeyboardInterrupt()
             output_file.write_text('Rewritten.')
             selection = Selection('Contrast pair / contrastive', [], [-.1, -.2, -.3], [1., 1.1, 1.2], .1, .1)
-            return report_embedding(selection, False, method, seed, alpha)
+            return report_embedding(selection, False, scoring, seed, alpha)
         with patch.object(embed, 'callback', callback):
             result = self.invoke('embed-many', source, output)
         self.assertNotEqual(result.exit_code, 0)

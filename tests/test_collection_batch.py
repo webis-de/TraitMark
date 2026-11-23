@@ -30,7 +30,7 @@ class CollectionBatchTests(unittest.TestCase):
         """Collection batches reuse cached embeddings and submit only misses."""
 
         output = self.root / 'scores.csv'
-        args = ['detect-many', str(self.source), str(output), '--batch', '--method', 'ordinary', '-d', '2']
+        args = ['detect-many', str(self.source), str(output), '--batch', '--scoring', 'ordinary', '-d', '2']
         requested = []
 
         def batches(client, endpoint, stage, requests, parse, **kwargs):
@@ -82,7 +82,7 @@ class CollectionBatchTests(unittest.TestCase):
                 patch.object(collection_batch, 'embed_vectors', side_effect=embeddings) as embed, \
                 patch.object(document_batches, 'tqdm', side_effect=lambda items, **kwargs: items) as progress:
             result = self.runner.invoke(cli.main, ['embed-many', str(self.source), str(output),
-                                                  '--batch', '--method', 'ordinary', '-d', '2'])
+                                                  '--batch', '--scoring', 'ordinary', '-d', '2'])
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(para.call_count, 1)
             self.assertEqual(embed.call_count, 1)
@@ -91,7 +91,7 @@ class CollectionBatchTests(unittest.TestCase):
             self.assertIn('Embedding summary', result.output)
             self.assertIn('Candidates skipped to preserve sentence boundaries = 0', result.output)
             result = self.runner.invoke(cli.main, ['detect-many', str(output), str(scores),
-                                                  '--batch', '--method', 'ordinary', '-d', '2'])
+                                                  '--batch', '--scoring', 'ordinary', '-d', '2'])
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(embed.call_count, 2)
             self.assertEqual(len(embed.call_args.args[1]), 4)
@@ -176,7 +176,7 @@ class CollectionBatchTests(unittest.TestCase):
             if key == 'second':
                 raise KeyboardInterrupt()
             return original(command, key, *args, **kwargs)
-        args = ['embed-many', str(self.source), str(output), '--batch', '--method', 'ordinary', '-d', '2']
+        args = ['embed-many', str(self.source), str(output), '--batch', '--scoring', 'ordinary', '-d', '2']
         with patch.object(collection_batch, 'api_client', side_effect=lambda *args: nullcontext(None)), \
                 patch.object(collection_batch, 'generate_paraphrases',
                              side_effect=lambda client, sentences, *args, **kw: [[s] for s in sentences]), \
@@ -201,6 +201,6 @@ class CollectionBatchTests(unittest.TestCase):
             return [Sentence((1., 0.), [(1., 0.)], (1., 0.)) for _ in sentences], [[s] for s in sentences]
         with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
                 patch.object(cli, 'load_candidates', side_effect=candidates) as load:
-            result = self.runner.invoke(cli.main, ['embed', str(source), str(output), '--method', 'ordinary', '-d', '2'])
+            result = self.runner.invoke(cli.main, ['embed', str(source), str(output), '--scoring', 'ordinary', '-d', '2'])
         self.assertEqual(result.exit_code, 0, result.output)
         load.assert_called_once()

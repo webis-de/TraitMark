@@ -38,7 +38,7 @@ class BatchTrackingTests(unittest.TestCase):
         with runner.isolated_filesystem():
             Path('input').write_text('{"id":"one","text":"First. Second."}\n')
             client = client_with_results()
-            args = ['detect-many', 'input', 'output', '--batch', '--method', 'ordinary', '-d', '2']
+            args = ['detect-many', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
             client.batches.retrieve.return_value = job('batch-1', 'in_progress')
             with patch.object(collection_batch, 'api_client', return_value=nullcontext(client)), \
                     patch.object(batches, 'submit_batch', return_value=job('batch-1', 'in_progress')) as submit:
@@ -49,7 +49,7 @@ class BatchTrackingTests(unittest.TestCase):
                     self.assertEqual(db.execute('SELECT id FROM api_batches').fetchall(), [('batch-1',)])
                 with patch.object(batches, 'wait_for_batches', return_value=[job('batch-1', 'completed')]):
                     equivalent = ['detect-many', str(Path('input').resolve()), str(Path('output').resolve()),
-                                  '--batch', '--method', 'ordinary', '-d', '2', '--lsh-bits', '9']
+                                  '--batch', '--scoring', 'ordinary', '-d', '2', '--lsh-bits', '9']
                     result = runner.invoke(cli.main, equivalent, input='y\n')
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(submit.call_count, 1)
@@ -64,7 +64,7 @@ class BatchTrackingTests(unittest.TestCase):
         with runner.isolated_filesystem():
             Path('input').write_text('First. Second.')
             client = client_with_results()
-            args = ['detect', 'input', 'output', '--batch', '--method', 'ordinary', '-d', '2']
+            args = ['detect', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
             with patch.object(cli, 'api_client', return_value=nullcontext(client)), \
                     patch.object(batches, 'submit_batch', return_value=job('batch-1', 'in_progress')) as submit:
                 with patch.object(batches, 'wait_for_batches', side_effect=KeyboardInterrupt()):
@@ -160,7 +160,7 @@ class BatchTrackingTests(unittest.TestCase):
         with runner.isolated_filesystem():
             Path('input').write_text('First. Second.')
             client = client_with_results()
-            args = ['detect', 'input', 'output', '--batch', '--method', 'ordinary', '-d', '2']
+            args = ['detect', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
             client.batches.retrieve.return_value = job('batch-1', 'in_progress')
             client.batches.cancel.return_value = job('batch-1', 'cancelling')
             with patch.object(cli, 'api_client', return_value=nullcontext(client)), \
@@ -186,7 +186,7 @@ class BatchTrackingTests(unittest.TestCase):
         with runner.isolated_filesystem():
             Path('input').write_text('{"id":"one","text":"First. Second."}\n')
             client = client_with_results()
-            args = ['detect-many', 'input', 'output', '--batch', '--method', 'ordinary', '-d', '2']
+            args = ['detect-many', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
             client.batches.retrieve.return_value = job('batch-old', 'in_progress')
             client.batches.cancel.return_value = job('batch-old', 'cancelling')
             with patch.object(collection_batch, 'api_client', return_value=nullcontext(client)), \
@@ -211,7 +211,7 @@ class BatchTrackingTests(unittest.TestCase):
         with runner.isolated_filesystem():
             Path('input').write_text('First. Second.')
             client = client_with_results()
-            args = ['detect', 'input', 'output', '--batch', '--method', 'ordinary', '-d', '2']
+            args = ['detect', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
             client.batches.retrieve.return_value = job('batch-1', 'in_progress')
             client.batches.cancel.side_effect = OpenAIError('Cancellation failed')
             with patch.object(cli, 'api_client', return_value=nullcontext(client)), \
@@ -231,7 +231,7 @@ class BatchTrackingTests(unittest.TestCase):
         with runner.isolated_filesystem():
             Path('input').write_text('First. Second.')
             client = client_with_results()
-            args = ['detect', 'input', 'output', '--batch', '--method', 'ordinary', '-d', '2']
+            args = ['detect', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
             client.batches.retrieve.return_value = job('batch-old', 'in_progress')
             client.batches.cancel.return_value = job('batch-old', 'cancelling')
             with patch.object(cli, 'api_client', return_value=nullcontext(client)), \

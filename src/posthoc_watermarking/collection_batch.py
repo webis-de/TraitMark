@@ -27,13 +27,13 @@ from .rewrites import align_candidates, segment_text
 from .scoring import random_key_vector
 
 
-def segment_document(document, *, language, method, use_pairs):
+def segment_document(document, *, language, scoring, use_pairs):
     """Return the sentences to embed and whether a final sentence was excluded."""
 
     key, text = document
     try:
         spans = segment_text(text.removeprefix('\ufeff'), language)
-        if method == 'semstamp' and len(spans) < 2:
+        if scoring == 'semstamp' and len(spans) < 2:
             raise click.ClickException('SemStamp requires at least two sentences.')
         unpaired = use_pairs and len(spans) % 2 == 1
         if unpaired:
@@ -46,15 +46,15 @@ def segment_document(document, *, language, method, use_pairs):
 def prepare_collection(command, documents, options, *, pool=None):
     """Prepare paraphrases and embeddings for a document collection."""
 
-    method = options['method']
-    if method == 'semstamp' and options.get('lsh'):
-        raise click.UsageError('--lsh cannot be combined with --method semstamp.')
+    scoring = options['scoring']
+    if scoring == 'semstamp' and options.get('lsh'):
+        raise click.UsageError('--lsh cannot be combined with --scoring semstamp.')
     if command == 'embed' and options['max_candidate_sets'] > 1:
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
 
-    use_pairs = (method == 'contrastive' and not options.get('align') and not options['lsh']
+    use_pairs = (scoring == 'contrastive' and not options.get('align') and not options['lsh']
                  and options.get('pairing') != 'overlapping')
-    segment = partial(segment_document, language=options['language'], method=method, use_pairs=use_pairs)
+    segment = partial(segment_document, language=options['language'], scoring=scoring, use_pairs=use_pairs)
     groups = pool.map(segment, documents) if pool is not None else list(map(segment, documents))
 
     sentences = [sentence for group, _ in groups for sentence in group]

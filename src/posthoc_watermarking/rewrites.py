@@ -79,7 +79,7 @@ def choose_rewrites(
         spans: list[TextSpan],
         embedded: list[Sentence | None],
         paraphrases: list[list[str]],
-        method: str,
+        scoring: str,
         dimensions: int,
         language: str,
         one_sided: bool = False,
@@ -95,7 +95,7 @@ def choose_rewrites(
             branch = [Sentence(item.original, list(item.candidates), tuple(sign * value for value in item.key_vector))
                       if item is not None else None for item in embedded]
             rendered, selection = choose_rewrites(
-                text, spans, branch, [list(items) for items in paraphrases], method, dimensions, language,
+                text, spans, branch, [list(items) for items in paraphrases], scoring, dimensions, language,
                 one_sided=True, beams=beams, pairing=pairing,
             )
             selection.original_scores = [sign * value for value in selection.original_scores]
@@ -118,7 +118,7 @@ def choose_rewrites(
     originals = [span.sent.strip() for span in spans]
     available = {index: sentence for index, sentence in enumerate(embedded) if sentence is not None}
 
-    if method != 'ordinary' and pairing != 'overlapping':
+    if scoring != 'ordinary' and pairing != 'overlapping':
         # Skip each incomplete pair in place, keeping the original pairing for later sentences.
         available = {index: sentence for index, sentence in available.items() if (index ^ 1) in available}
 
@@ -129,14 +129,14 @@ def choose_rewrites(
     scored = list(available.values())
     discarded = 0
     while True:
-        if method == 'ordinary':
+        if scoring == 'ordinary':
             selection = select_ordinary(scored, dimensions)
         elif pairing == 'overlapping':
             selection = select_overlapping(embedded, dimensions, beams)
         else:
             selection = select_contrastive(scored, dimensions, beams=beams)
 
-        selected = (dict(enumerate(selection.indexes)) if pairing == 'overlapping' and method != 'ordinary'
+        selected = (dict(enumerate(selection.indexes)) if pairing == 'overlapping' and scoring != 'ordinary'
                     else dict(zip(available, selection.indexes, strict=True)))
         selection.indexes = [selected.get(index, 0) for index in range(len(embedded))]
         rewrites = [
@@ -175,7 +175,7 @@ def choose_rewrites(
 
 def choose_lsh_rewrites(
         text: str, spans: list[TextSpan], embedded: list[Sentence | None], paraphrases: list[list[str]],
-        method: str, dimensions: int, language: str, seed: int, bits: int, margin: float, one_sided: bool = False,
+        scoring: str, dimensions: int, language: str, seed: int, bits: int, margin: float, one_sided: bool = False,
         beams: int = 16,
 ) -> tuple[str, Selection]:
     """Select and render candidates using LSH key synchronization."""
@@ -184,8 +184,8 @@ def choose_lsh_rewrites(
     segmenter = pysbd.Segmenter(language=language, char_span=True)
     originals = [span.sent.strip() for span in spans]
     original_vectors = [item.original if item is not None else None for item in embedded]
-    original_scores, null_sd = hasher.score(original_vectors, method)
-    label = 'Sentence / LSH ordinary' if method == 'ordinary' else 'Adjacent pair / LSH contrastive'
+    original_scores, null_sd = hasher.score(original_vectors, scoring)
+    label = 'Sentence / LSH ordinary' if scoring == 'ordinary' else 'Adjacent pair / LSH contrastive'
 
     if any(item is None for item in embedded):
         click.echo('Kept original text because an embedding needed for LSH selection is unavailable.', err=True)
@@ -198,7 +198,7 @@ def choose_lsh_rewrites(
         discarded = 0
 
         while True:
-            indexes, chosen, fallback = hasher.select(original_vectors, vectors, method, sign, beams=beams)
+            indexes, chosen, fallback = hasher.select(original_vectors, vectors, scoring, sign, beams=beams)
             rewrites = [originals[i] if index == -1 else texts[i][index] for i, index in enumerate(indexes)]
             changed = [index for index, rewrite in enumerate(rewrites) if rewrite != originals[index]]
             if changed:
@@ -208,7 +208,7 @@ def choose_lsh_rewrites(
                 rendered, expected, actual = text, [], []
 
             if actual == expected:
-                scores, rewrite_sd = hasher.score(chosen, method)
+                scores, rewrite_sd = hasher.score(chosen, scoring)
                 selection = Selection(label, indexes, original_scores, scores, null_sd, rewrite_sd)
                 strength = abs(fmean(scores)) / rewrite_sd if scores and rewrite_sd else -math.inf
                 choices.append((strength, rendered, selection, fallback, discarded))

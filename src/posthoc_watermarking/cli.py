@@ -43,10 +43,10 @@ def report_embedding(*args, **kwargs):
     return render_embedding_report(*args, **kwargs)
 
 
-def observation_count(sentence_count: int, method: str, lsh: bool, pairing: str | None = None) -> int:
-    """Count score observations for the chosen method."""
+def observation_count(sentence_count: int, scoring: str, lsh: bool, pairing: str | None = None) -> int:
+    """Count score observations for the chosen scoring."""
 
-    if method == 'ordinary':
+    if scoring == 'ordinary':
         return sentence_count
     return max(0, sentence_count - 1) if lsh or pairing == 'overlapping' else sentence_count // 2
 
@@ -72,8 +72,8 @@ def text_options(command):
 
     options = (
         click.argument('input_file', type=click.Path(exists=True, dir_okay=False, path_type=Path)),
-        click.option('-m', '--method', type=click.Choice(['ordinary', 'contrastive', 'semstamp']),
-                     default='contrastive', show_default=True, help='Watermark scoring method.'),
+        click.option('-m', '--scoring', type=click.Choice(['ordinary', 'contrastive', 'semstamp']),
+                     default='contrastive', show_default=True, help='Watermark scoring mode.'),
         click.option('-k', '--api-key', 'api_key_file',
                      type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
                      metavar='FILE', help='Read the OpenAI API key from FILE. Defaults to OPENAI_API_KEY.'),
@@ -170,7 +170,7 @@ def load_candidates(
 @checkpointed
 def embed(
         input_file: Path,
-        method: str,
+        scoring: str,
         output_file: Path,
         api_key_file: Path | None,
         endpoint: str | None,
@@ -204,14 +204,14 @@ def embed(
         cancel_current_batches(api_key_file, endpoint, batch)
         return
 
-    validate_pairing(method, lsh, pairing)
+    validate_pairing(scoring, lsh, pairing)
     text, spans = read_sentences(input_file, language)
-    if method == 'semstamp' and lsh:
-        raise click.UsageError('--lsh cannot be combined with --method semstamp.')
+    if scoring == 'semstamp' and lsh:
+        raise click.UsageError('--lsh cannot be combined with --scoring semstamp.')
     if batch and max_candidate_sets > 1:
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
 
-    unpaired = not lsh and pairing != 'overlapping' and method == 'contrastive' and len(spans) % 2 == 1
+    unpaired = not lsh and pairing != 'overlapping' and scoring == 'contrastive' and len(spans) % 2 == 1
     scored_spans = spans[:-1] if unpaired else spans
     sentences = [span.sent.strip() for span in scored_spans]
     api_key = read_api_key(api_key_file)
@@ -227,9 +227,9 @@ def embed(
 
     embedded, paraphrases = [], []
     semstamp_selection = None
-    if method == 'semstamp' and len(sentences) < 2:
+    if scoring == 'semstamp' and len(sentences) < 2:
         raise click.ClickException('SemStamp requires at least two sentences.')
-    if method == 'semstamp':
+    if scoring == 'semstamp':
         partitions = semstamp.Partitions(dimensions, seed, semstamp_bits, semstamp_margin)
 
     if prepared is not None:
@@ -242,11 +242,11 @@ def embed(
                 embedded, paraphrases = load_candidates(
                     client, text, spans, sentences, paraphrase_model=paraphrase_model,
                     embedding_model=embedding_model, candidates=candidates,
-                    max_candidate_sets=1 if method == 'semstamp' else max_candidate_sets,
+                    max_candidate_sets=1 if scoring == 'semstamp' else max_candidate_sets,
                     n_jobs=n_jobs, thinking_effort=thinking_effort, dimensions=dimensions, language=language,
                     seed=seed, batch=batch, lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
                 )
-                if method == 'semstamp':
+                if scoring == 'semstamp':
                     if max_candidate_sets > 1:
                         semstamp_selection = semstamp.replenish(
                             client, text, spans, embedded, paraphrases, partitions, language, beams,
@@ -258,17 +258,17 @@ def embed(
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
 
-    if method == 'semstamp':
+    if scoring == 'semstamp':
         rendered, statistics = semstamp.embed(text, spans, embedded, paraphrases, partitions,
                                               language, alpha, beams, selection=semstamp_selection)
     elif lsh:
         rendered, selection = choose_lsh_rewrites(
-            text, spans, embedded, paraphrases, method, dimensions, language,
+            text, spans, embedded, paraphrases, scoring, dimensions, language,
             seed, lsh_bits, lsh_margin, one_sided, beams=beams,
         )
     else:
         rendered, selection = choose_rewrites(
-            text, spans, embedded, paraphrases, method, dimensions, language, one_sided=one_sided,
+            text, spans, embedded, paraphrases, scoring, dimensions, language, one_sided=one_sided,
             beams=beams, pairing=pairing or 'non-overlapping',
         )
     try:
@@ -278,14 +278,14 @@ def embed(
     except OSError as exc:
         raise click.ClickException(f'Could not write {output_file}: {exc}') from exc
 
-    if method == 'semstamp':
+    if scoring == 'semstamp':
         return statistics
 
-    observations = observation_count(len(sentences), method, lsh, pairing)
-    result = report_embedding(selection, unpaired, method, seed, alpha, one_sided=one_sided,
+    observations = observation_count(len(sentences), scoring, lsh, pairing)
+    result = report_embedding(selection, unpaired, scoring, seed, alpha, one_sided=one_sided,
                               skipped=observations - len(selection.original_scores),
                               lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
-                              overlapping=pairing == 'overlapping' and method == 'contrastive')
+                              overlapping=pairing == 'overlapping' and scoring == 'contrastive')
     result['boundary_skipped'] = selection.boundary_skipped
     if lsh:
         result['lsh_margin_fallbacks'] = selection.lsh_margin_fallbacks
@@ -314,7 +314,7 @@ def embed(
 @checkpointed
 def detect(
         input_file: Path,
-        method: str,
+        scoring: str,
         api_key_file: Path | None,
         endpoint: str | None,
         embedding_model: str,
@@ -351,8 +351,8 @@ def detect(
         cancel_current_batches(api_key_file, endpoint, batch)
         return
 
-    validate_pairing(method, lsh, pairing)
-    validate_alignment(align, method, lsh)
+    validate_pairing(scoring, lsh, pairing)
+    validate_alignment(align, scoring, lsh)
     if not isinstance(prepared, PreparedDetection):
         _, spans = read_sentences(input_file, language)
     if output_file is not None:
@@ -373,12 +373,12 @@ def detect(
         if render:
             click.echo(report, nl=False)
 
-    if method == 'semstamp' and lsh:
-        raise click.UsageError('--lsh cannot be combined with --method semstamp.')
+    if scoring == 'semstamp' and lsh:
+        raise click.UsageError('--lsh cannot be combined with --scoring semstamp.')
     if isinstance(prepared, PreparedDetection):
         vectors, sentence_count, unpaired = prepared
     else:
-        unpaired = (not align and not lsh and pairing != 'overlapping' and method == 'contrastive'
+        unpaired = (not align and not lsh and pairing != 'overlapping' and scoring == 'contrastive'
                     and len(spans) % 2 == 1)
         if unpaired:
             spans.pop()
@@ -386,12 +386,12 @@ def detect(
         vectors = prepared
 
     if not sentence_count:
-        statistics = detection_statistics([], 0., method, seed, alpha, unpaired, one_sided=one_sided)
+        statistics = detection_statistics([], 0., scoring, seed, alpha, unpaired, one_sided=one_sided)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
         output_report(render_detection(statistics))
         return statistics
 
-    if method == 'semstamp' and sentence_count < 2:
+    if scoring == 'semstamp' and sentence_count < 2:
         raise click.ClickException('SemStamp requires at least two sentences.')
 
     if vectors is None:
@@ -405,7 +405,7 @@ def detect(
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
 
-    settings = dict(method=method, pairing=pairing, dimensions=dimensions, language=language,
+    settings = dict(scoring=scoring, pairing=pairing, dimensions=dimensions, language=language,
                     embedding_model=embedding_model, seed=seed, alpha=alpha, one_sided=one_sided,
                     unpaired=unpaired, align=align, alignment_edits=alignment_edits, alignment_drift=alignment_drift,
                     alignment_resamples=alignment_resamples, lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
@@ -415,24 +415,24 @@ def detect(
 
     statistics = score_detection(vectors, **settings, n_jobs=n_jobs)
     if render or output_file is not None:
-        output_report(semstamp.render(statistics) if method == 'semstamp' else render_detection(statistics))
+        output_report(semstamp.render(statistics) if scoring == 'semstamp' else render_detection(statistics))
     return statistics
 
 
-def score_detection(vectors, *, method, pairing, dimensions, language, embedding_model, seed, alpha, one_sided,
+def score_detection(vectors, *, scoring, pairing, dimensions, language, embedding_model, seed, alpha, one_sided,
                     unpaired, align, alignment_edits, alignment_drift, alignment_resamples, lsh, lsh_bits, lsh_margin,
                     semstamp_bits, semstamp_margin, sentence_count, n_jobs=1):
     """Score prepared detection embeddings without API calls or report writes."""
 
     if align:
-        statistics = detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
+        statistics = detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided,
                                     alignment_edits, alignment_resamples, drift=alignment_drift, n_jobs=n_jobs)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
         if pairing == 'overlapping':
             statistics.update(score_unit='adjacent pair')
         return statistics
 
-    if method == 'semstamp':
+    if scoring == 'semstamp':
         partitions = semstamp.Partitions(dimensions, seed, semstamp_bits, semstamp_margin)
         statistics = partitions.statistics(vectors, alpha)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language,
@@ -440,24 +440,24 @@ def score_detection(vectors, *, method, pairing, dimensions, language, embedding
         return statistics
 
     if lsh:
-        scores, null_sd = SemanticLSH(seed, dimensions, lsh_bits, lsh_margin).score(vectors, method)
+        scores, null_sd = SemanticLSH(seed, dimensions, lsh_bits, lsh_margin).score(vectors, scoring)
     else:
         rng = random.Random(seed)
         key_vectors = (random_key_vector(rng, dimensions) for _ in range(sentence_count))
-        if pairing == 'overlapping' and method == 'contrastive':
+        if pairing == 'overlapping' and scoring == 'contrastive':
             key_vectors = list(key_vectors)
-            scores, null_sd = grouped_scores(vectors, key_vectors, list(range(len(vectors))), method, dimensions)
+            scores, null_sd = grouped_scores(vectors, key_vectors, list(range(len(vectors))), scoring, dimensions)
         else:
-            scores, null_sd = score_vectors(vectors, key_vectors, method, dimensions)
+            scores, null_sd = score_vectors(vectors, key_vectors, scoring, dimensions)
 
-    statistics = detection_statistics(scores, null_sd, method, seed, alpha, unpaired, one_sided=one_sided)
+    statistics = detection_statistics(scores, null_sd, scoring, seed, alpha, unpaired, one_sided=one_sided)
     statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
     if lsh:
-        statistics.update(lsh_metadata(lsh_bits, lsh_margin, method))
-    elif pairing == 'overlapping' and method == 'contrastive':
+        statistics.update(lsh_metadata(lsh_bits, lsh_margin, scoring))
+    elif pairing == 'overlapping' and scoring == 'contrastive':
         statistics.update(score_unit='adjacent pair')
 
-    observations = observation_count(sentence_count, method, lsh, pairing)
+    observations = observation_count(sentence_count, scoring, lsh, pairing)
     if len(scores) != observations:
         statistics['unavailable_score_count'] = observations - len(scores)
     return statistics

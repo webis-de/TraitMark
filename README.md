@@ -41,7 +41,7 @@ LSH embedding also uses `--beams`. Detection uses only local sentence context.
 To replenish insufficient candidate pools, set `--max-candidate-sets` above its default of 1.
 Extra sets are requested only for sentences with too few distinct candidates that pass the boundary and margin checks.
 
-`--method semstamp` provides a post-hoc adaptation of SemStamp (Hou et al., 2024a/b).
+`--scoring semstamp` provides a post-hoc adaptation of SemStamp (Hou et al., 2024a/b).
 
 Contrastive embedding uses beam search to optimize the document's detection score (`--beams`, default 5).
 Use `--beams 1` for greedy selection.

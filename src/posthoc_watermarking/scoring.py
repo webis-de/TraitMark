@@ -160,10 +160,10 @@ def pack_candidates(sentences, dimensions):
     return candidates, counts, keys
 
 
-def score_vectors(vectors, key_vectors, method, dimensions):
+def score_vectors(vectors, key_vectors, scoring, dimensions):
     """Score embeddings against their key vectors."""
 
-    if method == 'ordinary':
+    if scoring == 'ordinary':
         scores = [
             math.sumprod(vector, key_vector)
             for vector, key_vector in zip(vectors, key_vectors, strict=True)
@@ -185,12 +185,12 @@ def score_vectors(vectors, key_vectors, method, dimensions):
     return scores, null_sd
 
 
-def grouped_scores(vectors, key_vectors, anchors, method, dimensions):
+def grouped_scores(vectors, key_vectors, anchors, scoring, dimensions):
     """Score sentences or overlapping pairs, grouping contributions by key vector."""
 
     coefficients = defaultdict(lambda: [0.] * dimensions)
     scores = []
-    if method == 'ordinary':
+    if scoring == 'ordinary':
         observations = ((vector, key_vector, ((anchor, vector),))
                         for vector, key_vector, anchor in zip(vectors, key_vectors, anchors, strict=True)
                         if vector is not None and key_vector is not None)

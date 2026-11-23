@@ -45,7 +45,7 @@ class SemStampTests(unittest.TestCase):
 
                 return [vector] * len(texts)
             runner = CliRunner()
-            common = ['--method', 'semstamp', '--dimensions', '2', '--seed', '7']
+            common = ['--scoring', 'semstamp', '--dimensions', '2', '--seed', '7']
             with patch.object(cli, 'api_client', return_value=nullcontext(object())), \
                     patch.object(cli, 'load_candidates', side_effect=candidates), \
                     patch.object(cli, 'embed_vectors', side_effect=embeddings):
@@ -70,7 +70,7 @@ class SemStampTests(unittest.TestCase):
                     row = next(csv.DictReader(stream))
                 self.assertEqual(int(row['count']), 2)
                 self.assertEqual(row['score_unit'], 'transition')
-                self.assertEqual(row['method'], 'semstamp')
+                self.assertEqual(row['scoring'], 'semstamp')
                 self.assertEqual(row['two_sided'], 'False')
 
     def test_requires_two_sentences(self):
@@ -79,7 +79,7 @@ class SemStampTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             source = Path(directory) / 'text.txt'
             source.write_text('One sentence.')
-            result = CliRunner().invoke(cli.main, ['detect', str(source), '--method', 'semstamp'])
+            result = CliRunner().invoke(cli.main, ['detect', str(source), '--scoring', 'semstamp'])
             self.assertIn('at least two sentences', result.output)
 
     def test_embed_many_resamples_through_cli(self):
@@ -98,7 +98,7 @@ class SemStampTests(unittest.TestCase):
                     patch.object(cli, 'load_candidates', side_effect=candidates), \
                     patch.object(semstamp, 'generate_paraphrases', return_value=[['Second.']]) as generate:
                 result = CliRunner().invoke(cli.main, [
-                    'embed-many', str(source), str(output), '--method', 'semstamp', '--dimensions', '2',
+                    'embed-many', str(source), str(output), '--scoring', 'semstamp', '--dimensions', '2',
                     '--max-candidate-sets', '2', '-y',
                 ])
             self.assertEqual(result.exit_code, 0, result.output)
