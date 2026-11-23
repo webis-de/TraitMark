@@ -20,7 +20,8 @@ import io
 import json
 import os
 import sqlite3
-from contextlib import closing, contextmanager, redirect_stdout
+from collections import deque
+from contextlib import closing, contextmanager, nullcontext, redirect_stdout
 from functools import wraps
 from pathlib import Path
 from statistics import fmean, median, stdev
@@ -29,7 +30,8 @@ from tempfile import TemporaryDirectory
 import click
 from tqdm import tqdm
 
-from .detection import complete_detection_statistics, render_detection
+from .alignment import scoring_workers
+from .detection import PreparedDetection, complete_detection_statistics, render_detection
 
 type DocumentId = str | int
 
@@ -380,14 +382,15 @@ def restore_exports(db, documents, output, directory, operation):
 def process_document(command, key, text, input_file, rewritten, options, prepared=None):
     """Embed or detect a single collection document."""
 
-    with input_file.open('w', newline='') as stream:
-        stream.write(text)
+    if not isinstance(prepared, PreparedDetection):
+        with input_file.open('w', newline='') as stream:
+            stream.write(text)
     kwargs = {**options, 'input_file': input_file, 'yes': True}
     if prepared is not None:
         kwargs['prepared'] = prepared
     if command.name == 'detect':
         statistics = command.callback(**kwargs, render=False)
-        return text, '', complete_detection_statistics(statistics, options)
+        return text, '', statistics
 
     report = io.StringIO()
     with redirect_stdout(report):
@@ -397,6 +400,69 @@ def process_document(command, key, text, input_file, rewritten, options, prepare
         return stream.read(), report_text, statistics
 
 
+def score_chunk(jobs):
+    """Run a group of scoring jobs and return only their statistics."""
+
+    results = []
+    for job in jobs:
+        try:
+            results.append(job() if job is not None else None)
+        except Exception as exc:
+            results.append(exc)
+    return results
+
+
+def scored_documents(command, remaining, input_file, rewritten, options, prepared, pool, workers, chunk_size, total):
+    """Prepare documents and yield their scores in input order."""
+
+    queued = deque()
+    chunk = []
+
+    def submit():
+        jobs = [score if callable(score) else None for _, _, _, score in chunk]
+        result = pool.apply_async(score_chunk, (jobs,)) if pool is not None and any(jobs) else None
+        queued.append((chunk.copy(), result))
+        chunk.clear()
+
+    def resolve():
+        documents, result = queued.popleft()
+        scores = result.get() if result is not None else [None] * len(documents)
+        for (key, text, report, statistics), score in zip(documents, scores, strict=True):
+            if callable(statistics):
+                statistics = score
+            if isinstance(statistics, click.ClickException):
+                raise click.ClickException(f'Document {key}: {statistics.format_message()}') from statistics
+            if isinstance(statistics, Exception):
+                raise statistics
+            if command.name == 'detect':
+                statistics = complete_detection_statistics(statistics, options)
+            yield key, text, report, statistics
+
+    for index, (key, text) in remaining:
+        if not options.get('batch'):
+            click.echo(f'Processing {key} ({index}/{total})', err=True)
+        try:
+            result = process_document(command, key, text, input_file, rewritten, options, prepared.get(key))
+        except Exception as exc:
+            # Commit earlier documents before reporting a preparation failure.
+            if chunk:
+                submit()
+            while queued:
+                yield from resolve()
+            if isinstance(exc, click.ClickException):
+                raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
+            raise
+        chunk.append((key, *result))
+        if len(chunk) == chunk_size:
+            submit()
+            if len(queued) >= max(1, 2 * workers):
+                yield from resolve()
+    if chunk:
+        submit()
+    while queued:
+        yield from resolve()
+
+
 def process_pending(db, command, documents, done, output, directory, options):
     """Process and checkpoint the remaining documents."""
 
@@ -404,29 +470,37 @@ def process_pending(db, command, documents, done, output, directory, options):
     columns = detection_columns(db) if operation == 'detect' else []
     batch_mode = options.get('batch', False)
     pending = [(key, text) for key, text in documents if json.dumps(key) not in done]
-    prepared = {}
-    if batch_mode and pending:
-        from .collection_batch import prepare_collection
-        from .batch_tracking import has_batches
-        prepared = prepare_collection(operation, documents if has_batches() else pending, options)
 
-    with TemporaryDirectory(prefix='watermark-batch-') as temporary:
+    pool_context = nullcontext()
+    jobs = options.get('n_jobs', 1)
+    document_workers = min(jobs, len(pending)) if operation == 'detect' else 0
+    if document_workers > 1:
+        # Workers score whole documents, including calibration, without spawning nested pools.
+        pool_context = scoring_workers(document_workers, len(pending))
+    with pool_context as pool, TemporaryDirectory(prefix='watermark-batch-') as temporary:
+        prepared = {}
+        if batch_mode and pending:
+            from .collection_batch import prepare_collection
+            from .batch_tracking import has_batches
+            preparation_options = {'pool': pool} if pool is not None else {}
+            prepared = prepare_collection(operation, documents if has_batches() else pending, options,
+                                          **preparation_options)
+        if pool is not None:
+            options = {**options, 'defer_scoring': True}
         input_file = Path(temporary) / 'input.txt'
         rewritten = Path(temporary) / 'rewritten.txt'
         remaining = ((index, document) for index, document in enumerate(documents, start=1)
                      if json.dumps(document[0]) not in done)
+        chunk_size = 1
+        if pool is not None and not options.get('align'):
+            # Amortize IPC for cheaper scores while leaving enough chunks to balance the workers.
+            chunk_size = max(1, min(16, len(pending) // (4 * document_workers)))
+        results = scored_documents(command, remaining, input_file, rewritten, options, prepared, pool,
+                                   document_workers if pool is not None else 0, chunk_size, len(documents))
         if batch_mode and pending:
-            remaining = tqdm(remaining, total=len(pending), desc='Scoring', unit='document')
-        for index, (key, text) in remaining:
+            results = tqdm(results, total=len(pending), desc='Scoring', unit='document')
+        for key, text, report, statistics in results:
             token = json.dumps(key)
-
-            if not batch_mode:
-                click.echo(f'Processing {key} ({index}/{len(documents)})', err=True)
-            try:
-                text, report, statistics = process_document(command, key, text, input_file, rewritten, options,
-                                                            prepared.get(key))
-            except click.ClickException as exc:
-                raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
 
             db.execute('INSERT INTO results (id, text, report, statistics) VALUES (?, ?, ?, ?)',
                        (token, text, report, json.dumps(statistics) if statistics is not None else None))
@@ -452,7 +526,7 @@ def process_pending(db, command, documents, done, output, directory, options):
                     stream.flush()
                     os.fsync(stream.fileno())
 
-            if operation == 'detect':
+            if operation == 'detect' and (directory or not batch_mode):
                 report = render_document_detection(key, statistics)
             if output is not None and directory:
                 export_document(output, key, text if operation == 'embed' else report)

@@ -308,6 +308,12 @@ def read_sentences(input_file: Path, language: str) -> tuple[str, list[TextSpan]
     except (OSError, UnicodeError) as exc:
         raise click.ClickException(f'Could not read {input_file}: {exc}') from exc
 
+    return text, segment_text(text, language)
+
+
+def segment_text(text: str, language: str) -> list[TextSpan]:
+    """Segment an input string with the configured language."""
+
     try:
         segmenter = pysbd.Segmenter(language=language, char_span=True)
     except ValueError as exc:
@@ -316,7 +322,7 @@ def read_sentences(input_file: Path, language: str) -> tuple[str, list[TextSpan]
     spans = sentence_spans(segmenter, text)
     if not spans:
         raise click.ClickException('The input contains no sentences.')
-    return text, spans
+    return spans
 
 
 def align_candidates(sentences, paraphrases, vectors, key_vectors):

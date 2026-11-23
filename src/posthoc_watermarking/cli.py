@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import random
+from functools import partial
 from pathlib import Path
 
 import click
@@ -21,17 +23,24 @@ from openai import OpenAI, OpenAIError
 from .alignment import detect_aligned
 from .batch_tracking import cancel_current_batches
 from .bertscore import bertscore, bertscore_many
-from .detection import detection_statistics, render_detection
+from .detection import PreparedDetection, detection_statistics, render_detection
 from .document_batches import checkpointed, confirm_overwrite, register_many_commands, validate_alignment, \
     validate_pairing
 from .lsh import SemanticLSH, metadata as lsh_metadata
 from .paraphrasing import generate_paraphrases
 from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, describe_api_error, embed_vectors, \
     read_api_key
-from .reporting import report_embedding
 from .rewrites import align_candidates, choose_lsh_rewrites, choose_rewrites, read_sentences, replenish_candidates
 from .scoring import grouped_scores, random_direction, score_vectors
 from . import semstamp
+
+
+def report_embedding(*args, **kwargs):
+    """Load the embedding statistics libraries only for embedding reports."""
+
+    from .reporting import report_embedding as render_embedding_report
+
+    return render_embedding_report(*args, **kwargs)
 
 
 def observation_count(sentence_count: int, method: str, lsh: bool, pairing: str | None = None) -> int:
@@ -297,6 +306,9 @@ def embed(
               help='Maximum total insertions and deletions with --align.')
 @click.option('--alignment-resamples', type=click.IntRange(min=1), default=999, show_default=True,
               help='Number of comparison keys with --align.')
+@click.option('-j', '--n-jobs', type=click.IntRange(min=1), show_default=True,
+              default=len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1),
+              help='Worker processes for detect-many scoring or single-document alignment calibration.')
 @checkpointed
 def detect(
         input_file: Path,
@@ -325,6 +337,8 @@ def detect(
         align: bool = False,
         alignment_edits: int = 2,
         alignment_resamples: int = 999,
+        n_jobs: int = 1,
+        defer_scoring: bool = False,
 ) -> dict:
     '''Measure watermark alignment in INPUT_FILE.'''
 
@@ -336,7 +350,8 @@ def detect(
 
     validate_pairing(method, lsh, pairing)
     validate_alignment(align, method, lsh)
-    _, spans = read_sentences(input_file, language)
+    if not isinstance(prepared, PreparedDetection):
+        _, spans = read_sentences(input_file, language)
     if output_file is not None:
         if output_file.resolve() == input_file.resolve() or (api_key_file and
                                                              output_file.resolve() == api_key_file.resolve()):
@@ -357,40 +372,61 @@ def detect(
 
     if method == 'semstamp' and lsh:
         raise click.UsageError('--lsh cannot be combined with --method semstamp.')
-    unpaired = not align and not lsh and pairing != 'overlapping' and method == 'contrastive' and len(spans) % 2 == 1
+    if isinstance(prepared, PreparedDetection):
+        vectors, sentence_count, unpaired = prepared
+    else:
+        unpaired = (not align and not lsh and pairing != 'overlapping' and method == 'contrastive'
+                    and len(spans) % 2 == 1)
+        if unpaired:
+            spans.pop()
+        sentence_count = len(spans)
+        vectors = prepared
 
-    if unpaired:
-        spans.pop()
-
-    if not spans:
+    if not sentence_count:
         statistics = detection_statistics([], 0., method, seed, alpha, unpaired, one_sided=one_sided)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
         output_report(render_detection(statistics))
         return statistics
 
-    sentences = [span.sent.strip() for span in spans]
-    if method == 'semstamp' and len(sentences) < 2:
+    if method == 'semstamp' and sentence_count < 2:
         raise click.ClickException('SemStamp requires at least two sentences.')
-    api_key = read_api_key(api_key_file)
 
-    try:
-        if prepared is None:
+    if vectors is None:
+        sentences = [span.sent.strip() for span in spans]
+        api_key = read_api_key(api_key_file)
+        try:
             with api_client(api_key, endpoint) as client:
                 if isinstance(client, OpenAI):
                     client._embedding_cache_enabled = not no_cache
                 vectors = embed_vectors(client, sentences, embedding_model, dimensions, batch=batch)
-        else:
-            vectors = prepared
-    except (OpenAIError, OSError, ValueError) as exc:
-        raise click.ClickException(describe_api_error(exc)) from exc
+        except (OpenAIError, OSError, ValueError) as exc:
+            raise click.ClickException(describe_api_error(exc)) from exc
+
+    settings = dict(method=method, pairing=pairing, dimensions=dimensions, language=language,
+                    embedding_model=embedding_model, seed=seed, alpha=alpha, one_sided=one_sided,
+                    unpaired=unpaired, align=align, alignment_edits=alignment_edits,
+                    alignment_resamples=alignment_resamples, lsh=lsh, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
+                    semstamp_bits=semstamp_bits, semstamp_margin=semstamp_margin, sentence_count=sentence_count)
+    if defer_scoring:
+        return partial(score_detection, vectors, **settings)
+
+    statistics = score_detection(vectors, **settings, n_jobs=n_jobs)
+    if render or output_file is not None:
+        output_report(semstamp.render(statistics) if method == 'semstamp' else render_detection(statistics))
+    return statistics
+
+
+def score_detection(vectors, *, method, pairing, dimensions, language, embedding_model, seed, alpha, one_sided,
+                    unpaired, align, alignment_edits, alignment_resamples, lsh, lsh_bits, lsh_margin,
+                    semstamp_bits, semstamp_margin, sentence_count, n_jobs=1):
+    """Score prepared detection embeddings without API calls or report writes."""
 
     if align:
         statistics = detect_aligned(vectors, method, pairing, dimensions, seed, alpha, one_sided,
-                                    alignment_edits, alignment_resamples)
+                                    alignment_edits, alignment_resamples, n_jobs=n_jobs)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
         if pairing == 'overlapping':
             statistics.update(score_unit='adjacent pair')
-        output_report(render_detection(statistics))
         return statistics
 
     if method == 'semstamp':
@@ -398,15 +434,13 @@ def detect(
         statistics = partitions.statistics(vectors, alpha)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language,
                           semstamp_bits=semstamp_bits, semstamp_margin=semstamp_margin)
-        output_report(semstamp.render(statistics))
-
         return statistics
 
     if lsh:
         scores, null_sd = SemanticLSH(seed, dimensions, lsh_bits, lsh_margin).score(vectors, method)
     else:
         rng = random.Random(seed)
-        directions = (random_direction(rng, dimensions) for _ in sentences)
+        directions = (random_direction(rng, dimensions) for _ in range(sentence_count))
         if pairing == 'overlapping' and method == 'contrastive':
             directions = list(directions)
             scores, null_sd = grouped_scores(vectors, directions, list(range(len(vectors))), method, dimensions)
@@ -420,11 +454,9 @@ def detect(
     elif pairing == 'overlapping' and method == 'contrastive':
         statistics.update(score_unit='adjacent pair')
 
-    observations = observation_count(len(sentences), method, lsh, pairing)
+    observations = observation_count(sentence_count, method, lsh, pairing)
     if len(scores) != observations:
         statistics['unavailable_score_count'] = observations - len(scores)
-    output_report(render_detection(statistics))
-
     return statistics
 
 
