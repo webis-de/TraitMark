@@ -120,20 +120,22 @@ def main() -> None:
 def load_candidates(
         client, text, spans, sentences, *, paraphrase_model, embedding_model, candidates,
         max_candidate_sets, n_jobs, thinking_effort, dimensions, language, seed, batch,
-        seeding, lsh_bits, lsh_margin,
+        seeding, lsh_bits, lsh_margin, progress=True, many_mode=False,
 ):
     """Generate and embed candidates for each sentence."""
 
     paraphrases = generate_paraphrases(
         client, sentences, paraphrase_model, candidates,
-        batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
+        batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort, progress=progress,
+        many_mode=many_mode,
     )
     texts = [
         text
         for sentence, rewrites in zip(sentences, paraphrases, strict=True)
         for text in (sentence, *rewrites)
     ]
-    vectors = embed_vectors(client, texts, embedding_model, dimensions, batch=batch)
+    vectors = embed_vectors(client, texts, embedding_model, dimensions, batch=batch, progress=progress,
+                            many_mode=many_mode)
     rng = random.Random(seed)
     key_vectors = ((0.,) * dimensions if seeding != 'unbiased' else random_key_vector(rng, dimensions)
                    for _ in sentences)
@@ -146,6 +148,8 @@ def load_candidates(
             paraphrase_model=paraphrase_model, embedding_model=embedding_model,
             dimensions=dimensions, language=language, batch=batch, n_jobs=n_jobs,
             thinking_effort=thinking_effort,
+            progress=progress,
+            many_mode=many_mode,
             hasher=SemanticLSH(seed, dimensions, lsh_bits, lsh_margin) if seeding == 'lsh' else None,
         )
     return embedded, paraphrases
@@ -198,6 +202,7 @@ def embed(
         pairing: str | None = None,
         no_cache: bool = False,
         show_progress: bool = True,
+        many_mode: bool = False,
 ) -> dict:
     '''Watermark INPUT_FILE and report the change in scores.'''
 
@@ -249,6 +254,7 @@ def embed(
                     n_jobs=n_jobs, thinking_effort=thinking_effort, dimensions=dimensions, language=language,
                     seed=seed, batch=batch, seeding=seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
                     progress=show_progress,
+                    many_mode=many_mode,
                 )
                 if scoring == 'semstamp':
                     if max_candidate_sets > 1:
@@ -259,6 +265,7 @@ def embed(
                             embedding_model=embedding_model, dimensions=dimensions,
                             batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
                             progress=show_progress,
+                            many_mode=many_mode,
                         )
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc

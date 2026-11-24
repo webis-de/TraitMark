@@ -146,7 +146,8 @@ def report_statistic_table(rows: list[dict], fields: tuple[tuple[str, str], ...]
                    f'{min(values):>12.6g} {max(values):>12.6g}')
 
 
-def report_detection_summary(statistics: list[dict | None], scoring: str, alpha: float, title: str = 'Detection summary',
+def report_detection_summary(statistics: list[dict | None], scoring: str, alpha: float,
+                             title: str = 'Detection summary',
                              one_sided: bool = False) -> None:
     """Summarize detection results across documents."""
 
@@ -413,6 +414,9 @@ def process_document(command, key, text, input_file, rewritten, options, prepare
         with input_file.open('w', newline='') as stream:
             stream.write(text)
     kwargs = {**options, 'input_file': input_file, 'yes': True}
+    if command.name == 'embed' and not options.get('batch', False):
+        # Keep per-document stage bars below the overall collection bar.
+        kwargs.update(show_progress=True, many_mode=True)
     if prepared is not None:
         kwargs['prepared'] = prepared
     if command.name == 'detect':
@@ -539,7 +543,7 @@ def process_pending(db, command, documents, done, output, directory, options):
                                    document_workers if pool is not None else 0, chunk_size)
         if pending:
             description = 'Scoring' if batch_mode else 'Processing'
-            results = tqdm(results, total=len(pending), desc=description, unit='document')
+            results = tqdm(results, total=len(pending), desc=description, unit='document', position=0)
         for index, (key, text, report, statistics) in enumerate(results, start=1):
             token = json.dumps(key)
 
@@ -622,7 +626,8 @@ def validate_alignment(align, scoring, seeding):
     """Check whether the requested watermark uses positional key vectors."""
 
     if align and (seeding != 'unbiased' or scoring == 'semstamp'):
-        raise click.UsageError('--align requires positional key vectors (ordinary or contrastive with --seeding unbiased).')
+        raise click.UsageError(
+            '--align requires positional key vectors (ordinary or contrastive with --seeding unbiased).')
 
 
 def run_collection(command: click.Command, source: Path, output: Path | None, options: dict) -> None:

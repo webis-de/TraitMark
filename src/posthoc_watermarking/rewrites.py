@@ -251,11 +251,13 @@ def choose_seeded_rewrites(
 
 def add_candidate_set(client, originals, pending, paraphrases, embedded, *, candidates,
                       paraphrase_model, embedding_model, dimensions, batch, n_jobs, thinking_effort,
+                      progress=True, many_mode=False,
                       generate=generate_paraphrases, embed=embed_vectors):
     """Request and embed new, distinct paraphrases for selected sentences."""
 
     extra = generate(client, [originals[index] for index in pending], paraphrase_model, candidates,
-                     batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort)
+                     batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort, progress=progress,
+                     many_mode=many_mode)
     additions = []
     for index, alternatives in zip(pending, extra, strict=True):
         # A new paraphrasing round may repeat earlier outputs; keep only unseen strings.
@@ -268,7 +270,8 @@ def add_candidate_set(client, originals, pending, paraphrases, embedded, *, cand
         return
 
     vectors = embed(client, [candidate for _, candidate in additions], embedding_model,
-                    dimensions, batch=batch)
+                    dimensions, batch=batch, progress=progress,
+                    many_mode=many_mode)
     for (index, candidate), vector in zip(additions, vectors, strict=True):
         if vector is not None:
             paraphrases[index].append(candidate)
@@ -278,7 +281,7 @@ def add_candidate_set(client, originals, pending, paraphrases, embedded, *, cand
 def replenish_candidates(
         client, text, spans, paraphrases, embedded, *, candidates, max_candidate_sets,
         paraphrase_model, embedding_model, dimensions, language, batch, n_jobs, thinking_effort,
-        hasher=None,
+        hasher=None, progress=True, many_mode=False,
 ):
     '''Top up only deficient pools, retaining distinct candidates across sets.'''
 
@@ -320,7 +323,9 @@ def replenish_candidates(
         add_candidate_set(client, originals, pending, paraphrases, embedded, candidates=candidates,
                           paraphrase_model=paraphrase_model, embedding_model=embedding_model,
                           dimensions=dimensions, batch=batch, n_jobs=n_jobs,
-                          thinking_effort=thinking_effort, generate=generate_paraphrases, embed=embed_vectors)
+                          thinking_effort=thinking_effort, progress=progress,
+                          many_mode=many_mode,
+                          generate=generate_paraphrases, embed=embed_vectors)
 
 
 def read_sentences(input_file: Path, language: str) -> tuple[str, list[TextSpan]]:
