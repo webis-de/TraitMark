@@ -113,7 +113,7 @@ class BeamSearchTests(unittest.TestCase):
 
                         return [scoring.unit([random.Random(item + str(i)).gauss(0, 1) for i in range(8)])
                                 for item in texts]
-                    args = ['-d', '8'] + ([] if two_sided else ['--one-sided'])
+                    args = ['-d', '8', '--seeding', 'unbiased'] + ([] if two_sided else ['--one-sided'])
                     embed_args = (['embed-many', str(source), str(output)] if many
                                   else ['embed', str(source), str(output)])
                     with patch.object(c, 'api_client', side_effect=lambda *a: nullcontext(None)), \
@@ -173,13 +173,13 @@ class BeamSearchTests(unittest.TestCase):
             result = CliRunner().invoke(c.main, [command, '--help'])
             self.assertNotIn('--beams', result.output)
         parameter = next(param for param in c.embed.params if param.name == 'beams')
-        self.assertEqual(parameter.default, 5)
+        self.assertEqual(parameter.default, 16)
         with TemporaryDirectory() as temporary:
             source = Path(temporary) / 'input.txt'
             source.write_text('Sentence.')
             for value in ('0', '-1'):
                 with patch.object(c, 'api_client') as api:
-                    result = CliRunner().invoke(c.main, ['embed', str(source), '--beams', value])
+                    result = CliRunner().invoke(c.main, ['embed', str(source), str(source.with_name('out.txt')), '--beams', value])
                 self.assertEqual(result.exit_code, 2, result.output)
                 api.assert_not_called()
 

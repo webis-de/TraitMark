@@ -116,7 +116,7 @@ class TwoSidedTests(unittest.TestCase):
                             """Provide embeddings for the test."""
 
                             return [vectors[item] for item in texts]
-                        arguments = ['--scoring', scoring, '-d', '2'] + (['--one-sided'] if one_sided else [])
+                        arguments = ['--scoring', scoring, '--seeding', 'unbiased', '-d', '2'] + (['--one-sided'] if one_sided else [])
                         embed_args = (['embed-many', str(source), str(output)] if many
                                       else ['embed', str(source), str(output)])
                         with patch.object(c, 'api_client', side_effect=lambda *args: nullcontext(None)), \

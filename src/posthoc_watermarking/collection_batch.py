@@ -48,8 +48,6 @@ def prepare_collection(command, documents, options, *, pool=None):
 
     scoring = options['scoring']
     seeding = options.get('seeding', 'unbiased')
-    if scoring == 'semstamp' and seeding != 'unbiased':
-        raise click.UsageError('--seeding applies to ordinary or contrastive scoring, not SemStamp.')
     if command == 'embed' and options['max_candidate_sets'] > 1:
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
 
@@ -96,8 +94,8 @@ def prepare_collection(command, documents, options, *, pool=None):
         count = sum(1 + len(items) for items in alternatives)
         document_vectors = list(islice(vectors, count))
         rng = random.Random(options['seed'])
-        # k_0 is initialised later for seeding methods other than unbiased.
-        key_vectors = ((0.,) * options['dimensions'] if seeding != 'unbiased' else
+        # Only positional scoring uses these key vectors.
+        key_vectors = ((0.,) * options['dimensions'] if scoring == 'semstamp' or seeding != 'unbiased' else
                        random_key_vector(rng, options['dimensions']) for _ in group)
         results[key] = (align_candidates(group, alternatives, document_vectors, key_vectors), alternatives)
     return results

@@ -82,6 +82,32 @@ class SemStampTests(unittest.TestCase):
             result = CliRunner().invoke(cli.main, ['detect', str(source), '--scoring', 'semstamp'])
             self.assertIn('at least two sentences', result.output)
 
+    def test_ignores_external_seeding(self):
+        """Produce the same SemStamp output for every seeding option."""
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            text_file, collection = root / 'in.txt', root / 'in.jsonl'
+            text = 'First. Second.'
+            text_file.write_text(text)
+            collection.write_text(json.dumps({'id': 'one', 'text': text}) + '\n')
+            output = root / 'out'
+            runner = CliRunner()
+            with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
+                    patch.object(cli, 'generate_paraphrases', return_value=[['First.'], ['Second.']]), \
+                    patch.object(cli, 'embed_vectors', side_effect=lambda _, texts, *a, **kw: [(1., 0.)] * len(texts)):
+                for command in ('embed', 'detect', 'embed-many', 'detect-many'):
+                    source = collection if command.endswith('-many') else text_file
+                    args = [command, str(source), str(output), '--scoring', 'semstamp', '-d', '2', '--yes']
+                    expected = runner.invoke(cli.main, args)
+                    self.assertEqual(expected.exit_code, 0, expected.output)
+                    baseline = output.read_bytes()
+                    for seeding in ('unbiased', 'lsh', 'fourier'):
+                        with self.subTest(command=command, seeding=seeding):
+                            result = runner.invoke(cli.main, args + ['--seeding', seeding])
+                            self.assertEqual(result.exit_code, 0, result.output)
+                            self.assertEqual(output.read_bytes(), baseline)
+
     def test_embed_many_resamples_through_cli(self):
         """Check that embed many resamples through cli."""
 
