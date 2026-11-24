@@ -159,26 +159,34 @@ than the model's token limit may be truncated.
 Install the optional local model dependencies with `uv sync --extra attack`, then run:
 
 ```sh
-uv run --extra attack watermark-attack attack watermarked.txt -o attacked.txt
-uv run --extra attack watermark-attack attack-many watermarked.jsonl attacked.jsonl
+uv run --extra attack watermark-attack attack bigram watermarked.txt -o attacked.txt
+uv run --extra attack watermark-attack attack-many bigram watermarked.jsonl attacked.jsonl
 ```
 
 The attack follows the Pegasus variant of the SemStamp paper: it generates 25 beam candidates per sentence,
 then minimizes OPT-token bigram overlap subject to a 10% relative BERTScore constraint. Models are downloaded
 on first use. A CUDA GPU is recommended.
-Use `--beams`, `--threshold`, or `--device` to adjust the defaults. Sentence splitting uses pySBD rather than
-the authors' NLTK tokenizer. Sentences exceeding 60 Pegasus tokens are paraphrased in smaller chunks.
+Use `--backend openai` to use OpenAI candidate generation instead of local Pegasus. Use `--beams`, `--candidates`,
+`--threshold`, or `--device` to adjust options. Sentence splitting uses pySBD rather than the authors' NLTK tokenizer.
+Sentences exceeding 60 Pegasus tokens are paraphrased in smaller chunks.
 
 The attack processes each sentence separately and may change meaning. Review the output before use.
 
-For a whole-document API paraphrase instead, use `--method full`. It sends `Paraphrase: ` followed by the
-document, using immediate requests and `gpt-6-luna` by default. The local model dependencies are not needed:
+For a whole-document paraphrase, use `full-paraphrase`. OpenAI is the default backend and sends `Paraphrase: ` followed
+by the document, using immediate requests and `gpt-6-luna` by default. A local Transformers model can be selected with
+`--backend local` and `--paraphrase-model MODEL`:
 
 ```sh
-uv run watermark-attack attack input.txt -o attacked.txt --method full
-uv run watermark-attack attack-many texts.jsonl attacked.jsonl --method full \
+uv run watermark-attack attack full-paraphrase input.txt -o attacked.txt
+uv run watermark-attack attack-many full-paraphrase texts.jsonl attacked.jsonl \
   --endpoint http://localhost:8000/v1 --paraphrase-model MODEL
+uv run --extra attack watermark-attack attack full-paraphrase input.txt -o attacked.txt \
+  --backend local --paraphrase-model google/gemma-3-4b-it --device cuda
 ```
+
+The `synonyms` and `sentence-merges` subcommands apply deterministic lexical attacks; configure their rate with
+`--rate` and selection with `--seed`. Synonym replacement defaults to content words; use `--replace nouns` or
+`--replace all` to change the eligible word category.
 
 Use `--api-key FILE` or `OPENAI_API_KEY` for credentials, as with the main CLI. Single-file output requires
 confirmation before overwriting unless `--yes` is supplied. Batch attacks save each result as it completes.
