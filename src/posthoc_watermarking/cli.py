@@ -32,7 +32,7 @@ from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, descri
     read_api_key
 from .rewrites import align_candidates, choose_rewrites, choose_seeded_rewrites, read_sentences, replenish_candidates
 from .seeding import FourierSeeding, SemanticLSH, seeding_metadata
-from .scoring import grouped_scores, random_key_vector, score_vectors
+from .scoring import Selection, grouped_scores, random_key_vector, score_vectors
 from . import semstamp
 
 
@@ -220,7 +220,7 @@ def embed(
     unpaired = seeding == 'unbiased' and pairing != 'overlapping' and scoring == 'contrastive' and len(spans) % 2 == 1
     scored_spans = spans[:-1] if unpaired else spans
     sentences = [span.sent.strip() for span in scored_spans]
-    api_key = read_api_key(api_key_file)
+    observations = observation_count(len(sentences), scoring, seeding, pairing)
 
     if output_file.exists() and any(
             output_file.samefile(path) for path in (input_file, api_key_file) if path is not None
@@ -240,9 +240,9 @@ def embed(
 
     if prepared is not None:
         embedded, paraphrases = prepared
-    elif sentences:
+    elif observations:
         try:
-            with api_client(api_key, endpoint) as client:
+            with api_client(read_api_key(api_key_file), endpoint) as client:
                 if isinstance(client, OpenAI):
                     client._embedding_cache_enabled = not no_cache
                 embedded, paraphrases = load_candidates(
@@ -280,6 +280,8 @@ def embed(
     if scoring == 'semstamp':
         rendered, statistics = semstamp.embed(text, spans, embedded, paraphrases, partitions,
                                               language, alpha, beams, selection=semstamp_selection)
+    elif not observations:
+        rendered, selection = text, Selection('Contrast pair / contrastive', [], [], [], 0., 0.)
     elif seeding != 'unbiased':
         seeder = (SemanticLSH(seed, dimensions, lsh_bits, lsh_margin) if seeding == 'lsh' else
                   FourierSeeding(seed, dimensions, fourier_bandwidth))
@@ -302,7 +304,6 @@ def embed(
     if scoring == 'semstamp':
         return statistics
 
-    observations = observation_count(len(sentences), scoring, seeding, pairing)
     result = report_embedding(selection, unpaired, scoring, seed, alpha, one_sided=one_sided,
                               skipped=observations - len(selection.original_scores),
                               seeding=seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
@@ -412,8 +413,10 @@ def detect(
         sentence_count = len(spans)
         vectors = prepared
 
-    if not sentence_count:
+    if not sentence_count or (scoring == 'contrastive' and sentence_count < 2):
         statistics = detection_statistics([], 0., scoring, seed, alpha, unpaired, one_sided=one_sided)
+        if scoring == 'contrastive' and (seeding != 'unbiased' or pairing == 'overlapping'):
+            statistics['score_unit'] = 'adjacent pair'
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
         statistics.update(seeding_metadata(
             seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
