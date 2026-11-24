@@ -16,7 +16,7 @@ from posthoc_watermarking import cli as c
 from posthoc_watermarking import rewrites
 from posthoc_watermarking import scoring
 from posthoc_watermarking.detection import detection_statistics
-from posthoc_watermarking.lsh import SemanticLSH, normalized
+from posthoc_watermarking.seeding import SemanticLSH, normalized
 
 
 class BeamSearchTests(unittest.TestCase):
@@ -207,7 +207,7 @@ class SearchCommandTests(unittest.TestCase):
                             for item in texts]
                 pools = [[f'{word} option.'] for word in ('First', 'Second', 'Third')]
                 extra = [[f'{word} another.'] for word in ('First', 'Second', 'Third')]
-                shared = ['--lsh', '--lsh-margin', '0', '-d', '8']
+                shared = ['--seeding', 'lsh', '--lsh-margin', '0', '-d', '8']
                 args = (['embed-many', str(source), str(output)] if many
                         else ['embed', str(source), str(output)])
                 with patch.object(c, 'api_client', side_effect=lambda *a: nullcontext(None)), \
@@ -215,7 +215,7 @@ class SearchCommandTests(unittest.TestCase):
                      patch.object(c, 'embed_vectors', side_effect=embeddings) as embed, \
                      patch.object(rewrites, 'generate_paraphrases', generate), \
                      patch.object(rewrites, 'embed_vectors', embed), \
-                     patch.object(c, 'choose_lsh_rewrites', wraps=c.choose_lsh_rewrites) as choose:
+                     patch.object(c, 'choose_seeded_rewrites', wraps=c.choose_seeded_rewrites) as choose:
                     result = CliRunner().invoke(c.main, args + shared + [
                         '-c', '2', '--max-candidate-sets', '3', '--beams', '8'])
                     self.assertEqual(result.exit_code, 0, result.output)
@@ -240,7 +240,7 @@ class SearchCommandTests(unittest.TestCase):
                 root = Path(temporary)
                 source, output = root / 'input.jsonl', root / 'output.jsonl'
                 source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n' for key in ('first', 'second')))
-                args = ['embed-many', str(source), str(output), '--lsh']
+                args = ['embed-many', str(source), str(output), '--seeding', 'lsh']
                 def callback(input_file, output_file, **options):
                     """Provide callback for the test."""
 

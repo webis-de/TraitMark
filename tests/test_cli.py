@@ -62,11 +62,11 @@ class CliTests(unittest.TestCase):
             self.assertIn(line, embedded.output)
 
     def test_lsh_rejects_non_overlapping_pairing(self):
-        """Check that lsh rejects non overlapping pairing."""
+        """Check that LSH seeding rejects non-overlapping pairing."""
 
         for command in ('embed', 'detect'):
-            result = self.invoke(command, '--lsh', '--pairing', 'non-overlapping')
-            self.assertIn('--lsh requires overlapping', result.output)
+            result = self.invoke(command, '--seeding', 'lsh', '--pairing', 'non-overlapping')
+            self.assertIn('--seeding lsh/fourier requires overlapping contrastive pairs', result.output)
 
     def test_pairing_requires_contrastive_method(self):
         """Check that pairing requires contrastive scoring."""

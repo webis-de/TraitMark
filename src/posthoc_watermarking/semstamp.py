@@ -22,10 +22,10 @@ import click
 import pysbd
 
 from .detection import detection_statistics, render_detection
-from .lsh import hyperplanes
 from .paraphrasing import generate_paraphrases
 from .provider import embed_vectors
 from .rewrites import add_candidate_set, render_rewrites, sentence_bounds, sentence_spans
+from .seeding import hyperplanes
 
 
 class Partitions:

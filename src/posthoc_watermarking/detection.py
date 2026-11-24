@@ -16,7 +16,7 @@ import math
 from statistics import fmean, stdev
 from typing import NamedTuple
 
-from .lsh import metadata as lsh_metadata
+from .seeding import seeding_metadata
 from .scoring import Vector
 
 
@@ -68,9 +68,12 @@ def render_detection(statistics: dict) -> str:
         'Null mean score = 0', f'Null SD of the mean = {null_sd}',
         f'Alpha = {statistics['alpha']}',
     ]
-    if statistics.get('lsh', False):
+    seeding = statistics.get('seeding', 'lsh' if statistics.get('lsh', False) else 'unbiased')
+    if seeding == 'lsh':
         lines.insert(1, f'Seed synchronization = LSH ({statistics['lsh_bits']} bits, '
                         f'margin = {statistics['lsh_margin']:g})')
+    elif seeding == 'fourier':
+        lines.insert(1, f'Seed synchronization = Fourier (bandwidth = {statistics['fourier_bandwidth']:g})')
     alternative = 'Two-sided' if statistics.get('two_sided', True) else 'One-sided'
     aligned = 'alignment_resamples' in statistics
     if aligned:
@@ -111,14 +114,17 @@ def complete_detection_statistics(values: dict | None, options: dict) -> dict:
     statistics = detection_statistics([], 0., options['scoring'], options['seed'], options['alpha'],
                                       one_sided=options.get('one_sided', False))
     statistics.update(values or {})
+    seeding = statistics.get('seeding', options.get('seeding', 'unbiased'))
     statistics['score_unit'] = ('transition' if statistics['scoring'] == 'semstamp' else
                                 'sentence' if statistics['scoring'] == 'ordinary' else 'pair')
-    if statistics['scoring'] == 'contrastive' and options.get('pairing') == 'overlapping':
+    if statistics['scoring'] == 'contrastive' and (
+            seeding != 'unbiased' or options.get('pairing') == 'overlapping'):
         statistics.update(score_unit='adjacent pair')
-    if statistics.get('lsh', options.get('lsh', False)):
-        statistics.update(lsh_metadata(
-            statistics.get('lsh_bits', options.get('lsh_bits', 3)),
-            statistics.get('lsh_margin', options.get('lsh_margin', .02)), statistics['scoring']))
+    statistics.update(seeding_metadata(
+        seeding, lsh_bits=statistics.get('lsh_bits', options.get('lsh_bits', 2)),
+        lsh_margin=statistics.get('lsh_margin', options.get('lsh_margin', .01)),
+        fourier_bandwidth=statistics.get('fourier_bandwidth', options.get('fourier_bandwidth', .5)),
+    ))
 
     for field in ('embedding_model', 'dimensions', 'language'):
         statistics[field] = options.get(field)

@@ -16,27 +16,43 @@ import hashlib
 import hmac
 import math
 import random
+from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from heapq import nlargest
 
-from .scoring import grouped_scores
+from .scoring import Vector, difference, grouped_scores, random_key_vector, unit
 
 
-@dataclass
-class _Beam:
-    indexes: tuple
-    vectors: tuple
-    anchor: int | None
-    next_anchor: int | None
-    key_vector: tuple | None
-    total: float
-    coefficients: dict
-    squared_norm: float
+class Seeder(ABC):
+    """Interface for deriving and selecting with context-dependent key vectors."""
+
+    @abstractmethod
+    def score(self, vectors: Sequence[Vector | None], scoring: str) -> tuple[list[float], float]:
+        """Score an embedding sequence under this seeding scheme.
+
+        :param vectors: Unit sentence embeddings; ``None`` marks a missing embedding.
+        :param scoring: Scoring rule, such as ``ordinary`` or ``contrastive``.
+        :return: Per-observation scores and the null standard deviation for their mean.
+        """
+
+    @abstractmethod
+    def select(self, originals: Sequence[Vector | None], candidates: Sequence[Sequence[Vector]],
+               scoring: str, sign: int, beams: int = 16) -> tuple[list[int], list[Vector], int]:
+        """Choose candidate embeddings that strengthen the requested score direction.
+
+        :param originals: Original unit sentence embeddings, with ``None`` for missing ones.
+        :param candidates: Candidate embeddings for each sentence, in sentence order.
+        :param scoring: Scoring rule, such as ``ordinary`` or ``contrastive``.
+        :param sign: Desired score direction: positive for ``1``, negative for ``-1``.
+        :param beams: Maximum number of partial candidate sequences retained during search.
+        :return: Candidate indexes (``-1`` means original), chosen embeddings, and fallback count.
+        """
 
 
 def normalized(values):
-    """Normalize an LSH vector."""
+    """Normalize a finite, nonzero LSH vector."""
 
     norm = math.hypot(*values)
     if not norm or not math.isfinite(norm):
@@ -52,7 +68,19 @@ def hyperplanes(dimensions: int, bits: int) -> tuple:
     return tuple(normalized([rng.gauss(0, 1) for _ in range(dimensions)]) for _ in range(bits))
 
 
-class SemanticLSH:
+@dataclass
+class _Beam:
+    indexes: tuple
+    vectors: tuple
+    anchor: int | None
+    next_anchor: int | None
+    key_vector: tuple | None
+    total: float
+    coefficients: dict
+    squared_norm: float
+
+
+class SemanticLSH(Seeder):
     '''SemStamp-like public semantic partitions with separately derived watermark key vectors.
 
     Inputs are unit sentence embeddings. Only the previous emitted sentence's
@@ -116,8 +144,8 @@ class SemanticLSH:
         '''Return local scores and an SD accounting for their shared randomness.
 
         Conditional on fixed text and public hashes, the score sum is a linear
-        combination of independent isotropic key vectors. Combine all
-        coefficients for each hash before computing variance to account for collisions and overlapping edges.
+        combination of independent isotropic key vectors. Combine all coefficients
+        for each hash before computing variance to account for collisions and overlapping edges.
         '''
 
         anchors, key_vectors = self.chain(vectors)
@@ -167,7 +195,6 @@ class SemanticLSH:
             """Rank a candidate path by its current watermark strength."""
 
             if not path.squared_norm:
-                # No contrastive edge exists for the first sentence yet.
                 if scoring == 'contrastive' and len(path.indexes) == 1:
                     return sign * math.sumprod(path.vectors[-1], path.key_vector)
                 return -math.inf
@@ -217,9 +244,112 @@ class SemanticLSH:
         return max(choices, key=strength)
 
 
-def metadata(bits: int, margin: float, scoring: str) -> dict:
-    """Describe LSH settings in detection output."""
+class FourierSeeding(Seeder):
+    """Derive smooth, deterministic key vectors from preceding sentence embeddings."""
 
-    return {'lsh': True, 'lsh_bits': bits, 'lsh_margin': margin,
-            'score_unit': 'sentence' if scoring == 'ordinary' else 'adjacent pair',
-            'null_variance_mode': 'grouped-directions', 'null_sd_is_effective': True}
+    def __init__(self, seed: int, dimensions: int, bandwidth: float = .5):
+        if dimensions < 2 or not math.isfinite(bandwidth) or bandwidth <= 0:
+            raise ValueError('Fourier seeding requires at least two dimensions and a positive finite bandwidth.')
+        self.seed = seed
+        self.dimensions = dimensions
+
+        # Keep the first key identical to the ordinary seeded key schedule.
+        self.start_key = random_key_vector(random.Random(seed), dimensions)
+
+        rng = random.Random(f'posthoc-watermarking:fourier-features:v1:{seed}:{dimensions}:{bandwidth!r}')
+        scale = 1 / bandwidth
+        self.frequencies = tuple(
+            tuple(rng.gauss(0., scale) for _ in range(dimensions)) for _ in range(dimensions)
+        )
+        self.phases = tuple(rng.uniform(0., 2 * math.pi) for _ in range(dimensions))
+
+    def key_vector(self, embedding):
+        """Map one normalized sentence embedding to a deterministic unit key vector."""
+
+        if embedding is None:
+            return None
+        normalized = unit(embedding)
+        scale = math.sqrt(2 / self.dimensions)
+        features = [scale * math.cos(math.sumprod(frequency, normalized) + phase)
+                    for frequency, phase in zip(self.frequencies, self.phases, strict=True)]
+        return unit(features)
+
+    def chain(self, vectors):
+        """Return per-position anchors and keys, deriving each key from the previous embedding."""
+
+        if not vectors:
+            return [], []
+        keys = [self.start_key]
+        keys.extend(self.key_vector(vector) for vector in vectors[:-1])
+        return list(range(len(vectors))), keys
+
+    def score(self, vectors, scoring):
+        """Score a sequence using Fourier-derived keys and the current null estimate."""
+
+        anchors, keys = self.chain(vectors)
+        # Keep the existing independent-key null estimate for initial calibration.
+        # Each position gets a distinct anchor here. Fourier-key covariance is not modeled yet.
+        return grouped_scores(vectors, keys, anchors, scoring, self.dimensions)
+
+    def select(self, originals, candidates, scoring, sign, beams=16):
+        """Choose candidate vectors with beam search under the smooth key schedule."""
+
+        if beams < 1:
+            raise ValueError('Beam count must be positive.')
+        # Each path stores total score, independent-key coefficients for the
+        # existing beam heuristic, and its selected embeddings and keys.
+        paths = [(0., {}, 0., [], [], [])]
+
+        def rank(path):
+            """Rank a partial candidate path by its signed score relative to null variation."""
+            total, _, squared_norm, indexes, vectors, keys = path
+            if not squared_norm:
+                if scoring == 'contrastive' and len(indexes) == 1:
+                    return sign * math.sumprod(vectors[-1], keys[-1])
+                return -math.inf
+            return sign * total / math.sqrt(squared_norm / self.dimensions)
+
+        for position, alternatives in enumerate(candidates):
+            expanded = []
+            for total, coefficients, squared_norm, indexes, vectors, keys in paths:
+                key = self.start_key if position == 0 else self.key_vector(vectors[-1])
+                for index, vector in enumerate(alternatives):
+                    next_total = total
+                    updates = []
+                    if scoring == 'ordinary':
+                        next_total += math.sumprod(vector, key)
+                        updates.append((position, vector))
+                    elif position:
+                        delta = difference(vectors[-1], vector)
+                        key_delta = difference(keys[-1], key)
+                        next_total += math.sumprod(delta, key_delta)
+                        updates.extend(((position - 1, delta), (position, tuple(-x for x in delta))))
+
+                    next_coefficients = coefficients.copy()
+                    next_squared_norm = squared_norm
+                    for anchor, contribution in updates:
+                        previous = next_coefficients.get(anchor, (0.,) * self.dimensions)
+                        combined = tuple(a + b for a, b in zip(previous, contribution, strict=True))
+                        next_squared_norm += math.sumprod(combined, combined) - math.sumprod(previous, previous)
+                        next_coefficients[anchor] = combined
+                    expanded.append((next_total, next_coefficients, max(0., next_squared_norm),
+                                     [*indexes, index], [*vectors, vector], [*keys, key]))
+            paths = nlargest(beams, expanded, key=rank)
+
+        if not paths:
+            return [], [], 0
+        best = max(paths, key=rank)
+        return best[3], best[4], 0
+
+
+def seeding_metadata(seeding: str, *, lsh_bits: int = 2, lsh_margin: float = .01,
+                     fourier_bandwidth: float = .5) -> dict:
+    """Return the seeding configuration stored with detection statistics."""
+
+    metadata = {'seeding': seeding}
+    if seeding == 'lsh':
+        metadata.update(lsh_bits=lsh_bits, lsh_margin=lsh_margin,
+                        null_variance_mode='grouped-directions', null_sd_is_effective=True)
+    elif seeding == 'fourier':
+        metadata['fourier_bandwidth'] = fourier_bandwidth
+    return metadata

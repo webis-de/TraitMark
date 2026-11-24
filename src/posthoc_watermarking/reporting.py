@@ -21,7 +21,7 @@ from scipy.stats import f, ncf, t
 from statsmodels.stats.power import TTestPower, normal_sample_size_one_tail
 
 from .detection import detection_statistics, render_detection
-from .lsh import metadata as lsh_metadata
+from .seeding import seeding_metadata
 from .scoring import Selection
 
 
@@ -40,9 +40,7 @@ def report_row(
     )
 
 
-def required_observations(
-        analysis: TTestPower, effect: float, alpha: float, target: float
-) -> int | None:
+def required_observations(analysis: TTestPower, effect: float, alpha: float, target: float) -> int | None:
     """Estimate the observations needed to reach target power."""
 
     def power_at(observations: int) -> float:
@@ -73,9 +71,7 @@ def required_observations(
     return upper
 
 
-def report_power_table(
-        required_count: Callable[[float], int | None], sentences_per_observation: int
-) -> None:
+def report_power_table(required_count: Callable[[float], int | None], sentences_per_observation: int) -> None:
     """Print required observations at target power levels."""
 
     show_pairs = sentences_per_observation == 2
@@ -93,9 +89,7 @@ def report_power_table(
         click.echo(row)
 
 
-def report_paired_power(
-        deltas: list[float], mean_delta: float, sentences_per_observation: int, alpha: float
-) -> None:
+def report_paired_power(deltas: list[float], mean_delta: float, sentences_per_observation: int, alpha: float) -> None:
     """Report power estimates for paired score differences."""
 
     click.echo(f'\nPaired improvement power (original vs. rewrite, two-sided t-test, alpha = {alpha})')
@@ -123,10 +117,8 @@ def report_paired_power(
     )
 
 
-def report_detection_power(
-        scores: list[float], null_sd: float, sentences_per_observation: int, alpha: float,
-        one_sided: bool = False,
-) -> None:
+def report_detection_power(scores: list[float], null_sd: float, sentences_per_observation: int, alpha: float,
+                           one_sided: bool = False) -> None:
     """Report power estimates for blind detection."""
 
     alternative = 'one-sided' if one_sided else 'two-sided'
@@ -156,9 +148,8 @@ def report_detection_power(
     report_power_table(required_count, sentences_per_observation)
 
 
-def report_detection(
-        scores: list[float], null_sd: float, scoring: str, seed: int, alpha: float, one_sided: bool = False,
-) -> dict:
+def report_detection(scores: list[float], null_sd: float, scoring: str, seed: int, alpha: float,
+                     one_sided: bool = False) -> dict:
     """Calculate and display blind detection statistics."""
 
     statistics = detection_statistics(scores, null_sd, scoring, seed, alpha, one_sided=one_sided)
@@ -195,7 +186,7 @@ def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> 
 
 
 def report_paired_comparison(selection: Selection, sentences_per_observation: int, alpha: float,
-                             lsh: bool, overlapping: bool = False) -> dict:
+                             seeding: str, overlapping: bool = False) -> dict:
     """Report the comparison between original and rewritten scores."""
 
     deltas = [
@@ -203,8 +194,9 @@ def report_paired_comparison(selection: Selection, sentences_per_observation: in
         for old, new in zip(selection.original_scores, selection.rewritten_scores, strict=True)
     ]
     mean_delta = fmean(deltas)
-    dependence = 'LSH' if lsh else 'overlapping pair'
-    paired_description = (f'descriptive, dependent {dependence} scores' if lsh or overlapping
+    dependence = ('LSH' if seeding == 'lsh' else 'Fourier') if seeding != 'unbiased' else 'overlapping pair'
+    dependent = seeding != 'unbiased' or overlapping
+    paired_description = (f'descriptive, dependent {dependence} scores' if dependent
                           else f'two-sided paired t-test, alpha = {alpha}')
     click.echo(f'\nPaired comparison (rewrite vs. original, {paired_description})')
     click.echo(
@@ -216,7 +208,7 @@ def report_paired_comparison(selection: Selection, sentences_per_observation: in
         selection.label, selection.original_scores, selection.rewritten_scores,
         selection.null_sd, mean_delta,
     )
-    if lsh or overlapping:
+    if dependent:
         click.echo(f'Paired t-test and power estimates are unavailable for dependent {dependence} scores.')
         return {
             'count': len(deltas), 'mean_delta': mean_delta,
@@ -228,9 +220,20 @@ def report_paired_comparison(selection: Selection, sentences_per_observation: in
     return statistics
 
 
-def report_embedding(selection: Selection, unpaired: bool, scoring: str, seed: int, alpha: float,
-                     one_sided: bool = False, skipped: int = 0, *, lsh: bool = False,
-                     lsh_bits: int = 3, lsh_margin: float = .02, overlapping: bool = False) -> dict:
+def report_embedding(
+        selection: Selection,
+        unpaired: bool,
+        scoring: str,
+        seed: int,
+        alpha: float,
+        one_sided: bool = False,
+        skipped: int = 0,
+        seeding: str = 'unbiased',
+        lsh_bits: int = 2,
+        lsh_margin: float = .01,
+        fourier_bandwidth: float = .5,
+        overlapping: bool = False
+) -> dict:
     """Report embedding and detection statistics."""
 
     statistics = {
@@ -244,17 +247,18 @@ def report_embedding(selection: Selection, unpaired: bool, scoring: str, seed: i
         sentences_per_observation = 1 if scoring == 'ordinary' else 2
 
         statistics['paired_comparison'] = report_paired_comparison(selection, sentences_per_observation, alpha,
-                                                                   lsh, overlapping)
+                                                                   seeding, overlapping)
 
         alternative = 'one-sided' if one_sided else 'two-sided'
         click.echo(f'\nBlind detection (rewrite vs. theoretical null, {alternative} one-sample z-test)')
-        if lsh or overlapping:
+        if seeding != 'unbiased' or overlapping:
             statistics['blind_detection'] = detection_statistics(
                 selection.rewritten_scores, selection.rewrite_null_sd, scoring, seed, alpha, one_sided=one_sided,
             )
-            if lsh:
-                statistics['blind_detection'].update(lsh_metadata(lsh_bits, lsh_margin, scoring))
-            else:
+            statistics['blind_detection'].update(seeding_metadata(
+                seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
+            ))
+            if scoring == 'contrastive':
                 statistics['blind_detection'].update(score_unit='adjacent pair')
             click.echo(render_detection(statistics['blind_detection']), nl=False)
             click.echo('Blind power estimates are unavailable for dependent scores.')
@@ -271,13 +275,16 @@ def report_embedding(selection: Selection, unpaired: bool, scoring: str, seed: i
         click.echo('No complete sentence pairs to score.')
 
     if skipped:
-        unit_label = 'sentence' if scoring == 'ordinary' else 'adjacent pair' if lsh or overlapping else 'pair'
+        unit_label = 'sentence' if scoring == 'ordinary' else \
+            'adjacent pair' if seeding != 'unbiased' or overlapping else 'pair'
         statistics['blind_detection']['unavailable_score_count'] = skipped
         click.echo(f'Unavailable embeddings left {skipped} {unit_label} score(s) uncounted.')
     if unpaired:
         click.echo('The final unpaired sentence was copied unchanged.')
-    if lsh:
-        statistics['blind_detection'].update(lsh_metadata(lsh_bits, lsh_margin, scoring))
+    if seeding != 'unbiased':
+        statistics['blind_detection'].update(seeding_metadata(
+            seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
+        ))
     elif overlapping:
         statistics['blind_detection'].update(score_unit='adjacent pair')
 
