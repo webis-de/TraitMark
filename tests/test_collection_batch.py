@@ -155,7 +155,7 @@ class CollectionBatchTests(unittest.TestCase):
         with patch.object(collection_batch, 'api_client', return_value=nullcontext(None)), \
                 patch.object(collection_batch, 'embed_vectors', return_value=vectors[1:]) as embed:
             result = self.runner.invoke(cli.main, ['detect-many', str(self.source), str(output), '--batch',
-                                                  '--align', '--seeding', 'unbiased', '--alignment-edits', '1', '--alignment-resamples', '9'])
+                                                  '--align', '--seeding', 'positional', '--alignment-edits', '1', '--alignment-resamples', '9'])
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(len(embed.call_args.args[1]), 7)
         with output.open() as stream:

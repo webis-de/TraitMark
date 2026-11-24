@@ -68,7 +68,7 @@ def render_detection(statistics: dict) -> str:
         'Null mean score = 0', f'Null SD of the mean = {null_sd}',
         f'Alpha = {statistics['alpha']}',
     ]
-    seeding = statistics.get('seeding', 'lsh' if statistics.get('lsh', False) else 'unbiased')
+    seeding = statistics.get('seeding', 'lsh' if statistics.get('lsh', False) else 'positional')
     if seeding == 'lsh':
         lines.insert(1, f'Seed synchronization = LSH ({statistics['lsh_bits']} bits, '
                         f'margin = {statistics['lsh_margin']:g})')
@@ -114,12 +114,12 @@ def complete_detection_statistics(values: dict | None, options: dict) -> dict:
     statistics = detection_statistics([], 0., options['scoring'], options['seed'], options['alpha'],
                                       one_sided=options.get('one_sided', False))
     statistics.update(values or {})
-    seeding = ('unbiased' if statistics['scoring'] == 'semstamp' else
-               statistics.get('seeding', options.get('seeding', 'unbiased')))
+    seeding = ('positional' if statistics['scoring'] == 'semstamp' else
+               statistics.get('seeding', options.get('seeding', 'positional')))
     statistics['score_unit'] = ('transition' if statistics['scoring'] == 'semstamp' else
                                 'sentence' if statistics['scoring'] == 'ordinary' else 'pair')
     if statistics['scoring'] == 'contrastive' and (
-            seeding != 'unbiased' or options.get('pairing') == 'overlapping'):
+            seeding != 'positional' or options.get('pairing') == 'overlapping'):
         statistics.update(score_unit='adjacent pair')
     statistics.update(seeding_metadata(
         seeding, lsh_bits=statistics.get('lsh_bits', options.get('lsh_bits', 2)),

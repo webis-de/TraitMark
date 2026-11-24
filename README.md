@@ -7,7 +7,7 @@ the original text.
 The default method scores consecutive sentence pairs (`contrastive`). The alternative scores individual sentences
 (`ordinary`). Rewriting preserves sentence boundaries and whitespace between sentences.
 Use `--pairing overlapping` with contrastive embedding and detection to score every adjacent pair.
-The default with `--seeding unbiased` is `--pairing non-overlapping`. Overlapping scores share key vectors and the
+The default with `--seeding positional` is `--pairing non-overlapping`. Overlapping scores share key vectors and the
 detector accounts for their covariance in its null variance. Its p-value remains a normal approximation.
 
 ## Getting started
@@ -30,7 +30,8 @@ By default, embedding selects a positive or negative direction for the whole doc
 both tails. Use `--one-sided` on both embedding and detection to select positive-direction watermarking and
 one-sided detection, including the `-many` commands.
 
-`--seeding` chooses how key vectors are assigned. The default, `unbiased`, draws independent random vectors.
+`--seeding` chooses how key vectors are assigned. `--seeding positional` draws independent random vectors
+in sentence order. The default is `fourier`.
 All three seeding choices work with `ordinary` and `contrastive` scoring; SemStamp has its own partition-based scheme.
 `--seeding lsh` hashes the previous emitted sentence's embedding with random hyperplanes to select the next key vector.
 It uses overlapping adjacent pairs for contrastive scoring, and can recover synchronization after a local insertion or

@@ -49,11 +49,11 @@ def prepare_collection(command, documents, options, *, pool=None):
     """Prepare paraphrases and embeddings for a document collection."""
 
     scoring = options['scoring']
-    seeding = options.get('seeding', 'unbiased')
+    seeding = options.get('seeding', 'positional')
     if command == 'embed' and options['max_candidate_sets'] > 1:
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
 
-    use_pairs = (scoring == 'contrastive' and not options.get('align') and seeding == 'unbiased'
+    use_pairs = (scoring == 'contrastive' and not options.get('align') and seeding == 'positional'
                  and options.get('pairing') != 'overlapping')
     segment = partial(segment_document, language=options['language'], scoring=scoring, use_pairs=use_pairs)
     segmented = pool.imap(segment, documents) if pool is not None else map(segment, documents)
@@ -97,7 +97,7 @@ def prepare_collection(command, documents, options, *, pool=None):
         document_vectors = list(islice(vectors, count))
         rng = random.Random(options['seed'])
         # Only positional scoring uses these key vectors.
-        key_vectors = ((0.,) * options['dimensions'] if scoring == 'semstamp' or seeding != 'unbiased' else
+        key_vectors = ((0.,) * options['dimensions'] if scoring == 'semstamp' or seeding != 'positional' else
                        random_key_vector(rng, options['dimensions']) for _ in group)
         results[key] = (align_candidates(group, alternatives, document_vectors, key_vectors), alternatives)
     return results
