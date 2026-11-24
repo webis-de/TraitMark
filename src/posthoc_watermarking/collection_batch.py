@@ -36,6 +36,8 @@ def segment_document(document, *, language, scoring, use_pairs):
         if scoring == 'semstamp' and len(spans) < 2:
             raise click.ClickException('SemStamp requires at least two sentences.')
         unpaired = use_pairs and len(spans) % 2 == 1
+        if scoring == 'contrastive' and len(spans) < 2:
+            return [], unpaired
         if unpaired:
             spans.pop()
         return [span.sent.strip() for span in spans], unpaired

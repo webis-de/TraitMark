@@ -26,6 +26,40 @@ class CollectionBatchTests(unittest.TestCase):
             ('first', 'First. Second.'), ('second', 'Third. Fourth.')]))
         self.runner = CliRunner()
 
+    def test_single_sentence_contrastive_input_skips_api(self):
+        """Copy single sentences unchanged and report zero pairs under the CLI defaults."""
+
+        text = 'Only one sentence.\n'
+        source = self.root / 'input.txt'
+        source.write_text(text)
+        self.source.write_text(json.dumps({'id': 'one', 'text': text}) + '\n')
+        with patch.object(cli, 'api_client') as immediate, patch.object(collection_batch, 'api_client') as batch_client:
+            for many in (False, True):
+                for batch in (False, True):
+                    with self.subTest(many=many, batch=batch):
+                        suffix = '-many' if many else ''
+                        options = ['--yes', '--batch'] if batch else ['--yes']
+                        output = self.root / ('output.jsonl' if many else 'output.txt')
+                        report = self.root / ('scores.csv' if many else 'report.txt')
+                        result = self.runner.invoke(cli.main, [
+                            f'embed{suffix}', str(self.source if many else source), str(output), *options,
+                        ])
+                        self.assertEqual(result.exit_code, 0, result.output)
+                        rewritten = json.loads(output.read_text())['text'] if many else output.read_text()
+                        self.assertEqual(rewritten, text)
+                        result = self.runner.invoke(cli.main, [f'detect{suffix}', str(output), str(report), *options])
+                        self.assertEqual(result.exit_code, 0, result.output)
+                        if many:
+                            with report.open() as stream:
+                                row = next(csv.DictReader(stream))
+                            self.assertEqual(row['count'], '0')
+                            self.assertEqual(row['unpaired_sentence_excluded'], 'False')
+                            self.assertEqual(row['p_value'], '')
+                        else:
+                            self.assertIn('No complete sentence pairs to score.', report.read_text())
+            immediate.assert_not_called()
+            batch_client.assert_not_called()
+
     def test_batch_detection_caches_partial_hits(self):
         """Collection batches reuse cached embeddings and submit only misses."""
 
