@@ -56,7 +56,8 @@ def prepare_collection(command, documents, options, *, pool=None):
     use_pairs = (scoring == 'contrastive' and not options.get('align') and seeding == 'unbiased'
                  and options.get('pairing') != 'overlapping')
     segment = partial(segment_document, language=options['language'], scoring=scoring, use_pairs=use_pairs)
-    groups = pool.map(segment, documents) if pool is not None else list(map(segment, documents))
+    segmented = pool.imap(segment, documents) if pool is not None else map(segment, documents)
+    groups = list(tqdm(segmented, total=len(documents), desc='Splitting sentences', unit='document'))
 
     sentences = [sentence for group, _ in groups for sentence in group]
     if not sentences and command == 'embed':
