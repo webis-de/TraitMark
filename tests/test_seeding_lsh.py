@@ -17,7 +17,7 @@ from posthoc_watermarking import cli as c
 from posthoc_watermarking import rewrites
 from posthoc_watermarking import scoring as scoring_module
 from posthoc_watermarking.detection import complete_detection_statistics, detection_statistics
-from posthoc_watermarking.lsh import SemanticLSH, metadata, normalized
+from posthoc_watermarking.seeding import SemanticLSH, normalized, seeding_metadata
 
 
 class SemanticLSHTests(unittest.TestCase):
@@ -129,15 +129,17 @@ class SemanticLSHTests(unittest.TestCase):
         embedded = [scoring_module.Sentence(opposite, [key_vector, opposite], (0., 0.)),
                     scoring_module.Sentence(key_vector, [key_vector], (0., 0.))]
         with redirect_stdout(io.StringIO()):
-            rendered, selection = c.choose_lsh_rewrites(text, spans, embedded, paraphrases,
-                                                        'ordinary', 2, 'en', 42, 3, 0., True)
+            rendered, selection = c.choose_seeded_rewrites(
+                text, spans, embedded, paraphrases, 'ordinary', 'en', SemanticLSH(42, 2, margin=0.), 'lsh', True,
+            )
         self.assertEqual(rendered, 'Good. Next.')
         self.assertEqual(paraphrases[0], ['Bad. Extra.', 'Good.'])
         expected, _ = SemanticLSH(42, 2).score([opposite, key_vector], 'ordinary')
         self.assertEqual(selection.rewritten_scores, expected)
         with redirect_stdout(io.StringIO()):
-            rendered, selection = c.choose_lsh_rewrites(text, spans, embedded, paraphrases,
-                                                       'ordinary', 2, 'en', 42, 3, 1., True)
+            rendered, selection = c.choose_seeded_rewrites(
+                text, spans, embedded, paraphrases, 'ordinary', 'en', SemanticLSH(42, 2, margin=1.), 'lsh', True,
+            )
         self.assertEqual(rendered, text)
         self.assertEqual(selection.lsh_margin_fallbacks, 2)
 
@@ -160,7 +162,7 @@ class LSHCommandTests(unittest.TestCase):
 
                             return [normalized([random.Random(item + str(i)).gauss(0, 1) for i in range(8)])
                                     for item in texts]
-                        args = ['--lsh', '--lsh-margin', '0', '--scoring', scoring, '-d', '8']
+                        args = ['--seeding', 'lsh', '--lsh-margin', '0', '--scoring', scoring, '-d', '8']
                         if not two_sided:
                             args += ['--one-sided']
                         embed_args = (['embed-many', str(source), str(output)] if many
@@ -205,7 +207,7 @@ class LSHCommandTests(unittest.TestCase):
 
         for command in ('embed', 'detect', 'embed-many', 'detect-many'):
             help_result = CliRunner().invoke(c.main, [command, '--help'])
-            for option in ('--lsh', '--lsh-bits', '--lsh-margin'):
+            for option in ('--seeding', '--lsh-bits', '--lsh-margin'):
                 self.assertIn(option, help_result.output)
         with TemporaryDirectory() as temporary:
             source = Path(temporary) / 'input.txt'
@@ -213,7 +215,8 @@ class LSHCommandTests(unittest.TestCase):
             for option, value in (('--lsh-bits', '0'), ('--lsh-bits', '65'), ('--lsh-margin', 'nan'),
                                    ('--lsh-margin', 'inf'), ('--lsh-margin', '-1')):
                 with self.subTest(option=option, value=value), patch.object(c, 'api_client') as api:
-                    result = CliRunner().invoke(c.main, ['detect', str(source), '--lsh', option, value])
+                    args = ['detect', str(source), '--seeding', 'lsh', option, value]
+                    result = CliRunner().invoke(c.main, args)
                     self.assertEqual(result.exit_code, 2, result.output)
                     api.assert_not_called()
 
@@ -224,14 +227,14 @@ class LSHCommandTests(unittest.TestCase):
             root = Path(temporary)
             source, output = root / 'input.jsonl', root / 'output.jsonl'
             source.write_text(''.join(json.dumps({'id': key, 'text': key}) + '\n' for key in ('first', 'second')))
-            args = ['detect-many', str(source), str(output), '--lsh', '--lsh-bits', '4']
+            args = ['detect-many', str(source), str(output), '--seeding', 'lsh', '--lsh-bits', '4']
             def detect(input_file, scoring, seed, alpha, lsh_bits, lsh_margin, **options):
                 """Provide detect for the test."""
 
                 if input_file.read_text() == 'second':
                     raise KeyboardInterrupt()
                 stats = detection_statistics([.1], .5, scoring, seed, alpha)
-                stats.update(metadata(lsh_bits, lsh_margin, scoring))
+                stats.update(seeding_metadata('lsh', lsh_bits=lsh_bits, lsh_margin=lsh_margin))
                 return stats
             with patch.object(c.detect, 'callback', side_effect=detect):
                 result = CliRunner().invoke(c.main, args)
@@ -253,7 +256,7 @@ class LSHCommandTests(unittest.TestCase):
             callback.assert_called_once()
             with output.open() as stream:
                 for stats in csv.DictReader(stream):
-                    self.assertEqual(stats['lsh'], 'True')
+                    self.assertEqual(stats['seeding'], 'lsh')
                     self.assertEqual(int(stats['lsh_bits']), 4)
                     self.assertEqual(stats['score_unit'], 'adjacent pair')
             self.assertFalse(list(root.glob('*.sqlite3')))
@@ -261,7 +264,7 @@ class LSHCommandTests(unittest.TestCase):
     def test_completing_statistics_preserves_lsh_mode(self):
         """Check that completing statistics preserves lsh mode."""
 
-        options = {'scoring': 'contrastive', 'seed': 42, 'alpha': .01, 'lsh': True,
+        options = {'scoring': 'contrastive', 'seed': 42, 'alpha': .01, 'seeding': 'lsh',
                    'lsh_bits': 5, 'lsh_margin': .1}
         statistics = complete_detection_statistics(None, options)
         self.assertEqual(statistics['score_unit'], 'adjacent pair')

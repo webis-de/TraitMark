@@ -22,9 +22,9 @@ import click
 import pysbd
 from pysbd.utils import TextSpan
 
-from .lsh import SemanticLSH
 from .paraphrasing import generate_paraphrases
 from .provider import embed_vectors
+from .seeding import Seeder
 from .scoring import Selection, Sentence, select_contrastive, select_ordinary, select_overlapping
 
 
@@ -50,6 +50,7 @@ def render_rewrites(text: str, spans: list[TextSpan], rewrites: list[str]) -> tu
         start, end = sentence_bounds(span)
         separator = text[cursor:start]
         parts.extend((separator, rewrite))
+        # Recompute output offsets because each rewrite can change later character positions.
         offset += len(separator)
         bounds.append((offset, offset + len(rewrite)))
         offset += len(rewrite)
@@ -138,6 +139,7 @@ def choose_rewrites(
 
         selected = (dict(enumerate(selection.indexes)) if pairing == 'overlapping' and scoring != 'ordinary'
                     else dict(zip(available, selection.indexes, strict=True)))
+        # Fill unscored positions with index zero so output remains aligned to every input sentence.
         selection.indexes = [selected.get(index, 0) for index in range(len(embedded))]
         rewrites = [
             candidates[index]
@@ -158,6 +160,7 @@ def choose_rewrites(
         rewrite_indexes_to_reselect = reselect_boundary_rewrites(changed, expected, actual)
         for index in rewrite_indexes_to_reselect:
             choice = selection.indexes[index]
+            # Remove the failed choice from both parallel lists before trying selection again.
             paraphrases[index].pop(choice)
             available[index].candidates.pop(choice)
             discarded += 1
@@ -173,32 +176,45 @@ def choose_rewrites(
             discarded += len(changed)
 
 
-def choose_lsh_rewrites(
-        text: str, spans: list[TextSpan], embedded: list[Sentence | None], paraphrases: list[list[str]],
-        scoring: str, dimensions: int, language: str, seed: int, bits: int, margin: float, one_sided: bool = False,
+def choose_seeded_rewrites(
+        text: str,
+        spans: list[TextSpan],
+        embedded: list[Sentence | None],
+        paraphrases: list[list[str]],
+        scoring: str,
+        language: str,
+        seeder: Seeder,
+        seeding: str,
+        one_sided: bool = False,
         beams: int = 16,
 ) -> tuple[str, Selection]:
-    """Select and render candidates using LSH key synchronization."""
+    """Select and render candidates using content-derived key synchronization."""
 
-    hasher = SemanticLSH(seed, dimensions, bits, margin)
     segmenter = pysbd.Segmenter(language=language, char_span=True)
     originals = [span.sent.strip() for span in spans]
     original_vectors = [item.original if item is not None else None for item in embedded]
-    original_scores, null_sd = hasher.score(original_vectors, scoring)
-    label = 'Sentence / LSH ordinary' if scoring == 'ordinary' else 'Adjacent pair / LSH contrastive'
+    original_scores, null_sd = seeder.score(original_vectors, scoring)
+    seeding_label = 'LSH' if seeding == 'lsh' else 'Fourier'
+    label = f'Sentence / {seeding_label} ordinary' if scoring == 'ordinary' else \
+        f'Adjacent pair / {seeding_label} contrastive'
 
     if any(item is None for item in embedded):
-        click.echo('Kept original text because an embedding needed for LSH selection is unavailable.', err=True)
+        click.echo(f'Kept original text because an embedding needed for {seeding} selection is unavailable.', err=True)
         return text, Selection(label, [-1] * len(embedded), original_scores, original_scores.copy(), null_sd, null_sd)
 
     choices = []
     for sign in ((1,) if one_sided else (1, -1)):
+        # Each direction gets independent candidate pools because boundary failures prune candidates.
         texts = [list(items) for items in paraphrases]
         vectors = [list(item.candidates) for item in embedded if item is not None]
+        original_fallback = [False] * len(texts)
         discarded = 0
 
         while True:
-            indexes, chosen, fallback = hasher.select(original_vectors, vectors, scoring, sign, beams=beams)
+            indexes, chosen, fallback = seeder.select(original_vectors, vectors, scoring, sign, beams=beams)
+            # A sentence whose pool was exhausted is represented internally by its original embedding.
+            indexes = [-1 if original_fallback[i] and index == 0 else index
+                       for i, index in enumerate(indexes)]
             rewrites = [originals[i] if index == -1 else texts[i][index] for i, index in enumerate(indexes)]
             changed = [index for index, rewrite in enumerate(rewrites) if rewrite != originals[index]]
             if changed:
@@ -208,20 +224,27 @@ def choose_lsh_rewrites(
                 rendered, expected, actual = text, [], []
 
             if actual == expected:
-                scores, rewrite_sd = hasher.score(chosen, scoring)
+                scores, rewrite_sd = seeder.score(chosen, scoring)
                 selection = Selection(label, indexes, original_scores, scores, null_sd, rewrite_sd)
                 strength = abs(fmean(scores)) / rewrite_sd if scores and rewrite_sd else -math.inf
                 choices.append((strength, rendered, selection, fallback, discarded))
                 break
 
+            # Re-run the search after excluding rewrites that changed segmentation.
             for i in reselect_boundary_rewrites(changed, expected, actual) or changed:
                 texts[i].pop(indexes[i])
                 vectors[i].pop(indexes[i])
                 discarded += 1
+                if not texts[i]:
+                    # Keep a valid path available even when every paraphrase breaks sentence boundaries.
+                    texts[i].append(originals[i])
+                    vectors[i].append(original_vectors[i])
+                    original_fallback[i] = True
 
     _, rendered, selection, fallback, discarded = max(choices, key=lambda item: item[0])
     selection.boundary_skipped = sum(choice[4] for choice in choices)
-    selection.lsh_margin_fallbacks = fallback
+    if seeding == 'lsh':
+        selection.lsh_margin_fallbacks = fallback
 
     return rendered, selection
 
@@ -235,6 +258,7 @@ def add_candidate_set(client, originals, pending, paraphrases, embedded, *, cand
                      batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort)
     additions = []
     for index, alternatives in zip(pending, extra, strict=True):
+        # A new paraphrasing round may repeat earlier outputs; keep only unseen strings.
         seen = {originals[index], *paraphrases[index]}
         for candidate in alternatives:
             if candidate not in seen:
@@ -332,6 +356,7 @@ def align_candidates(sentences, paraphrases, vectors, key_vectors):
     remaining_vectors = iter(vectors)
     for index, (alternatives, key_vector) in enumerate(zip(paraphrases, key_vectors, strict=True)):
         original = next(remaining_vectors)
+        # Embedding providers may return None for individual candidates; discard those pairs together.
         valid = [(candidate, vector) for candidate, vector in zip(
             alternatives, islice(remaining_vectors, len(alternatives)), strict=True
         ) if vector is not None]

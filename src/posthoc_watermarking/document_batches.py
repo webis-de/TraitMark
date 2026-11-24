@@ -185,7 +185,7 @@ def report_embedding_summary(statistics: list[dict], scoring: str, alpha: float,
     click.echo(f'Documents processed = {len(statistics)}')
     click.echo(f'Documents with an unpaired sentence copied = '
                f'{sum(item['unpaired_sentence_copied'] for item in statistics)}')
-    dependent = any(item['blind_detection'].get('lsh', False) or
+    dependent = any(item['blind_detection'].get('seeding', 'unbiased') != 'unbiased' or
                     (scoring == 'contrastive' and item['blind_detection'].get('score_unit') == 'adjacent pair')
                     for item in statistics)
     if not dependent:
@@ -245,9 +245,13 @@ def checkpoint_signature(operation, source, output, options, documents):
 
     settings = {key: value for key, value in options.items()
                 if key not in {'api_key_file', 'n_jobs', 'batch', 'cancel', 'no_cache'}}
-    if not settings.get('lsh'):
+    if settings.get('seeding', 'unbiased') == 'unbiased':
+        settings.pop('seeding', None)
+    if settings.get('seeding') != 'lsh':
         for key in ('lsh', 'lsh_bits', 'lsh_margin'):
             settings.pop(key, None)
+    if settings.get('seeding') != 'fourier':
+        settings.pop('fourier_bandwidth', None)
     drift = settings.pop('alignment_drift', DEFAULT_ALIGNMENT_DRIFT)
     if settings.get('align'):
         settings['alignment_calibration'] = ('weighted-fixed-and-search-contrast-gap-v2'
@@ -597,25 +601,25 @@ def summarize_collection(db, operation, options):
     if operation == 'embed':
         skipped = sum(item.get('boundary_skipped', 0) for item in statistics)
         click.echo(f'Candidates skipped to preserve sentence boundaries = {skipped}')
-        if options.get('lsh'):
+        if options.get('seeding') == 'lsh':
             fallbacks = sum(item.get('lsh_margin_fallbacks', 0) for item in statistics)
             click.echo(f'Original sentences retained because of the LSH margin = {fallbacks}')
 
 
-def validate_pairing(scoring, lsh, pairing):
+def validate_pairing(scoring, seeding, pairing):
     """Validate contrastive pairing options."""
 
     if pairing is not None and scoring != 'contrastive':
         raise click.UsageError('--pairing requires --scoring contrastive.')
-    if lsh and scoring == 'contrastive' and pairing == 'non-overlapping':
-        raise click.UsageError('--lsh requires overlapping contrastive pairs.')
+    if seeding != 'unbiased' and scoring == 'contrastive' and pairing == 'non-overlapping':
+        raise click.UsageError('--seeding lsh/fourier requires overlapping contrastive pairs.')
 
 
-def validate_alignment(align, scoring, lsh):
+def validate_alignment(align, scoring, seeding):
     """Check whether the requested watermark uses positional key vectors."""
 
-    if align and (lsh or scoring == 'semstamp'):
-        raise click.UsageError('--align requires a positional watermark (ordinary or contrastive without --lsh).')
+    if align and (seeding != 'unbiased' or scoring == 'semstamp'):
+        raise click.UsageError('--align requires positional key vectors (ordinary or contrastive with --seeding unbiased).')
 
 
 def run_collection(command: click.Command, source: Path, output: Path | None, options: dict) -> None:
@@ -624,8 +628,8 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
     options = options.copy()
     yes = options.pop('yes', False)
 
-    validate_pairing(options.get('scoring'), options.get('lsh'), options.get('pairing'))
-    validate_alignment(options.get('align'), options.get('scoring'), options.get('lsh'))
+    validate_pairing(options.get('scoring'), options.get('seeding', 'unbiased'), options.get('pairing'))
+    validate_alignment(options.get('align'), options.get('scoring'), options.get('seeding', 'unbiased'))
 
     if options.get('batch') and output is None:
         raise click.UsageError('--batch requires an output file.')

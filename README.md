@@ -7,7 +7,7 @@ the original text.
 The default method scores consecutive sentence pairs (`contrastive`). The alternative scores individual sentences
 (`ordinary`). Rewriting preserves sentence boundaries and whitespace between sentences.
 Use `--pairing overlapping` with contrastive embedding and detection to score every adjacent pair.
-The default without LSH is `--pairing non-overlapping`. Overlapping scores share key vectors and the
+The default with `--seeding unbiased` is `--pairing non-overlapping`. Overlapping scores share key vectors and the
 detector accounts for their covariance in its null variance. Its p-value remains a normal approximation.
 
 ## Getting started
@@ -30,16 +30,17 @@ By default, embedding selects a positive or negative direction for the whole doc
 both tails. Use `--one-sided` on both embedding and detection to select positive-direction watermarking and
 one-sided detection, including the `-many` commands.
 
-Use `--lsh` on both commands for [SemStamp-style semantic anchoring](https://aclanthology.org/2024.naacl-long.226/):
-the previous emitted sentence's embedding is hashed with random hyperplanes to select the next key vector.
-Candidates close to hash boundaries are discarded. If none remain, the original sentence is kept. Defaults are
-2 hash bits and a cosine margin of 0.01. Contrastive scoring then uses overlapping adjacent pairs, allowing
-synchronization to recover after an insertion or boundary edit once unchanged sentence context resumes.
-Paraphrasing and sentence splitting can still change hashes.
-This adapts SemStamp's anchoring to projection scores rather than implementing its full generation algorithm.
-LSH embedding also uses `--beams`. Detection uses only local sentence context.
+`--seeding` chooses how key vectors are assigned. The default, `unbiased`, draws independent random vectors.
+All three seeding choices work with `ordinary` and `contrastive` scoring; SemStamp has its own partition-based scheme.
+`--seeding lsh` hashes the previous emitted sentence's embedding with random hyperplanes to select the next key vector.
+It uses overlapping adjacent pairs for contrastive scoring, and can recover synchronization after a local insertion or
+boundary edit when unchanged context resumes. Candidates near hash boundaries are discarded; `--lsh-bits` and
+`--lsh-margin` control the hash and boundary margin. `--seeding fourier` instead maps the previous sentence embedding
+to a smooth key vector with random Fourier features. `--fourier-bandwidth` controls how quickly keys change as the
+embedding changes. Both seeded modes use `--beams` during embedding.
+
+`--scoring semstamp` provides a separate post-hoc adaptation of SemStamp (Hou et al., 2024a/b).
 To replenish insufficient candidate pools, set `--max-candidate-sets` above its default of 1.
-Extra sets are requested only for sentences with too few distinct candidates that pass the boundary and margin checks.
 
 `--scoring semstamp` provides a post-hoc adaptation of SemStamp (Hou et al., 2024a/b).
 
@@ -207,9 +208,9 @@ A significant paired improvement does not necessarily imply successful blind det
 length, paraphrase quality, and candidate diversity. Power estimates give approximate document lengths needed for
 reliable detection under effects similar to those observed.
 
-With `--lsh`, blind detection accounts for reused key vectors and overlapping pairs in its null variance. P-values
-use a normal approximation. Check calibration on unwatermarked texts. Paired comparisons are descriptive and
-power estimates are omitted because the scores are dependent.
+Seeded modes use dependent scores, so paired comparisons are descriptive and power estimates are omitted. The current
+Fourier-seeding p-value calculation still uses the existing normal approximation; check its calibration on
+unwatermarked texts before interpreting significance.
 
 ## Running tests
 

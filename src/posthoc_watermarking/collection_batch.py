@@ -47,12 +47,13 @@ def prepare_collection(command, documents, options, *, pool=None):
     """Prepare paraphrases and embeddings for a document collection."""
 
     scoring = options['scoring']
-    if scoring == 'semstamp' and options.get('lsh'):
-        raise click.UsageError('--lsh cannot be combined with --scoring semstamp.')
+    seeding = options.get('seeding', 'unbiased')
+    if scoring == 'semstamp' and seeding != 'unbiased':
+        raise click.UsageError('--seeding applies to ordinary or contrastive scoring, not SemStamp.')
     if command == 'embed' and options['max_candidate_sets'] > 1:
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
 
-    use_pairs = (scoring == 'contrastive' and not options.get('align') and not options['lsh']
+    use_pairs = (scoring == 'contrastive' and not options.get('align') and seeding == 'unbiased'
                  and options.get('pairing') != 'overlapping')
     segment = partial(segment_document, language=options['language'], scoring=scoring, use_pairs=use_pairs)
     groups = pool.map(segment, documents) if pool is not None else list(map(segment, documents))
@@ -85,7 +86,8 @@ def prepare_collection(command, documents, options, *, pool=None):
     results = {}
     candidate_iter = iter(candidates or [])
     groups_by_document = zip(documents, groups, strict=True)
-    for (key, _), (group, unpaired) in tqdm(groups_by_document, total=len(documents), desc='Preparing', unit='document'):
+    for (key, _), (group, unpaired) in tqdm(groups_by_document,
+                                            total=len(documents), desc='Preparing', unit='document'):
         if command == 'detect':
             results[key] = PreparedDetection(list(islice(vectors, len(group))), len(group), unpaired)
             continue
@@ -93,7 +95,8 @@ def prepare_collection(command, documents, options, *, pool=None):
         count = sum(1 + len(items) for items in alternatives)
         document_vectors = list(islice(vectors, count))
         rng = random.Random(options['seed'])
-        key_vectors = ((0.,) * options['dimensions'] if options['lsh'] else
-                      random_key_vector(rng, options['dimensions']) for _ in group)
+        # k_0 is initialised later for seeding methods other than unbiased.
+        key_vectors = ((0.,) * options['dimensions'] if seeding != 'unbiased' else
+                       random_key_vector(rng, options['dimensions']) for _ in group)
         results[key] = (align_candidates(group, alternatives, document_vectors, key_vectors), alternatives)
     return results
