@@ -439,7 +439,7 @@ def score_chunk(jobs):
     return results
 
 
-def scored_documents(command, remaining, input_file, rewritten, options, prepared, pool, workers, chunk_size, total):
+def scored_documents(command, remaining, input_file, rewritten, options, prepared, pool, workers, chunk_size):
     """Prepare documents and yield their scores in input order."""
 
     queued = deque()
@@ -465,9 +465,7 @@ def scored_documents(command, remaining, input_file, rewritten, options, prepare
                 statistics = complete_detection_statistics(statistics, options)
             yield key, text, report, statistics
 
-    for index, (key, text) in remaining:
-        if not options.get('batch'):
-            click.echo(f'Processing {key} ({index}/{total})', err=True)
+    for _, (key, text) in remaining:
         try:
             result = process_document(command, key, text, input_file, rewritten, options, prepared.get(key))
         except KeyboardInterrupt:
@@ -511,6 +509,7 @@ def process_pending(db, command, documents, done, output, directory, options):
     batch_mode = options.get('batch', False)
     commit_every = 10 if operation == 'detect' and batch_mode else 1
     pending = [(key, text) for key, text in documents if json.dumps(key) not in done]
+    display_reports = []
 
     pool_context = nullcontext()
     jobs = options.get('n_jobs', 1)
@@ -537,9 +536,10 @@ def process_pending(db, command, documents, done, output, directory, options):
             # Amortize IPC for cheaper scores while leaving enough chunks to balance the workers.
             chunk_size = max(1, min(16, len(pending) // (4 * document_workers)))
         results = scored_documents(command, remaining, input_file, rewritten, options, prepared, pool,
-                                   document_workers if pool is not None else 0, chunk_size, len(documents))
-        if batch_mode and pending:
-            results = tqdm(results, total=len(pending), desc='Scoring', unit='document')
+                                   document_workers if pool is not None else 0, chunk_size)
+        if pending:
+            description = 'Scoring' if batch_mode else 'Processing'
+            results = tqdm(results, total=len(pending), desc=description, unit='document')
         for index, (key, text, report, statistics) in enumerate(results, start=1):
             token = json.dumps(key)
 
@@ -572,7 +572,10 @@ def process_pending(db, command, documents, done, output, directory, options):
                 export_document(output, key, text if operation == 'embed' else report)
 
             if not batch_mode:
-                click.echo(f'\n{report}')
+                display_reports.append(f'\n{report}')
+
+        for report in display_reports:
+            click.echo(report)
 
 
 def summarize_collection(db, operation, options):

@@ -416,7 +416,7 @@ def detect(
             with api_client(api_key, endpoint) as client:
                 if isinstance(client, OpenAI):
                     client._embedding_cache_enabled = not no_cache
-                vectors = embed_vectors(client, sentences, embedding_model, dimensions, batch=batch)
+                vectors = embed_vectors(client, sentences, embedding_model, dimensions, batch=batch, progress=render)
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
 
