@@ -91,7 +91,7 @@ def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
 
 def embed_vectors(
         client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, batch: bool = False,
-        _skip_cache: bool = False,
+        progress: bool = True, _skip_cache: bool = False,
 ) -> list[Vector | None]:
     """Embed texts and normalize their vectors."""
 
@@ -115,7 +115,7 @@ def embed_vectors(
             if missing:
                 # Release the database lock during network requests.
                 vectors = embed_vectors(client, list(missing.values()), model, dimensions, batch=batch,
-                                        _skip_cache=True)
+                                        progress=progress, _skip_cache=True)
                 for digest, vector in zip(missing, vectors, strict=True):
                     found[digest] = vector
                     if vector is not None:
@@ -185,10 +185,18 @@ def embed_vectors(
         vectors = list(chain.from_iterable(results))
     else:
         vectors = []
-        with tqdm(total=len(texts), desc='Embedding', unit='text') as progress:
+
+        def embed_requests(progress_bar=None):
             for request in requests:
                 vectors.extend(immediate(request))
-                progress.update(request.input_count)
+                if progress_bar is not None:
+                    progress_bar.update(request.input_count)
+
+        if progress:
+            with tqdm(total=len(texts), desc='Embedding', unit='text') as progress_bar:
+                embed_requests(progress_bar)
+        else:
+            embed_requests()
     skipped = sum(vector is None for vector in vectors)
     if skipped:
         click.echo(f'Embeddings skipped after provider content rejection = {skipped}', err=True)
