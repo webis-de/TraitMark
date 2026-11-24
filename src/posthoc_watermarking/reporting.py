@@ -194,8 +194,8 @@ def report_paired_comparison(selection: Selection, sentences_per_observation: in
         for old, new in zip(selection.original_scores, selection.rewritten_scores, strict=True)
     ]
     mean_delta = fmean(deltas)
-    dependence = ('LSH' if seeding == 'lsh' else 'Fourier') if seeding != 'unbiased' else 'overlapping pair'
-    dependent = seeding != 'unbiased' or overlapping
+    dependence = ('LSH' if seeding == 'lsh' else 'Fourier') if seeding != 'positional' else 'overlapping pair'
+    dependent = seeding != 'positional' or overlapping
     paired_description = (f'descriptive, dependent {dependence} scores' if dependent
                           else f'two-sided paired t-test, alpha = {alpha}')
     click.echo(f'\nPaired comparison (rewrite vs. original, {paired_description})')
@@ -228,7 +228,7 @@ def report_embedding(
         alpha: float,
         one_sided: bool = False,
         skipped: int = 0,
-        seeding: str = 'unbiased',
+        seeding: str = 'positional',
         lsh_bits: int = 2,
         lsh_margin: float = .01,
         fourier_bandwidth: float = .5,
@@ -251,7 +251,7 @@ def report_embedding(
 
         alternative = 'one-sided' if one_sided else 'two-sided'
         click.echo(f'\nBlind detection (rewrite vs. theoretical null, {alternative} one-sample z-test)')
-        if seeding != 'unbiased' or overlapping:
+        if seeding != 'positional' or overlapping:
             statistics['blind_detection'] = detection_statistics(
                 selection.rewritten_scores, selection.rewrite_null_sd, scoring, seed, alpha, one_sided=one_sided,
             )
@@ -276,12 +276,12 @@ def report_embedding(
 
     if skipped:
         unit_label = 'sentence' if scoring == 'ordinary' else \
-            'adjacent pair' if seeding != 'unbiased' or overlapping else 'pair'
+            'adjacent pair' if seeding != 'positional' or overlapping else 'pair'
         statistics['blind_detection']['unavailable_score_count'] = skipped
         click.echo(f'Unavailable embeddings left {skipped} {unit_label} score(s) uncounted.')
     if unpaired:
         click.echo('The final unpaired sentence was copied unchanged.')
-    if seeding != 'unbiased':
+    if seeding != 'positional':
         statistics['blind_detection'].update(seeding_metadata(
             seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
         ))

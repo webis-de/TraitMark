@@ -162,7 +162,7 @@ class DocumentBatchTests(unittest.TestCase):
         self.assertEqual(self.records(output)[0]['id'], 'first')
         text = self.root / 'text'
         text.write_text('Only one sentence.')
-        result = self.runner.invoke(main, ['embed', str(text), '/dev/null', '--seeding', 'unbiased'])
+        result = self.runner.invoke(main, ['embed', str(text), '/dev/null', '--seeding', 'positional'])
         self.assertEqual(result.exit_code, 0, result.output)
 
     def test_directory_detection_to_csv(self):
@@ -294,14 +294,14 @@ class DocumentBatchTests(unittest.TestCase):
                       side_effect=lambda client, texts, model, count, **kw: [[text] for text in texts]) as generate, \
                 patch('posthoc_watermarking.cli.embed_vectors', side_effect=vectors):
             result = self.invoke('embed-many', source, output, '-d', '2', '-c', '1', '-j', '2',
-                                 '--seeding', 'unbiased')
+                                 '--seeding', 'positional')
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertIn('Processing:', result.output)
             self.assertEqual((output / 'one.txt').read_text(), text)
             self.assertEqual(generate.call_args.kwargs,
                              {'batch': False, 'n_jobs': 2, 'thinking_effort': 'low', 'progress': True,
                               'many_mode': True})
-            result = self.invoke('detect-many', output, reports, '-d', '2', '--seeding', 'unbiased')
+            result = self.invoke('detect-many', output, reports, '-d', '2', '--seeding', 'positional')
             self.assertEqual(result.exit_code, 0, result.output)
         first = (reports / 'one.txt').read_text().split('\n', 1)[1]
         second = (reports / 'two.txt').read_text().split('\n', 1)[1]
@@ -659,7 +659,7 @@ class DocumentBatchTests(unittest.TestCase):
             return report_detection(scores, null_sd, scoring, seed, alpha)
 
         with patch.object(detect, 'callback', callback):
-            result = self.invoke('detect-many', source, output, '--seeding', 'unbiased')
+            result = self.invoke('detect-many', source, output, '--seeding', 'positional')
         self.assertEqual(result.exit_code, 0, result.output)
         summary = result.output.split('Detection summary')[1]
         for line in ('Documents processed = 4', 'Documents with scores = 3',
@@ -760,7 +760,7 @@ class DocumentBatchTests(unittest.TestCase):
 
         with patch.object(detect, 'callback', return_value=statistics) as callback, \
                 patch('posthoc_watermarking.document_batches.render_detection', side_effect=render_after_write):
-            result = self.invoke('detect-many', source, output, '--seeding', 'unbiased')
+            result = self.invoke('detect-many', source, output, '--seeding', 'positional')
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIs(callback.call_args.kwargs['render'], False)
         self.assertIn('ID = "document-é"\n' + render_detection(statistics), result.output)
@@ -777,7 +777,7 @@ class DocumentBatchTests(unittest.TestCase):
         with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
                 patch.object(cli, 'embed_vectors', return_value=[(1., 0.), (1., 0.)]):
             result = self.invoke('detect-many', source, output, '-d', '2', '--scoring', 'contrastive',
-                                 '--seeding', 'unbiased')
+                                 '--seeding', 'positional')
         self.assertEqual(result.exit_code, 0, result.output)
         short, zero = self.records(output)
         self.assertEqual(short['count'], 0)
@@ -886,7 +886,7 @@ class DocumentBatchTests(unittest.TestCase):
         source.mkdir()
         (source / 'one.txt').write_text('Only one sentence.')
         output = self.root / 'watermarked'
-        result = self.invoke('embed-many', source, output, '--seeding', 'unbiased')
+        result = self.invoke('embed-many', source, output, '--seeding', 'positional')
         self.assertEqual(result.exit_code, 0, result.output)
         summary = result.output.split('Embedding summary')[1]
         self.assertIn('Documents with an unpaired sentence copied = 1', summary)

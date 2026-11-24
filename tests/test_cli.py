@@ -54,10 +54,10 @@ class CliTests(unittest.TestCase):
                 patch.object(c, 'generate_paraphrases',
                              side_effect=lambda client, texts, *a, **kw: [[x] for x in texts]), \
                 patch.object(c, 'embed_vectors', side_effect=embeddings):
-            embedded = self.invoke('embed', '--seeding', 'unbiased', '--pairing', 'overlapping', '-c', '1')
+            embedded = self.invoke('embed', '--seeding', 'positional', '--pairing', 'overlapping', '-c', '1')
             self.assertEqual(embedded.exit_code, 0, embedded.output)
             detected = self.runner.invoke(
-                c.main, ['detect', str(self.output), '-d', '2', '--seeding', 'unbiased', '--pairing', 'overlapping'])
+                c.main, ['detect', str(self.output), '-d', '2', '--seeding', 'positional', '--pairing', 'overlapping'])
         self.assertEqual(detected.exit_code, 0, detected.output)
         self.assertIn('Scored adjacent pair count = 2', detected.output)
         self.assertIn('dependent overlapping pair scores', embedded.output)
@@ -218,9 +218,9 @@ class CliTests(unittest.TestCase):
         with patch.object(c, 'api_client', return_value=nullcontext(None)), \
                 patch.object(c, 'generate_paraphrases', return_value=[[text] for text in candidates]), \
                 patch.object(c, 'embed_vectors', side_effect=embeddings):
-            embedded = self.invoke('embed', '-m', 'contrastive', '--seeding', 'unbiased', '--one-sided', '-c', '1')
+            embedded = self.invoke('embed', '-m', 'contrastive', '--seeding', 'positional', '--one-sided', '-c', '1')
             detected = self.runner.invoke(c.main,
-                                          ['detect', str(self.output), '-m', 'contrastive', '--seeding', 'unbiased',
+                                          ['detect', str(self.output), '-m', 'contrastive', '--seeding', 'positional',
                                            '-d', '2',
                                            '--one-sided'])
         self.assertEqual(embedded.exit_code, 0, embedded.output)
@@ -250,8 +250,8 @@ class CliTests(unittest.TestCase):
 
         self.source.write_text('Only one sentence.')
         with patch.object(c, 'api_client') as client:
-            embedded = self.invoke('embed', '--seeding', 'unbiased')
-            detected = self.invoke('detect', '--seeding', 'unbiased')
+            embedded = self.invoke('embed', '--seeding', 'positional')
+            detected = self.invoke('detect', '--seeding', 'positional')
         self.assertEqual(embedded.exit_code, 0, embedded.output)
         self.assertEqual(detected.exit_code, 0, detected.output)
         self.assertEqual(self.output.read_text(), 'Only one sentence.')
@@ -267,7 +267,7 @@ class CliTests(unittest.TestCase):
                                                              return_value=nullcontext(None)) as factory, \
                     patch.object(c, 'embed_vectors',
                                  side_effect=lambda client, texts, *args, **kw: [(1, 0)] * len(texts)) as vectors:
-                result = self.invoke('detect', '--scoring', scoring, '--seeding', 'unbiased', '--endpoint',
+                result = self.invoke('detect', '--scoring', scoring, '--seeding', 'positional', '--endpoint',
                                      'http://example.test/v1')
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(len(vectors.call_args.args[1]), count)
@@ -300,7 +300,7 @@ class CliTests(unittest.TestCase):
         client.assert_not_called()
         self.source.write_text('Only one sentence.')
         with patch.object(c.click, 'open_file', side_effect=OSError('disk full')):
-            result = self.invoke('embed', '-y', '--seeding', 'unbiased')
+            result = self.invoke('embed', '-y', '--seeding', 'positional')
         self.assertEqual(result.exit_code, 1)
         self.assertIn('Could not write', result.output)
         self.assertEqual(self.output.read_text(), 'existing')
@@ -324,7 +324,7 @@ class CliTests(unittest.TestCase):
         for flag, reply in (([], 'y\n'), (['-y'], None), (['--yes'], None)):
             self.output.write_text('old')
             with self.subTest(flag=flag):
-                result = self.invoke('embed', '--seeding', 'unbiased', *flag, input=reply)
+                result = self.invoke('embed', '--seeding', 'positional', *flag, input=reply)
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(self.output.read_text(), 'Only one sentence.')
                 if flag:
@@ -337,7 +337,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 2, result.output)
         self.assertIn('distinct from the input', result.output)
         self.source.write_text('Only one sentence.')
-        result = self.invoke('detect', '--yes', '--seeding', 'unbiased')
+        result = self.invoke('detect', '--yes', '--seeding', 'positional')
         self.assertEqual(result.exit_code, 0, result.output)
 
     def test_paraphrasing_fallback_preserves_embedding_alignment(self):

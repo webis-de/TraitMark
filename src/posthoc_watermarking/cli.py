@@ -49,7 +49,7 @@ def observation_count(sentence_count: int, scoring: str, seeding: str, pairing: 
 
     if scoring == 'ordinary':
         return sentence_count
-    return max(0, sentence_count - 1) if seeding != 'unbiased' or pairing == 'overlapping' else sentence_count // 2
+    return max(0, sentence_count - 1) if seeding != 'positional' or pairing == 'overlapping' else sentence_count // 2
 
 
 def validate_finite(_ctx: click.Context, _param: click.Parameter, value: float) -> float:
@@ -78,7 +78,7 @@ def text_options(command):
                      help='Contrastive sentence pairing (default: overlapping with semantic seeding, otherwise non-overlapping).'),
         click.option('--one-sided', is_flag=True,
                      help='Embed in the positive direction and use one-sided blind detection.'),
-        click.option('--seeding', type=click.Choice(['unbiased', 'lsh', 'fourier']), default='fourier',
+        click.option('--seeding', type=click.Choice(['positional', 'lsh', 'fourier']), default='fourier',
                      show_default=True, help='Key seeding for ordinary and contrastive scoring.'),
         click.option('--lsh-bits', type=click.IntRange(1, 64), default=2, show_default=True,
                      help='Number of semantic hash hyperplanes with --seeding lsh.'),
@@ -137,7 +137,7 @@ def load_candidates(
     vectors = embed_vectors(client, texts, embedding_model, dimensions, batch=batch, progress=progress,
                             many_mode=many_mode)
     rng = random.Random(seed)
-    key_vectors = ((0.,) * dimensions if seeding != 'unbiased' else random_key_vector(rng, dimensions)
+    key_vectors = ((0.,) * dimensions if seeding != 'positional' else random_key_vector(rng, dimensions)
                    for _ in sentences)
     embedded = align_candidates(sentences, paraphrases, vectors, key_vectors)
 
@@ -190,7 +190,7 @@ def embed(
         batch: bool,
         yes: bool = False,
         one_sided: bool = False,
-        seeding: str = 'unbiased',
+        seeding: str = 'positional',
         lsh_bits: int = 2,
         lsh_margin: float = .01,
         fourier_bandwidth: float = .5,
@@ -217,7 +217,7 @@ def embed(
     if batch and max_candidate_sets > 1:
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
 
-    unpaired = seeding == 'unbiased' and pairing != 'overlapping' and scoring == 'contrastive' and len(spans) % 2 == 1
+    unpaired = seeding == 'positional' and pairing != 'overlapping' and scoring == 'contrastive' and len(spans) % 2 == 1
     scored_spans = spans[:-1] if unpaired else spans
     sentences = [span.sent.strip() for span in scored_spans]
     observations = observation_count(len(sentences), scoring, seeding, pairing)
@@ -282,7 +282,7 @@ def embed(
                                               language, alpha, beams, selection=semstamp_selection)
     elif not observations:
         rendered, selection = text, Selection('Contrast pair / contrastive', [], [], [], 0., 0.)
-    elif seeding != 'unbiased':
+    elif seeding != 'positional':
         seeder = (SemanticLSH(seed, dimensions, lsh_bits, lsh_margin) if seeding == 'lsh' else
                   FourierSeeding(seed, dimensions, fourier_bandwidth))
         rendered, selection = choose_seeded_rewrites(
@@ -308,7 +308,7 @@ def embed(
                               skipped=observations - len(selection.original_scores),
                               seeding=seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
                               fourier_bandwidth=fourier_bandwidth,
-                              overlapping=(seeding == 'unbiased' and pairing == 'overlapping'
+                              overlapping=(seeding == 'positional' and pairing == 'overlapping'
                                            and scoring == 'contrastive'))
     result['boundary_skipped'] = selection.boundary_skipped
     result['blind_detection'].update(seeding_metadata(
@@ -353,7 +353,7 @@ def detect(
         yes: bool = False,
         render: bool = True,
         one_sided: bool = False,
-        seeding: str = 'unbiased',
+        seeding: str = 'positional',
         lsh_bits: int = 2,
         lsh_margin: float = .01,
         fourier_bandwidth: float = .5,
@@ -406,7 +406,7 @@ def detect(
     if isinstance(prepared, PreparedDetection):
         vectors, sentence_count, unpaired = prepared
     else:
-        unpaired = (not align and seeding == 'unbiased' and pairing != 'overlapping' and scoring == 'contrastive'
+        unpaired = (not align and seeding == 'positional' and pairing != 'overlapping' and scoring == 'contrastive'
                     and len(spans) % 2 == 1)
         if unpaired:
             spans.pop()
@@ -415,7 +415,7 @@ def detect(
 
     if not sentence_count or (scoring == 'contrastive' and sentence_count < 2):
         statistics = detection_statistics([], 0., scoring, seed, alpha, unpaired, one_sided=one_sided)
-        if scoring == 'contrastive' and (seeding != 'unbiased' or pairing == 'overlapping'):
+        if scoring == 'contrastive' and (seeding != 'positional' or pairing == 'overlapping'):
             statistics['score_unit'] = 'adjacent pair'
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
         statistics.update(seeding_metadata(
@@ -494,7 +494,7 @@ def score_detection(vectors, *, scoring, pairing, dimensions, language, embeddin
     statistics.update(seeding_metadata(
         seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
     ))
-    if scoring == 'contrastive' and (seeding != 'unbiased' or pairing == 'overlapping'):
+    if scoring == 'contrastive' and (seeding != 'positional' or pairing == 'overlapping'):
         statistics.update(score_unit='adjacent pair')
 
     observations = observation_count(sentence_count, scoring, seeding, pairing)

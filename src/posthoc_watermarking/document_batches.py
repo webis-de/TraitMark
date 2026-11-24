@@ -186,7 +186,7 @@ def report_embedding_summary(statistics: list[dict], scoring: str, alpha: float,
     click.echo(f'Documents processed = {len(statistics)}')
     click.echo(f'Documents with an unpaired sentence copied = '
                f'{sum(item['unpaired_sentence_copied'] for item in statistics)}')
-    dependent = any(item['blind_detection'].get('seeding', 'unbiased') != 'unbiased' or
+    dependent = any(item['blind_detection'].get('seeding', 'positional') != 'positional' or
                     (scoring == 'contrastive' and item['blind_detection'].get('score_unit') == 'adjacent pair')
                     for item in statistics)
     if not dependent:
@@ -246,7 +246,7 @@ def checkpoint_signature(operation, source, output, options, documents):
 
     settings = {key: value for key, value in options.items()
                 if key not in {'api_key_file', 'n_jobs', 'batch', 'cancel', 'no_cache'}}
-    if settings.get('scoring') == 'semstamp' or settings.get('seeding', 'unbiased') == 'unbiased':
+    if settings.get('scoring') == 'semstamp':
         settings.pop('seeding', None)
     if settings.get('seeding') != 'lsh':
         for key in ('lsh', 'lsh_bits', 'lsh_margin'):
@@ -619,16 +619,16 @@ def validate_pairing(scoring, seeding, pairing):
 
     if pairing is not None and scoring != 'contrastive':
         raise click.UsageError('--pairing requires --scoring contrastive.')
-    if seeding != 'unbiased' and scoring == 'contrastive' and pairing == 'non-overlapping':
+    if seeding != 'positional' and scoring == 'contrastive' and pairing == 'non-overlapping':
         raise click.UsageError('--seeding lsh/fourier requires overlapping contrastive pairs.')
 
 
 def validate_alignment(align, scoring, seeding):
     """Check whether the requested watermark uses positional key vectors."""
 
-    if align and (seeding != 'unbiased' or scoring == 'semstamp'):
+    if align and (seeding != 'positional' or scoring == 'semstamp'):
         raise click.UsageError(
-            '--align requires positional key vectors (ordinary or contrastive with --seeding unbiased).')
+            '--align requires positional key vectors (ordinary or contrastive with --seeding positional).')
 
 
 def run_collection(command: click.Command, source: Path, output: Path | None, options: dict) -> None:
@@ -637,8 +637,8 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
     options = options.copy()
     yes = options.pop('yes', False)
 
-    validate_pairing(options.get('scoring'), options.get('seeding', 'unbiased'), options.get('pairing'))
-    validate_alignment(options.get('align'), options.get('scoring'), options.get('seeding', 'unbiased'))
+    validate_pairing(options.get('scoring'), options.get('seeding', 'positional'), options.get('pairing'))
+    validate_alignment(options.get('align'), options.get('scoring'), options.get('seeding', 'positional'))
 
     if options.get('batch') and output is None:
         raise click.UsageError('--batch requires an output file.')

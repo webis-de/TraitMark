@@ -102,7 +102,7 @@ class SemStampTests(unittest.TestCase):
                     expected = runner.invoke(cli.main, args)
                     self.assertEqual(expected.exit_code, 0, expected.output)
                     baseline = output.read_bytes()
-                    for seeding in ('unbiased', 'lsh', 'fourier'):
+                    for seeding in ('positional', 'lsh', 'fourier'):
                         with self.subTest(command=command, seeding=seeding):
                             result = runner.invoke(cli.main, args + ['--seeding', seeding])
                             self.assertEqual(result.exit_code, 0, result.output)

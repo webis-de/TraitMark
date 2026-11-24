@@ -113,7 +113,7 @@ class BeamSearchTests(unittest.TestCase):
 
                         return [scoring.unit([random.Random(item + str(i)).gauss(0, 1) for i in range(8)])
                                 for item in texts]
-                    args = ['-d', '8', '--seeding', 'unbiased'] + ([] if two_sided else ['--one-sided'])
+                    args = ['-d', '8', '--seeding', 'positional'] + ([] if two_sided else ['--one-sided'])
                     embed_args = (['embed-many', str(source), str(output)] if many
                                   else ['embed', str(source), str(output)])
                     with patch.object(c, 'api_client', side_effect=lambda *a: nullcontext(None)), \
