@@ -91,7 +91,8 @@ def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
 
 def embed_vectors(
         client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, batch: bool = False,
-        progress: bool = True, _skip_cache: bool = False,
+        progress: bool = True, many_mode: bool = False,
+        _skip_cache: bool = False,
 ) -> list[Vector | None]:
     """Embed texts and normalize their vectors."""
 
@@ -115,12 +116,16 @@ def embed_vectors(
             if missing:
                 # Release the database lock during network requests.
                 vectors = embed_vectors(client, list(missing.values()), model, dimensions, batch=batch,
-                                        progress=progress, _skip_cache=True)
+                                        progress=progress, many_mode=many_mode, _skip_cache=True)
                 for digest, vector in zip(missing, vectors, strict=True):
                     found[digest] = vector
                     if vector is not None:
                         db.execute('INSERT OR IGNORE INTO embeddings VALUES (?, ?, ?, ?, ?)',
                                    (endpoint, model, dimensions, digest, json.dumps(vector)))
+            elif progress and not batch:
+                with tqdm(total=len(texts), desc='Embedding', unit='text', position=1 if many_mode else None,
+                          leave=False) as progress_bar:
+                    progress_bar.update(len(texts))
             return [found[digest] for digest in hashes]
 
     requests = (
@@ -193,7 +198,8 @@ def embed_vectors(
                     progress_bar.update(request.input_count)
 
         if progress:
-            with tqdm(total=len(texts), desc='Embedding', unit='text') as progress_bar:
+            with tqdm(total=len(texts), desc='Embedding', unit='text',
+                      position=1 if many_mode else None, leave=False) as progress_bar:
                 embed_requests(progress_bar)
         else:
             embed_requests()

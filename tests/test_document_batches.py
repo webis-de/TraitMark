@@ -114,7 +114,8 @@ class DocumentBatchTests(unittest.TestCase):
         (source / 'ignored.md').write_text('Ignored')
         output = self.root / 'reports'
         output.mkdir()
-        with patch.object(detect, 'callback', lambda **options: (click.echo('p-value = 0.01') or detection_result())) as callback:
+        with patch.object(detect, 'callback',
+                          lambda **options: (click.echo('p-value = 0.01') or detection_result())) as callback:
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
         report = (output / 'nested' / 'one.txt').read_text()
@@ -182,6 +183,7 @@ class DocumentBatchTests(unittest.TestCase):
 
         source = self.write_jsonl([{'id': 'first', 'text': 'first'}, {'id': 'second', 'text': 'second'}])
         output = self.root / 'scores'
+
         def callback(input_file, **options):
             """Provide callback for the test."""
 
@@ -214,8 +216,8 @@ class DocumentBatchTests(unittest.TestCase):
     def test_invalid_jsonl_rejected_before_processing(self):
         """Check that invalid jsonl rejected before processing."""
 
-        for records in ([{'id':'x','text':'a'}, {'id':'x','text':'b'}],
-                        [{'id':True,'text':'a'}], [{'id':'x','text':12}]):
+        for records in ([{'id': 'x', 'text': 'a'}, {'id': 'x', 'text': 'b'}],
+                        [{'id': True, 'text': 'a'}], [{'id': 'x', 'text': 12}]):
             source = self.write_jsonl(records)
             with patch.object(detect, 'callback') as callback:
                 result = self.invoke('detect-many', source, self.root / 'results.jsonl')
@@ -257,6 +259,7 @@ class DocumentBatchTests(unittest.TestCase):
         source = self.write_jsonl([{'id': 'x', 'text': 'Text.'}])
         output = self.root / 'results.jsonl'
         state = output.with_name('.~' + output.name + '.detect-batch.sqlite3')
+
         def callback(**options):
             """Provide callback for the test."""
 
@@ -264,6 +267,7 @@ class DocumentBatchTests(unittest.TestCase):
                 with self.assertRaises(sqlite3.OperationalError):
                     db.execute('SELECT * FROM metadata').fetchall()
             click.echo('Report')
+
         with patch.object(detect, 'callback', callback):
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
@@ -279,18 +283,23 @@ class DocumentBatchTests(unittest.TestCase):
         output = self.root / 'watermarked'
         reports = self.root / 'reports'
         reports.mkdir()
+
         def vectors(client, texts, model, dimensions, **options):
             """Provide vectors for the test."""
 
             return [(1., 0.) if i % 2 == 0 else (0., 1.) for i in range(len(texts))]
+
         with patch('posthoc_watermarking.cli.api_client', side_effect=lambda *args: nullcontext(None)), \
-             patch('posthoc_watermarking.cli.generate_paraphrases',
-                   side_effect=lambda client, texts, model, count, **kw: [[text] for text in texts]) as generate, \
-             patch('posthoc_watermarking.cli.embed_vectors', side_effect=vectors):
+                patch('posthoc_watermarking.cli.generate_paraphrases',
+                      side_effect=lambda client, texts, model, count, **kw: [[text] for text in texts]) as generate, \
+                patch('posthoc_watermarking.cli.embed_vectors', side_effect=vectors):
             result = self.invoke('embed-many', source, output, '-d', '2', '-c', '1', '-j', '2')
             self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn('Processing:', result.output)
             self.assertEqual((output / 'one.txt').read_text(), text)
-            self.assertEqual(generate.call_args.kwargs, {'batch': False, 'n_jobs': 2, 'thinking_effort': 'low'})
+            self.assertEqual(generate.call_args.kwargs,
+                             {'batch': False, 'n_jobs': 2, 'thinking_effort': 'low', 'progress': True,
+                              'many_mode': True})
             result = self.invoke('detect-many', output, reports, '-d', '2')
             self.assertEqual(result.exit_code, 0, result.output)
         first = (reports / 'one.txt').read_text().split('\n', 1)[1]
@@ -331,11 +340,13 @@ class DocumentBatchTests(unittest.TestCase):
         source.write_text('\ufeff\n' + json.dumps({'id': -4, 'text': 'café\ntext'}) + '\n\n')
         output = self.root / 'report.jsonl'
         seen = []
+
         def callback(input_file, **options):
             """Provide callback for the test."""
 
             seen.append(input_file.read_text())
             click.echo('résultat')
+
         with patch.object(detect, 'callback', callback):
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
@@ -353,8 +364,8 @@ class DocumentBatchTests(unittest.TestCase):
         file_output = self.root / 'file.txt'
         file_output.write_text('keep')
         for source_path, output, message in (
-            (source, source, 'Output must be separate'),
-            (source, directory, 'must be a file'),
+                (source, source, 'Output must be separate'),
+                (source, directory, 'must be a file'),
         ):
             with self.subTest(source=source_path, output=output):
                 result = self.invoke('detect-many', source_path, output)
@@ -374,6 +385,7 @@ class DocumentBatchTests(unittest.TestCase):
                 if operation == 'detect':
                     output.mkdir()
                 seen = []
+
                 def callback(input_file, output_file=None, **options):
                     """Provide callback for the test."""
 
@@ -382,8 +394,10 @@ class DocumentBatchTests(unittest.TestCase):
                         output_file.write_bytes(input_file.read_bytes())
                     click.echo('Report')
                     return embedding_result() if output_file else detection_result()
+
                 with patch.object(command, 'callback', callback):
-                    with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
+                    with patch('posthoc_watermarking.document_batches.remove_checkpoint',
+                               side_effect=KeyboardInterrupt):
                         result = self.invoke(operation + '-many', source, output)
                     self.assertNotEqual(result.exit_code, 0)
                     target = output / 'nested' / 'one.txt'
@@ -399,18 +413,21 @@ class DocumentBatchTests(unittest.TestCase):
 
         source = self.write_jsonl([{'id': 'good', 'text': 'Good.'}, {'id': 'bad', 'text': 'Bad.'}])
         output = self.root / 'results.jsonl'
+
         def callback(input_file, **options):
             """Provide callback for the test."""
 
             if input_file.read_text() == 'Bad.':
                 raise click.ClickException('provider rejected input')
             click.echo('Report')
+
         with patch.object(detect, 'callback', callback):
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 1)
         self.assertIn('Document bad: provider rejected input', result.output)
         self.assertEqual([row['id'] for row in self.records(output)], ['good'])
-        with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Recovered') or detection_result())) as callback:
+        with patch.object(detect, 'callback',
+                          side_effect=lambda **kw: (click.echo('Recovered') or detection_result())) as callback:
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
         callback.assert_called_once()
@@ -424,7 +441,8 @@ class DocumentBatchTests(unittest.TestCase):
         (source / 'one.txt').write_text('Text.')
         output = self.root / 'reports'
         output.mkdir()
-        with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Report') or detection_result())) as callback:
+        with patch.object(detect, 'callback',
+                          side_effect=lambda **kw: (click.echo('Report') or detection_result())) as callback:
             with patch('posthoc_watermarking.document_batches.atomic_text', side_effect=OSError('disk full')):
                 result = self.invoke('detect-many', source, output)
             self.assertIn('disk full', result.output)
@@ -458,7 +476,8 @@ class DocumentBatchTests(unittest.TestCase):
         (source / 'nested' / 'one.txt').write_text('Text.')
         output = self.root / 'reports'
         output.mkdir()
-        with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Report') or detection_result())) as callback:
+        with patch.object(detect, 'callback',
+                          side_effect=lambda **kw: (click.echo('Report') or detection_result())) as callback:
             with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
                 result = self.invoke('detect-many', source, output)
             self.assertNotEqual(result.exit_code, 0)
@@ -488,6 +507,7 @@ class DocumentBatchTests(unittest.TestCase):
                         output.mkdir()
                     state = (output / f'.~{operation}-batch.sqlite3' if source.is_dir()
                              else output.with_name(f'.~{output.name}.{operation}-batch.sqlite3'))
+
                     def callback(input_file, output_file=None, **options):
                         """Provide callback for the test."""
 
@@ -496,6 +516,7 @@ class DocumentBatchTests(unittest.TestCase):
                             output_file.write_text('Rewritten.')
                         click.echo('Report')
                         return embedding_result() if output_file else detection_result()
+
                     with patch.object(command, 'callback', callback):
                         result = self.invoke(operation + '-many', source, output)
                     self.assertEqual(result.exit_code, 0, result.output)
@@ -551,6 +572,7 @@ class DocumentBatchTests(unittest.TestCase):
                         else:
                             target = output
                         target.write_text('old')
+
                         def callback(input_file, output_file=None, **options):
                             """Provide callback for the test."""
 
@@ -558,6 +580,7 @@ class DocumentBatchTests(unittest.TestCase):
                                 output_file.write_text('New.')
                             click.echo('New report')
                             return embedding_result() if output_file else detection_result()
+
                         with patch.object(command, 'callback', callback) as callback:
                             result = self.invoke(operation + '-many', source, output, *flag, input=reply)
                         self.assertEqual(result.exit_code, 0, result.output)
@@ -585,16 +608,19 @@ class DocumentBatchTests(unittest.TestCase):
         source = self.write_jsonl([{'id': 'one', 'text': 'Text.'}])
         output = self.root / 'results.jsonl'
         for extra, reply in ((['-y'], None), ([], 'y\n')):
-            with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Old report') or detection_result())):
+            with patch.object(detect, 'callback',
+                              side_effect=lambda **kw: (click.echo('Old report') or detection_result())):
                 with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
                     result = self.invoke('detect-many', source, output, '-y')
                 self.assertNotEqual(result.exit_code, 0)
-            with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('New report') or detection_result())) as callback:
+            with patch.object(detect, 'callback',
+                              side_effect=lambda **kw: (click.echo('New report') or detection_result())) as callback:
                 result = self.invoke('detect-many', source, output, '--seed', '99', *extra, input=reply)
                 self.assertEqual(result.exit_code, 0, result.output)
                 callback.assert_called_once()
                 self.assertEqual(self.records(output)[0]['mean_score'], .5)
-        with patch.object(detect, 'callback', side_effect=lambda **kw: (click.echo('Finished report') or detection_result())):
+        with patch.object(detect, 'callback',
+                          side_effect=lambda **kw: (click.echo('Finished report') or detection_result())):
             with patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
                 self.invoke('detect-many', source, output, '-y')
         with patch.object(detect, 'callback') as callback:
@@ -619,6 +645,7 @@ class DocumentBatchTests(unittest.TestCase):
         from posthoc_watermarking.reporting import report_detection
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('positive', 'negative', 'zero', 'unscored')])
         output = self.root / 'results.jsonl'
+
         def callback(input_file, scoring, seed, alpha, **options):
             """Provide callback for the test."""
 
@@ -629,6 +656,7 @@ class DocumentBatchTests(unittest.TestCase):
             scores, null_sd = {'positive': ([1, 1], .1), 'negative': ([-1, -1], .1),
                                'zero': ([0, 0], 0)}[text]
             return report_detection(scores, null_sd, scoring, seed, alpha)
+
         with patch.object(detect, 'callback', callback):
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
@@ -654,19 +682,23 @@ class DocumentBatchTests(unittest.TestCase):
         from posthoc_watermarking.reporting import report_detection
         source = self.write_jsonl([{'id': 'first', 'text': 'first'}, {'id': 'second', 'text': 'second'}])
         output = self.root / 'results.jsonl'
+
         def first_run(input_file, scoring, seed, alpha, **options):
             """Provide first run for the test."""
 
             if input_file.read_text() == 'second':
                 raise KeyboardInterrupt()
             return report_detection([1, 1], .1, scoring, seed, alpha)
+
         with patch.object(detect, 'callback', first_run):
             result = self.invoke('detect-many', source, output)
         self.assertNotEqual(result.exit_code, 0)
+
         def second_run(scoring, seed, alpha, **options):
             """Provide second run for the test."""
 
             return report_detection([-1, -1], .1, scoring, seed, alpha)
+
         with patch.object(detect, 'callback', side_effect=second_run) as callback:
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
@@ -692,6 +724,7 @@ class DocumentBatchTests(unittest.TestCase):
 
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('below', 'above')])
         output = self.root / 'results.jsonl'
+
         def callback(input_file, alpha, **options):
             """Provide callback for the test."""
 
@@ -699,6 +732,7 @@ class DocumentBatchTests(unittest.TestCase):
             click.echo('A deliberately incomplete human-readable report')
             return {'count': 1, 'mean_score': .1, 'z_score': 2.326347874,
                     'p_value': p_value, 'rejected': p_value <= alpha}
+
         with patch.object(detect, 'callback', callback):
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
@@ -710,6 +744,7 @@ class DocumentBatchTests(unittest.TestCase):
         source = self.write_jsonl([{'id': 'document-é', 'text': 'Text.'}])
         output = self.root / 'result.jsonl'
         statistics = detection_statistics([.123456789012345, .3], .5, 'contrastive', 42, .01, True)
+
         def render_after_write(result):
             """Provide render after write for the test."""
 
@@ -721,8 +756,9 @@ class DocumentBatchTests(unittest.TestCase):
             self.assertIs(saved['unpaired_sentence_excluded'], True)
             self.assertNotIn('report', saved)
             return render_detection(result)
+
         with patch.object(detect, 'callback', return_value=statistics) as callback, \
-             patch('posthoc_watermarking.document_batches.render_detection', side_effect=render_after_write):
+                patch('posthoc_watermarking.document_batches.render_detection', side_effect=render_after_write):
             result = self.invoke('detect-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIs(callback.call_args.kwargs['render'], False)
@@ -738,7 +774,7 @@ class DocumentBatchTests(unittest.TestCase):
         ])
         output = self.root / 'result.jsonl'
         with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
-             patch.object(cli, 'embed_vectors', return_value=[(1., 0.), (1., 0.)]):
+                patch.object(cli, 'embed_vectors', return_value=[(1., 0.), (1., 0.)]):
             result = self.invoke('detect-many', source, output, '-d', '2', '--scoring', 'contrastive')
         self.assertEqual(result.exit_code, 0, result.output)
         short, zero = self.records(output)
@@ -761,7 +797,7 @@ class DocumentBatchTests(unittest.TestCase):
         output = self.root / 'result.jsonl'
         statistics = detection_statistics([.123456789, .4], .5, 'contrastive', 42, .01)
         with patch.object(detect, 'callback', return_value=statistics), \
-             patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
+                patch('posthoc_watermarking.document_batches.remove_checkpoint', side_effect=KeyboardInterrupt):
             result = self.invoke('detect-many', source, output)
         self.assertNotEqual(result.exit_code, 0)
         expected = self.records(output)
@@ -784,6 +820,7 @@ class DocumentBatchTests(unittest.TestCase):
         from posthoc_watermarking.scoring import Selection
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('strong', 'weak', 'short')])
         output = self.root / 'watermarked.jsonl'
+
         def callback(input_file, output_file, scoring, seed, alpha, **options):
             """Provide callback for the test."""
 
@@ -793,6 +830,7 @@ class DocumentBatchTests(unittest.TestCase):
                                    'weak': ([.1], [.1]), 'short': ([], [])}[key]
             selection = Selection('Contrast pair / contrastive', [], original, rewritten, .1, .1)
             return report_embedding(selection, key == 'short', scoring, seed, alpha)
+
         with patch.object(embed, 'callback', callback):
             result = self.invoke('embed-many', source, output)
         self.assertEqual(result.exit_code, 0, result.output)
@@ -817,6 +855,7 @@ class DocumentBatchTests(unittest.TestCase):
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('first', 'second')])
         output = self.root / 'watermarked.jsonl'
         fail = True
+
         def callback(input_file, output_file, scoring, seed, alpha, **options):
             """Provide callback for the test."""
 
@@ -825,6 +864,7 @@ class DocumentBatchTests(unittest.TestCase):
             output_file.write_text('Rewritten.')
             selection = Selection('Contrast pair / contrastive', [], [-.1, -.2, -.3], [1., 1.1, 1.2], .1, .1)
             return report_embedding(selection, False, scoring, seed, alpha)
+
         with patch.object(embed, 'callback', callback):
             result = self.invoke('embed-many', source, output)
         self.assertNotEqual(result.exit_code, 0)
@@ -888,6 +928,7 @@ class DocumentBatchTests(unittest.TestCase):
                             self.assertNotEqual(self.invoke(operation + '-many', source, output).exit_code, 0)
 
                         processed = []
+
                         def complete(input_file, output_file=None, **options):
                             """Provide complete for the test."""
 

@@ -103,6 +103,8 @@ def generate_paraphrases(
         client: OpenAI, sentences: list[str], model: str, count: int, *, batch: bool = False,
         n_jobs: int = 4,
         thinking_effort: str = 'low',
+        progress: bool = True,
+        many_mode: bool = False,
 ) -> list[list[str]]:
     """Generate paraphrase candidates for a collection of sentences."""
 
@@ -195,13 +197,14 @@ def generate_paraphrases(
             for thread in workers:
                 thread.start()
 
-            with tqdm(total=len(sentences), desc='Paraphrasing', unit='sentence') as progress:
+            with tqdm(total=len(sentences), desc='Paraphrasing', unit='sentence', disable=not progress,
+                      position=1 if many_mode else None, leave=False) as progress_bar:
                 for _ in sentences:
                     index, result, error = results.get()
                     if error is not None:
                         raise error
                     paraphrases[index] = result
-                    progress.update()
+                    progress_bar.update()
                     item = next(remaining, None)
                     if item is not None:
                         jobs.put(item)
