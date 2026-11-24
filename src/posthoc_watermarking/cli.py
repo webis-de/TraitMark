@@ -160,7 +160,7 @@ def load_candidates(
               help='Number of paraphrases per sentence.')
 @click.option('--max-candidate-sets', type=click.IntRange(min=1), default=1, show_default=True,
               help='Maximum candidate sets per sentence.')
-@click.option('--beams', type=click.IntRange(min=1), default=5, show_default=True,
+@click.option('--beams', type=click.IntRange(min=1), default=16, show_default=True,
               help='Candidate sequences retained during contrastive or semantic-seeded embedding.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
               help='Maximum simultaneous immediate paraphrasing requests.')
@@ -197,6 +197,7 @@ def embed(
         cancel: bool = False,
         pairing: str | None = None,
         no_cache: bool = False,
+        show_progress: bool = True,
 ) -> dict:
     '''Watermark INPUT_FILE and report the change in scores.'''
 
@@ -247,6 +248,7 @@ def embed(
                     max_candidate_sets=1 if scoring == 'semstamp' else max_candidate_sets,
                     n_jobs=n_jobs, thinking_effort=thinking_effort, dimensions=dimensions, language=language,
                     seed=seed, batch=batch, seeding=seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
+                    progress=show_progress,
                 )
                 if scoring == 'semstamp':
                     if max_candidate_sets > 1:
@@ -256,6 +258,7 @@ def embed(
                             max_candidate_sets=max_candidate_sets, paraphrase_model=paraphrase_model,
                             embedding_model=embedding_model, dimensions=dimensions,
                             batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
+                            progress=show_progress,
                         )
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
