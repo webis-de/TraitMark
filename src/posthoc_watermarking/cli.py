@@ -78,8 +78,8 @@ def text_options(command):
                      help='Contrastive sentence pairing (default: overlapping with semantic seeding, otherwise non-overlapping).'),
         click.option('--one-sided', is_flag=True,
                      help='Embed in the positive direction and use one-sided blind detection.'),
-        click.option('--seeding', type=click.Choice(['unbiased', 'lsh', 'fourier']), default='unbiased',
-                     show_default=True, help='Key seeding method for ordinary or contrastive scoring.'),
+        click.option('--seeding', type=click.Choice(['unbiased', 'lsh', 'fourier']), default='fourier',
+                     show_default=True, help='Key seeding for ordinary and contrastive scoring.'),
         click.option('--lsh-bits', type=click.IntRange(1, 64), default=2, show_default=True,
                      help='Number of semantic hash hyperplanes with --seeding lsh.'),
         click.option('--lsh-margin', type=click.FloatRange(0., 1.), default=.01, show_default=True,
@@ -211,11 +211,9 @@ def embed(
         return
 
     validate_pairing(scoring, seeding, pairing)
-    if seeding == 'fourier' and dimensions < 2:
+    if scoring != 'semstamp' and seeding == 'fourier' and dimensions < 2:
         raise click.BadParameter('Fourier seeding requires at least two dimensions.', param_hint='--dimensions')
     text, spans = read_sentences(input_file, language)
-    if scoring == 'semstamp' and seeding != 'unbiased':
-        raise click.UsageError('--seeding applies to ordinary or contrastive scoring, not SemStamp.')
     if batch and max_candidate_sets > 1:
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
 
@@ -248,11 +246,20 @@ def embed(
                 if isinstance(client, OpenAI):
                     client._embedding_cache_enabled = not no_cache
                 embedded, paraphrases = load_candidates(
-                    client, text, spans, sentences, paraphrase_model=paraphrase_model,
-                    embedding_model=embedding_model, candidates=candidates,
+                    client, text, spans, sentences,
+                    paraphrase_model=paraphrase_model,
+                    embedding_model=embedding_model,
+                    candidates=candidates,
                     max_candidate_sets=1 if scoring == 'semstamp' else max_candidate_sets,
-                    n_jobs=n_jobs, thinking_effort=thinking_effort, dimensions=dimensions, language=language,
-                    seed=seed, batch=batch, seeding=seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
+                    n_jobs=n_jobs,
+                    thinking_effort=thinking_effort,
+                    dimensions=dimensions,
+                    language=language,
+                    seed=seed,
+                    batch=batch,
+                    seeding=None if scoring == 'semstamp' else seeding,
+                    lsh_bits=lsh_bits,
+                    lsh_margin=lsh_margin,
                     progress=show_progress,
                     many_mode=many_mode,
                 )
@@ -373,7 +380,7 @@ def detect(
 
     validate_pairing(scoring, seeding, pairing)
     validate_alignment(align, scoring, seeding)
-    if seeding == 'fourier' and dimensions < 2:
+    if scoring != 'semstamp' and seeding == 'fourier' and dimensions < 2:
         raise click.BadParameter('Fourier seeding requires at least two dimensions.', param_hint='--dimensions')
     if not isinstance(prepared, PreparedDetection):
         _, spans = read_sentences(input_file, language)
@@ -395,8 +402,6 @@ def detect(
         if render:
             click.echo(report, nl=False)
 
-    if scoring == 'semstamp' and seeding != 'unbiased':
-        raise click.UsageError('--seeding applies to ordinary or contrastive scoring, not SemStamp.')
     if isinstance(prepared, PreparedDetection):
         vectors, sentence_count, unpaired = prepared
     else:

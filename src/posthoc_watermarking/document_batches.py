@@ -246,7 +246,7 @@ def checkpoint_signature(operation, source, output, options, documents):
 
     settings = {key: value for key, value in options.items()
                 if key not in {'api_key_file', 'n_jobs', 'batch', 'cancel', 'no_cache'}}
-    if settings.get('seeding', 'unbiased') == 'unbiased':
+    if settings.get('scoring') == 'semstamp' or settings.get('seeding', 'unbiased') == 'unbiased':
         settings.pop('seeding', None)
     if settings.get('seeding') != 'lsh':
         for key in ('lsh', 'lsh_bits', 'lsh_margin'):
@@ -255,9 +255,10 @@ def checkpoint_signature(operation, source, output, options, documents):
         settings.pop('fourier_bandwidth', None)
     drift = settings.pop('alignment_drift', DEFAULT_ALIGNMENT_DRIFT)
     if settings.get('align'):
-        settings['alignment_calibration'] = ('weighted-fixed-and-search-contrast-gap-v2'
-                                             if settings.get('scoring') == 'contrastive'
-                                             else 'weighted-fixed-and-search-v1')
+        settings['alignment_calibration'] = (
+            'weighted-fixed-and-search-contrast-gap-v2'
+            if settings.get('scoring') == 'contrastive'
+            else 'weighted-fixed-and-search-v1')
         if drift < settings.get('alignment_edits', 2):
             settings['alignment_drift'] = drift
     else:

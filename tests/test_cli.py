@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import click
 from click.testing import CliRunner
 from openai import BadRequestError, DefaultHttpxClient, OpenAIError
+
 try:
     import httpx2 as httpx
 except ImportError:
@@ -48,12 +49,15 @@ class CliTests(unittest.TestCase):
 
             return [(1., 0.) if 'cat' in text else (0., 1.) if 'dog' in text else (-1., 0.)
                     for text in texts]
+
         with patch.object(c, 'api_client', return_value=nullcontext(None)), \
-                patch.object(c, 'generate_paraphrases', side_effect=lambda client, texts, *a, **kw: [[x] for x in texts]), \
+                patch.object(c, 'generate_paraphrases',
+                             side_effect=lambda client, texts, *a, **kw: [[x] for x in texts]), \
                 patch.object(c, 'embed_vectors', side_effect=embeddings):
-            embedded = self.invoke('embed', '--pairing', 'overlapping', '-c', '1')
+            embedded = self.invoke('embed', '--seeding', 'unbiased', '--pairing', 'overlapping', '-c', '1')
             self.assertEqual(embedded.exit_code, 0, embedded.output)
-            detected = self.runner.invoke(c.main, ['detect', str(self.output), '-d', '2', '--pairing', 'overlapping'])
+            detected = self.runner.invoke(
+                c.main, ['detect', str(self.output), '-d', '2', '--seeding', 'unbiased', '--pairing', 'overlapping'])
         self.assertEqual(detected.exit_code, 0, detected.output)
         self.assertIn('Scored adjacent pair count = 2', detected.output)
         self.assertIn('dependent overlapping pair scores', embedded.output)
@@ -108,11 +112,13 @@ class CliTests(unittest.TestCase):
         """Check that authentication headers and key precedence."""
 
         seen = []
+
         def transport(request):
             """Provide transport for the test."""
 
             seen.append((str(request.url), request.headers.get('Authorization')))
             return httpx.Response(200, json={'data': [], 'object': 'list'})
+
         factory = lambda **options: DefaultHttpxClient(transport=httpx.MockTransport(transport), **options)
         with patch.dict(os.environ, {}, clear=True), patch.object(provider, 'DefaultHttpxClient', side_effect=factory):
             with c.api_client(None, 'http://example.test/v1') as client:
@@ -122,7 +128,7 @@ class CliTests(unittest.TestCase):
                                                 ({'OPENAI_API_KEY': 'env-key'}, None, 'env-key'),
                                                 ({'OPENAI_API_KEY': 'env-key'}, 'file-key', 'file-key')):
             with self.subTest(environment=environment, supplied=supplied), \
-                 patch.dict(os.environ, environment, clear=True):
+                    patch.dict(os.environ, environment, clear=True):
                 with c.api_client(supplied, 'http://example.test/v1') as client:
                     self.assertEqual(client.auth_headers['Authorization'], 'Bearer ' + expected)
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(OpenAIError):
@@ -132,11 +138,13 @@ class CliTests(unittest.TestCase):
         """Check that embedding requests chunk reorder and normalize."""
 
         client = MagicMock()
+
         def create(**body):
             """Provide create for the test."""
 
             return NS(model_dump=lambda: {'data': [
                 {'index': i, 'embedding': [3, 4]} for i in reversed(range(len(body['input'])))]})
+
         client.embeddings.create.side_effect = create
         result = c.embed_vectors(client, ['text'] * 33, 'model', 2, batch=False)
         self.assertEqual(result, [(.6, .8)] * 33)
@@ -169,6 +177,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(requests[0].input_count, 2)
             return [parse({'data': [{'index': 1, 'embedding': [0, 5]},
                                     {'index': 0, 'embedding': [3, 0]}]}, 2)]
+
         with patch.object(provider, 'run_batches', side_effect=run):
             self.assertEqual(c.embed_vectors(None, ['a', 'b'], 'model', 2, batch=True), [(1, 0), (0, 1)])
 
@@ -207,11 +216,13 @@ class CliTests(unittest.TestCase):
             return [table[text] for text in texts]
 
         with patch.object(c, 'api_client', return_value=nullcontext(None)), \
-             patch.object(c, 'generate_paraphrases', return_value=[[text] for text in candidates]), \
-             patch.object(c, 'embed_vectors', side_effect=embeddings):
-            embedded = self.invoke('embed', '-m', 'contrastive', '--one-sided', '-c', '1')
-            detected = self.runner.invoke(c.main, ['detect', str(self.output), '-m', 'contrastive', '-d', '2',
-                                                  '--one-sided'])
+                patch.object(c, 'generate_paraphrases', return_value=[[text] for text in candidates]), \
+                patch.object(c, 'embed_vectors', side_effect=embeddings):
+            embedded = self.invoke('embed', '-m', 'contrastive', '--seeding', 'unbiased', '--one-sided', '-c', '1')
+            detected = self.runner.invoke(c.main,
+                                          ['detect', str(self.output), '-m', 'contrastive', '--seeding', 'unbiased',
+                                           '-d', '2',
+                                           '--one-sided'])
         self.assertEqual(embedded.exit_code, 0, embedded.output)
         self.assertEqual(detected.exit_code, 0, detected.output)
         self.assertEqual(self.output.read_text(), ' '.join(originals[:2] + candidates[2:]))
@@ -239,8 +250,8 @@ class CliTests(unittest.TestCase):
 
         self.source.write_text('Only one sentence.')
         with patch.object(c, 'api_client') as client:
-            embedded = self.invoke('embed')
-            detected = self.invoke('detect')
+            embedded = self.invoke('embed', '--seeding', 'unbiased')
+            detected = self.invoke('detect', '--seeding', 'unbiased')
         self.assertEqual(embedded.exit_code, 0, embedded.output)
         self.assertEqual(detected.exit_code, 0, detected.output)
         self.assertEqual(self.output.read_text(), 'Only one sentence.')
@@ -252,9 +263,12 @@ class CliTests(unittest.TestCase):
         """Check that detection methods unpaired and api errors."""
 
         for scoring, count in (('ordinary', 3), ('contrastive', 2)):
-            with self.subTest(scoring=scoring), patch.object(c, 'api_client', return_value=nullcontext(None)) as factory, \
-                 patch.object(c, 'embed_vectors', side_effect=lambda client, texts, *args, **kw: [(1, 0)] * len(texts)) as vectors:
-                result = self.invoke('detect', '--scoring', scoring, '--endpoint', 'http://example.test/v1')
+            with self.subTest(scoring=scoring), patch.object(c, 'api_client',
+                                                             return_value=nullcontext(None)) as factory, \
+                    patch.object(c, 'embed_vectors',
+                                 side_effect=lambda client, texts, *args, **kw: [(1, 0)] * len(texts)) as vectors:
+                result = self.invoke('detect', '--scoring', scoring, '--seeding', 'unbiased', '--endpoint',
+                                     'http://example.test/v1')
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(len(vectors.call_args.args[1]), count)
                 factory.assert_called_once_with(None, 'http://example.test/v1')
@@ -279,14 +293,14 @@ class CliTests(unittest.TestCase):
                 self.assertIn('distinct from the input', result.output)
         self.output.write_text('existing')
         with patch.object(Path, 'samefile', side_effect=OSError('check failed')), \
-             patch.object(c, 'api_client') as client:
+                patch.object(c, 'api_client') as client:
             result = self.invoke('embed')
         self.assertNotEqual(result.exit_code, 0)
         self.assertEqual(self.output.read_text(), 'existing')
         client.assert_not_called()
         self.source.write_text('Only one sentence.')
         with patch.object(c.click, 'open_file', side_effect=OSError('disk full')):
-            result = self.invoke('embed', '-y')
+            result = self.invoke('embed', '-y', '--seeding', 'unbiased')
         self.assertEqual(result.exit_code, 1)
         self.assertIn('Could not write', result.output)
         self.assertEqual(self.output.read_text(), 'existing')
@@ -310,7 +324,7 @@ class CliTests(unittest.TestCase):
         for flag, reply in (([], 'y\n'), (['-y'], None), (['--yes'], None)):
             self.output.write_text('old')
             with self.subTest(flag=flag):
-                result = self.invoke('embed', *flag, input=reply)
+                result = self.invoke('embed', '--seeding', 'unbiased', *flag, input=reply)
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(self.output.read_text(), 'Only one sentence.')
                 if flag:
@@ -323,7 +337,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 2, result.output)
         self.assertIn('distinct from the input', result.output)
         self.source.write_text('Only one sentence.')
-        result = self.invoke('detect', '--yes')
+        result = self.invoke('detect', '--yes', '--seeding', 'unbiased')
         self.assertEqual(result.exit_code, 0, result.output)
 
     def test_paraphrasing_fallback_preserves_embedding_alignment(self):
@@ -331,6 +345,7 @@ class CliTests(unittest.TestCase):
 
         self.source.write_text('The cat sleeps. The dog runs.')
         client = MagicMock()
+
         def create(**body):
             """Provide create for the test."""
 
@@ -340,12 +355,13 @@ class CliTests(unittest.TestCase):
                     {'type': 'output_text', 'text': json.dumps({'paraphrases': candidates})},
                 ]}],
             })
+
         client.responses.create.side_effect = create
         # Two vectors for the fallback sentence, eleven for the successful sentence.
         vectors = [(0, 1), (0, 1), (0, 1), (1, 0), *[(-1, 0)] * 9]
         with patch.object(c, 'api_client', return_value=nullcontext(client)), \
-             patch.object(c, 'embed_vectors', return_value=vectors) as embeddings, \
-             patch.object(c, 'random_key_vector', return_value=(1, 0)):
+                patch.object(c, 'embed_vectors', return_value=vectors) as embeddings, \
+                patch.object(c, 'random_key_vector', return_value=(1, 0)):
             result = self.invoke('embed', '--scoring', 'ordinary', '-c', '10', '-j', '1')
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(self.output.read_text(), 'The cat sleeps. The dog naps.')
@@ -363,10 +379,10 @@ class CliTests(unittest.TestCase):
             self.assertEqual(help_result.exit_code, 0)
             self.assertIn('--thinking-effort', help_result.output)
         with patch.object(c, 'api_client', return_value=nullcontext(None)), \
-             patch.object(c, 'generate_paraphrases',
-                          side_effect=lambda client, texts, *args, **kw: [[text] for text in texts]) as generate, \
-             patch.object(c, 'embed_vectors',
-                          side_effect=lambda client, texts, *args, **kw: [(1., 0.)] * len(texts)):
+                patch.object(c, 'generate_paraphrases',
+                             side_effect=lambda client, texts, *args, **kw: [[text] for text in texts]) as generate, \
+                patch.object(c, 'embed_vectors',
+                             side_effect=lambda client, texts, *args, **kw: [(1., 0.)] * len(texts)):
             result = self.invoke('embed', '-c', '1', '--thinking-effort', 'none')
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(generate.call_args.kwargs['thinking_effort'], 'none')

@@ -114,7 +114,8 @@ def complete_detection_statistics(values: dict | None, options: dict) -> dict:
     statistics = detection_statistics([], 0., options['scoring'], options['seed'], options['alpha'],
                                       one_sided=options.get('one_sided', False))
     statistics.update(values or {})
-    seeding = statistics.get('seeding', options.get('seeding', 'unbiased'))
+    seeding = ('unbiased' if statistics['scoring'] == 'semstamp' else
+               statistics.get('seeding', options.get('seeding', 'unbiased')))
     statistics['score_unit'] = ('transition' if statistics['scoring'] == 'semstamp' else
                                 'sentence' if statistics['scoring'] == 'ordinary' else 'pair')
     if statistics['scoring'] == 'contrastive' and (
