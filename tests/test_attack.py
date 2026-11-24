@@ -98,7 +98,7 @@ class AttackTests(unittest.TestCase):
                 f.write('{"id": 3, "text": "First."}\n{"id": "x", "text": "Second."}\n')
             with patch('posthoc_watermarking.attack.BigramAttack') as attack:
                 attack.return_value.text.side_effect = lambda text: text.upper()
-                result = runner.invoke(main, ['attack-many', 'in.jsonl', 'out.jsonl'])
+                result = runner.invoke(main, ['attack-many', 'bigram', 'in.jsonl', 'out.jsonl'])
             self.assertEqual(result.exit_code, 0, result.output)
             with open('out.jsonl') as f:
                 import json
@@ -129,6 +129,36 @@ class AttackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'max_output_tokens.*--max-output-tokens'):
             FullParaphraseAttack(client, 'model', 4096).text('text')
         client.responses.create.assert_called_once_with(model='model', input='Paraphrase: text', max_output_tokens=4096)
+
+    def test_full_paraphrase_keeps_original_after_content_filter_retries(self):
+        """Check that a filtered full-document request falls back to its input."""
+
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from posthoc_watermarking.attack import FullParaphraseAttack
+
+        client = Mock()
+        client.responses.create.return_value = SimpleNamespace(
+            status='incomplete', output_text='',
+            incomplete_details=SimpleNamespace(reason='content_filter'))
+        self.assertEqual(FullParaphraseAttack(client, 'model').text('Source text.'), 'Source text.')
+        self.assertEqual(client.responses.create.call_count, 3)
+
+    def test_bigram_openai_keeps_filtered_sentence(self):
+        """Check that a filtered sentence is retained while the attack continues."""
+
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from posthoc_watermarking.attack import BigramOpenAIAttack
+
+        attack = BigramOpenAIAttack.__new__(BigramOpenAIAttack)
+        attack.client = Mock()
+        attack.client.responses.create.return_value = SimpleNamespace(
+            status='incomplete', output_text='',
+            incomplete_details=SimpleNamespace(reason='content_filter'))
+        attack.model, attack.candidates, attack.max_output_tokens = 'model', 3, None
+        self.assertEqual(attack.sentence('Keep this sentence.', []), 'Keep this sentence.')
+        self.assertEqual(attack.client.responses.create.call_count, 3)
 
     def test_parallel_paraphrases_and_failure_drain(self):
         """Check that parallel paraphrases and failure drain."""
@@ -177,11 +207,11 @@ class AttackTests(unittest.TestCase):
             Path('in.jsonl').write_text('{"id": 1, "text": "first"}\n{"id": 2, "text": "second"}\n')
             with patch('posthoc_watermarking.attack.BigramAttack') as attack:
                 attack.return_value.text.side_effect = ['FIRST', RuntimeError('interrupted')]
-                result = runner.invoke(main, ['attack-many', 'in.jsonl', 'out.jsonl'])
+                result = runner.invoke(main, ['attack-many', 'bigram', 'in.jsonl', 'out.jsonl'])
                 self.assertNotEqual(result.exit_code, 0)
                 self.assertEqual(json.loads(Path('out.jsonl').read_text()), {'id': 1, 'text': 'FIRST'})
                 attack.return_value.text.side_effect = ['SECOND']
-                result = runner.invoke(main, ['attack-many', 'in.jsonl', 'out.jsonl'])
+                result = runner.invoke(main, ['attack-many', 'bigram', 'in.jsonl', 'out.jsonl'])
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(attack.return_value.text.call_args.args, ('second',))
             self.assertEqual([json.loads(line) for line in Path('out.jsonl').read_text().splitlines()],
@@ -197,7 +227,7 @@ class AttackTests(unittest.TestCase):
             Path('input/nested/a.txt').write_text('hello')
             with patch('posthoc_watermarking.attack.BigramAttack') as attack:
                 attack.return_value.text.return_value = 'rewritten'
-                result = runner.invoke(main, ['attack-many', 'input', 'output'])
+                result = runner.invoke(main, ['attack-many', 'bigram', 'input', 'output'])
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(Path('output/nested/a.txt').read_text(), 'rewritten')
 
@@ -210,9 +240,9 @@ class AttackTests(unittest.TestCase):
             Path('input').write_text('{"id":1,"text":"hello"}\n')
             with patch('posthoc_watermarking.attack.BigramAttack') as attack:
                 attack.return_value.text.return_value = 'rewritten'
-                result = runner.invoke(main, ['attack-many', 'input', 'output'])
+                result = runner.invoke(main, ['attack-many', 'bigram', 'input', 'output'])
                 self.assertEqual(result.exit_code, 0, result.output)
-                result = runner.invoke(main, ['attack', 'input', '-o', '/dev/null'])
+                result = runner.invoke(main, ['attack', 'bigram', 'input', '-o', '/dev/null'])
                 self.assertEqual(result.exit_code, 0, result.output)
 
     def test_semstamp_prompt_is_preserved_and_resume_accepts_metadata(self):
@@ -227,10 +257,10 @@ class AttackTests(unittest.TestCase):
             Path('in.jsonl').write_text(''.join(json.dumps(record) + '\n' for record in records))
             with patch('posthoc_watermarking.attack.BigramAttack') as attack:
                 attack.return_value.text.side_effect = ['FIRST', RuntimeError('interrupted')]
-                result = runner.invoke(main, ['attack-many', 'in.jsonl', 'out.jsonl'])
+                result = runner.invoke(main, ['attack-many', 'bigram', 'in.jsonl', 'out.jsonl'])
                 self.assertNotEqual(result.exit_code, 0)
                 attack.return_value.text.side_effect = ['SECOND']
-                result = runner.invoke(main, ['attack-many', 'in.jsonl', 'out.jsonl'])
+                result = runner.invoke(main, ['attack-many', 'bigram', 'in.jsonl', 'out.jsonl'])
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(attack.return_value.text.call_args.args, ('second',))
             output = [json.loads(line) for line in Path('out.jsonl').read_text().splitlines()]
@@ -243,7 +273,24 @@ class AttackTests(unittest.TestCase):
         with runner.isolated_filesystem():
             with open('text.txt', 'w') as f:
                 f.write('Text.')
-            self.assertNotEqual(runner.invoke(main, ['attack', 'text.txt', '-o', 'text.txt']).exit_code, 0)
+            self.assertNotEqual(runner.invoke(main, ['attack', 'bigram', 'text.txt', '-o', 'text.txt']).exit_code, 0)
+
+    def test_full_paraphrase_local_backend(self):
+        """Check that full paraphrase can select a local model backend."""
+
+        from pathlib import Path
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            Path('input.txt').write_text('Source text.')
+            with patch('posthoc_watermarking.attack.LocalFullParaphraseAttack') as attack:
+                attack.return_value.text.return_value = 'Local rewrite.'
+                result = runner.invoke(main, [
+                    'attack', 'full-paraphrase', 'input.txt', '-o', 'output.txt',
+                    '--backend', 'local', '--paraphrase-model', 'some-model',
+                ])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(Path('output.txt').read_text(), 'Local rewrite.')
+            attack.assert_called_once_with('some-model', None, 2048)
 
 
 if __name__ == '__main__':
