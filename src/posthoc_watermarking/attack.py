@@ -287,7 +287,8 @@ def attack_options(command):
     """Add shared attack options to a command."""
 
     options = (
-        click.option('-m', '--method', type=click.Choice(['bigram', 'bigram-openai', 'full']), default='bigram', show_default=True),
+        click.option('-m', '--method', type=click.Choice(['bigram', 'bigram-openai', 'full']), default='bigram',
+                     show_default=True),
         click.option('-p', '--paraphrase-model', default='gpt-6-luna', show_default=True,
                      help='Model for the API attack.'),
         click.option('--max-output-tokens', type=click.IntRange(min=1), default=None,
@@ -411,7 +412,8 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
                     stream.write(json.dumps(record, ensure_ascii=False) + '\n')
                     stream.flush()
                 else:
-                    with click.open_file(output.absolute(), 'w', atomic=not output.exists() or output.is_file()) as stream:
+                    with click.open_file(output.absolute(), 'w',
+                                         atomic=not output.exists() or output.is_file()) as stream:
                         stream.write(rewritten)
 
     except (OSError, UnicodeError, ValueError, RuntimeError, OpenAIError) as exc:
@@ -419,23 +421,22 @@ def process(source, output, *, many, method, paraphrase_model, api_key_file, end
 
 
 @main.command('attack')
-@click.argument('text_file', type=click.Path(exists=True, dir_okay=False, path_type=Path))
-@click.option('-o', '--output-file', type=click.Path(dir_okay=False, path_type=Path),
-              default='attacked.txt', show_default=True, metavar='FILE')
+@click.argument('input_file', type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option('-o', '--output-file', required=True, type=click.Path(dir_okay=False, path_type=Path))
 @attack_options
-def attack_one(text_file, output_file, **options):
+def attack_one(input_file, output_file, **options):
     """Attack TEXT_FILE and write a rewritten text file."""
 
-    process(text_file, output_file, many=False, **options)
+    process(input_file, output_file, many=False, **options)
 
 
 @main.command('attack-many')
 @click.argument('input_path', type=click.Path(exists=True, path_type=Path))
-@click.argument('output', type=click.Path(path_type=Path))
+@click.argument('output_path', type=click.Path(path_type=Path))
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
               help='Maximum concurrent API paraphrase requests.')
 @attack_options
-def attack_many(input_path, output, **options):
+def attack_many(input_path, output_path, **options):
     """Attack a directory of .txt files or an id/text JSONL file."""
 
-    process(input_path, output, many=True, **options)
+    process(input_path, output_path, many=True, **options)
