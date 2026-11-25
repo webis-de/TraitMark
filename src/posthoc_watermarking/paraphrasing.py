@@ -22,7 +22,8 @@ from openai import APIStatusError, OpenAI, OpenAIError
 from .provider import describe_api_error
 from tqdm import tqdm
 
-from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, is_content_rejection, run_batches
+from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, RetryableBatchError, is_content_rejection, \
+    run_batches
 
 MAX_PARAPHRASE_ATTEMPTS = MAX_CONTENT_ATTEMPTS
 
@@ -133,7 +134,7 @@ def generate_paraphrases(
             if failure is not None:
                 with lock:
                     counts['retries'] += 1
-                if not isinstance(failure, ContentRejected):
+                if not isinstance(failure, (ContentRejected, RetryableBatchError)):
                     request_body = {
                         **body, 'instructions': body['instructions'] + (
                             f' The previous response was invalid. Return exactly {count} nonempty '

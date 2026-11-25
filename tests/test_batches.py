@@ -132,6 +132,35 @@ class BatchTests(unittest.TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, 'batch-1, request one'):
                 self.run_records([record()], parse=MagicMock(side_effect=error))
 
+    def test_resume_completed_batch_retries_only_transient_request_failures(self):
+        """Reuse successes when completed batches contain provider-side failures."""
+
+        client = MagicMock()
+        job = batch(error_file_id='errors-1', request_counts=NS(completed=1, failed=2))
+        client.batches.retrieve.return_value = job
+        records = {
+            'output-1': [record('one')],
+            'errors-1': [
+                record('two', {'error': {'code': 'server_is_overloaded'}}, status=503),
+                {'custom_id': 'three', 'response': {'status_code': 0, 'body': {}}, 'error': None},
+            ],
+        }
+        client.files.with_streaming_response.content.side_effect = lambda file_id: nullcontext(
+            NS(iter_lines=lambda: (json.dumps(row) for row in records[file_id])))
+        requests = [b.BatchRequest(key, {}) for key in ('one', 'two', 'three')]
+        recover = MagicMock(side_effect=[2, 3])
+        with patch.object(b, 'find_batch', return_value=job.id), patch.object(b, 'submit_batch') as submit:
+            result = b.run_batches(client, '/v1/responses', 'Paraphrasing', requests,
+                                   lambda body, count: body['value'], recover=recover)
+        submit.assert_not_called()
+        self.assertEqual(result, [1, 2, 3])
+        two, three = (call.args for call in recover.call_args_list)
+        self.assertEqual([two[0].custom_id, three[0].custom_id], ['two', 'three'])
+        self.assertIsInstance(two[1], b.RetryableBatchError)
+        self.assertIsInstance(three[1], b.RetryableBatchError)
+        self.assertIn('server_is_overloaded', str(two[1]))
+        self.assertIn('status 0', str(three[1]))
+
     def test_request_limits_and_split_files(self):
         """Check that request limits and split files."""
 
