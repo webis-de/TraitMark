@@ -153,6 +153,21 @@ class ParaphrasingTests(unittest.TestCase):
         self.assertEqual(result, [['Valid.']])
         self.assertIn('Paraphrasing retries = 1', log.call_args.args[0])
 
+    def test_transient_batch_failure_retries_original_payload(self):
+        """An infrastructure failure leaves the original paraphrase prompt intact."""
+
+        client = MagicMock()
+        client.responses.create.return_value = NS(model_dump=lambda: response(['Valid.']))
+        request = p.paraphrase_body('Original.', 'model', 1, thinking_effort='low')
+
+        def run(client, endpoint, stage, requests, parse, *, recover):
+            return [recover(next(iter(requests)), p.RetryableBatchError('status 503'))]
+
+        with patch.object(p, 'run_batches', side_effect=run):
+            result = p.generate_paraphrases(client, ['Original.'], 'model', 1, batch=True)
+        self.assertEqual(result, [['Valid.']])
+        client.responses.create.assert_called_once_with(**request)
+
     def test_validation_errors_describe_the_invalid_output(self):
         """Check that validation errors describe the invalid output."""
 

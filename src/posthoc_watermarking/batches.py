@@ -59,6 +59,10 @@ class ContentRejected(ValueError):
         super().__init__('Provider declined the content.')
 
 
+class RetryableBatchError(ValueError):
+    """A request failed in the batch and can be retried independently."""
+
+
 def is_content_rejection(details: APIStatusError | dict | None) -> bool:
     """Check whether a provider response indicates content rejection."""
 
@@ -238,7 +242,17 @@ def run_batches[T](
                         and (is_content_rejection(record.get('error')) or is_content_rejection(body))):
                     failures[custom_id] = ContentRejected()
                     continue
-                raise ValueError(f'Batch {batch.id} returned an unsuccessful response for {custom_id}.')
+                message = f'Batch {batch.id} returned an unsuccessful response for {custom_id}'
+                if status is not None:
+                    message += f' (status {status})'
+                error = record.get('error') or (body.get('error') if isinstance(body, dict) else None)
+                if isinstance(error, dict) and error.get('code'):
+                    message += f': {error["code"]}'
+                # A status of zero indicates that no HTTP response was recorded.
+                if recover is not None and isinstance(status, int) and (status == 0 or 500 <= status < 600):
+                    failures[custom_id] = RetryableBatchError(message)
+                    continue
+                raise ValueError(message)
 
             try:
                 results[custom_id] = parse_result(body, expected[custom_id].input_count)

@@ -24,7 +24,8 @@ import click
 from openai import APIStatusError, DefaultHttpxClient, OpenAI, OpenAIError
 from tqdm import tqdm
 
-from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, is_content_rejection, run_batches
+from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, RetryableBatchError, is_content_rejection, \
+    run_batches
 from .scoring import Vector, unit
 
 DEFAULT_MODEL = 'gpt-6-luna'
@@ -179,9 +180,9 @@ def embed_vectors(
         return [None]
 
     def recover(request: BatchRequest, failure: ValueError) -> list[Vector | None]:
-        """Retry a content-rejected batch request."""
+        """Retry a recoverable batch request."""
 
-        if not isinstance(failure, ContentRejected):
+        if not isinstance(failure, (ContentRejected, RetryableBatchError)):
             raise failure
         return immediate(request, attempted=1)
 
