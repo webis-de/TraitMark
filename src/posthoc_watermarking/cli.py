@@ -33,7 +33,7 @@ from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, descri
     read_api_key
 from .rewrites import align_candidates, choose_rewrites, choose_seeded_rewrites, read_sentences, replenish_candidates
 from .seeding import FourierSeeding, SemanticLSH, seeding_metadata
-from .scoring import Selection, grouped_scores, random_key_vector, score_vectors
+from .scoring import Selection, Sentence, Vector, grouped_scores, random_key_vector, score_vectors
 from . import semstamp
 
 
@@ -68,6 +68,17 @@ def text_options(command):
         click.argument('input_file', type=click.Path(exists=True, dir_okay=False, path_type=Path)),
         click.option('-m', '--scoring', type=click.Choice(['ordinary', 'contrastive', 'semstamp']),
                      default='contrastive', show_default=True, help='Watermark scoring mode.'),
+        click.option('--seeding', type=click.Choice(['positional', 'lsh', 'fourier']), default='fourier',
+                     show_default=True, help='Key seeding for ordinary and contrastive scoring.'),
+        click.option('-s', '--seed', type=int, default=42, show_default=True,
+                     help='Seed for deterministic key-vector generation.'),
+        click.option('--pairing', type=click.Choice(['non-overlapping', 'overlapping']), default=None,
+                     help='Contrastive sentence pairing (default: overlapping with semantic seeding, otherwise non-overlapping).'),
+        click.option('-a', '--alpha', type=click.FloatRange(0., 1., min_open=True, max_open=True),
+                     default=0.01, show_default=True, callback=validate_finite,
+                     help='Significance level for power analysis or detection.'),
+        click.option('--one-sided', is_flag=True,
+                     help='Embed in the positive direction and use one-sided blind detection.'),
         click.option('-k', '--api-key', 'api_key_file',
                      type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
                      metavar='FILE', help='Read the OpenAI API key from FILE. Defaults to OPENAI_API_KEY.'),
@@ -79,12 +90,8 @@ def text_options(command):
         click.option('--no-cache', is_flag=True, help='Disable the shared embedding cache.'),
         click.option('-e', '--embedding-model', default=DEFAULT_EMBEDDING_MODEL, show_default=True,
                      help='Embedding model that supports the dimensions parameter.'),
-        click.option('--pairing', type=click.Choice(['non-overlapping', 'overlapping']), default=None,
-                     help='Contrastive sentence pairing (default: overlapping with semantic seeding, otherwise non-overlapping).'),
-        click.option('--one-sided', is_flag=True,
-                     help='Embed in the positive direction and use one-sided blind detection.'),
-        click.option('--seeding', type=click.Choice(['positional', 'lsh', 'fourier']), default='fourier',
-                     show_default=True, help='Key seeding for ordinary and contrastive scoring.'),
+        click.option('-d', '--dimensions', type=click.IntRange(min=1), default=128, show_default=True,
+                     help='Dimension of the embeddings and random key vectors.'),
         click.option('--lsh-bits', type=click.IntRange(1, 64), default=2, show_default=True,
                      help='Number of semantic hash hyperplanes with --seeding lsh.'),
         click.option('--lsh-margin', type=click.FloatRange(0., 1.), default=.01, show_default=True,
@@ -98,19 +105,22 @@ def text_options(command):
         click.option('--semstamp-margin', type=click.FloatRange(0., 1.), default=.002, show_default=True,
                      callback=validate_finite,
                      help='Minimum cosine distance to partition boundaries for SemStamp candidates.'),
+        click.option('-l', '--language', default='en', show_default=True,
+                     help='PySBD sentence segmentation language code.'),
+    )
+    for option in reversed(options):
+        command = option(command)
+    return command
+
+
+def run_options(command):
+    """Options for running or cancelling a command."""
+
+    options = (
         click.option('--batch', is_flag=True,
                      help='Use the OpenAI Batch API instead of immediate requests.'),
         click.option('--cancel', is_flag=True, help='Cancel API batches for this exact command.'),
         click.option('-y', '--yes', is_flag=True, help='Overwrite existing output files without asking.'),
-        click.option('-d', '--dimensions', type=click.IntRange(min=1), default=128, show_default=True,
-                     help='Dimension of the embeddings and random key vectors.'),
-        click.option('-l', '--language', default='en', show_default=True,
-                     help='PySBD sentence segmentation language code.'),
-        click.option('-s', '--seed', type=int, default=42, show_default=True,
-                     help='Seed for deterministic key-vector generation.'),
-        click.option('-a', '--alpha', type=click.FloatRange(0., 1., min_open=True, max_open=True),
-                     default=0.01, show_default=True, callback=validate_finite,
-                     help='Significance level for power analysis or detection.'),
     )
     for option in reversed(options):
         command = option(command)
@@ -172,48 +182,49 @@ def load_candidates(
               help='Number of paraphrases per sentence.')
 @click.option('--max-candidate-sets', type=click.IntRange(min=1), default=1, show_default=True,
               help='Maximum candidate sets per sentence.')
+@click.option('--thinking-effort', type=click.Choice(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']),
+              default='low', show_default=True, help='Paraphrasing reasoning effort.')
 @click.option('--beams', type=click.IntRange(min=1), default=16, show_default=True,
               help='Candidate sequences retained during contrastive or semantic-seeded embedding.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
               help='Maximum simultaneous immediate paraphrasing requests.')
-@click.option('--thinking-effort', type=click.Choice(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']),
-              default='low', show_default=True, help='Paraphrasing reasoning effort.')
-@checkpointed
+@run_options
+@partial(checkpointed, prepared=None, show_progress=True, many_mode=False)
 def embed(
         input_file: Path,
         scoring: str,
-        output_file: Path,
+        seeding: str,
+        seed: int,
+        pairing: str | None,
+        alpha: float,
+        one_sided: bool,
         api_key_file: Path | None,
         endpoint: str | None,
-        paraphrase_model: str,
+        endpoint_embed: str | None,
+        api_key_embed_file: Path | None,
+        no_cache: bool,
         embedding_model: str,
+        dimensions: int,
+        lsh_bits: int,
+        lsh_margin: float,
+        fourier_bandwidth: float,
+        semstamp_bits: int,
+        semstamp_margin: float,
+        language: str,
+        output_file: Path,
+        paraphrase_model: str,
         candidates: int,
         max_candidate_sets: int,
-        n_jobs: int,
         thinking_effort: str,
-        dimensions: int,
-        language: str,
-        seed: int,
-        alpha: float,
+        beams: int,
+        n_jobs: int,
         batch: bool,
-        yes: bool = False,
-        one_sided: bool = False,
-        seeding: str = 'positional',
-        lsh_bits: int = 2,
-        lsh_margin: float = .01,
-        fourier_bandwidth: float = .5,
-        beams: int = 16,
-        semstamp_bits: int = 3,
-        semstamp_margin: float = .002,
-        prepared=None,
-        cancel: bool = False,
-        pairing: str | None = None,
-        no_cache: bool = False,
-        show_progress: bool = True,
-        many_mode: bool = False,
-        endpoint_embed: str | None = None,
-        api_key_embed_file: Path | None = None,
-) -> dict:
+        cancel: bool,
+        yes: bool,
+        prepared: tuple[list[Sentence | None], list[list[str]]] | None,
+        show_progress: bool,
+        many_mode: bool,
+) -> dict | None:
     '''Watermark INPUT_FILE and report the change in scores.'''
 
     if cancel:
@@ -355,41 +366,42 @@ def embed(
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), show_default=True,
               default=len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1),
               help='Worker processes for detect-many or threads for single-document alignment calibration.')
-@checkpointed
+@run_options
+@partial(checkpointed, prepared=None, render=True, defer_scoring=False)
 def detect(
         input_file: Path,
         scoring: str,
+        seeding: str,
+        seed: int,
+        pairing: str | None,
+        alpha: float,
+        one_sided: bool,
         api_key_file: Path | None,
         endpoint: str | None,
+        endpoint_embed: str | None,
+        api_key_embed_file: Path | None,
+        no_cache: bool,
         embedding_model: str,
         dimensions: int,
+        lsh_bits: int,
+        lsh_margin: float,
+        fourier_bandwidth: float,
+        semstamp_bits: int,
+        semstamp_margin: float,
         language: str,
-        seed: int,
-        alpha: float,
+        output_file: Path | None,
+        align: bool,
+        alignment_edits: int,
+        alignment_drift: int,
+        alignment_resamples: int,
+        n_jobs: int,
         batch: bool,
-        yes: bool = False,
-        render: bool = True,
-        one_sided: bool = False,
-        seeding: str = 'positional',
-        lsh_bits: int = 2,
-        lsh_margin: float = .01,
-        fourier_bandwidth: float = .5,
-        semstamp_bits: int = 3,
-        semstamp_margin: float = .002,
-        prepared=None,
-        cancel: bool = False,
-        output_file: Path | None = None,
-        pairing: str | None = None,
-        no_cache: bool = False,
-        align: bool = False,
-        alignment_edits: int = 2,
-        alignment_drift: int = DEFAULT_ALIGNMENT_DRIFT,
-        alignment_resamples: int = 999,
-        n_jobs: int = 1,
-        defer_scoring: bool = False,
-        endpoint_embed: str | None = None,
-        api_key_embed_file: Path | None = None,
-) -> dict:
+        cancel: bool,
+        yes: bool,
+        prepared: PreparedDetection | list[Vector | None] | None,
+        render: bool,
+        defer_scoring: bool,
+) -> dict | partial[dict] | None:
     '''Measure watermark alignment in INPUT_FILE.'''
 
     if batch and output_file is None and prepared is None:
