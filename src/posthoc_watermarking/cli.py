@@ -33,7 +33,8 @@ from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, descri
     read_api_key
 from .rewrites import align_candidates, choose_rewrites, choose_seeded_rewrites, read_sentences, replenish_candidates
 from .seeding import FourierSeeding, SemanticLSH, seeding_metadata
-from .scoring import Selection, Sentence, Vector, grouped_scores, random_key_vector, score_vectors
+from .scoring import Selection, Sentence, Vector, grouped_scores, random_key_vector, score_vectors, \
+    semfield_key_vector, semfield_scores
 from . import semstamp
 
 
@@ -48,7 +49,7 @@ def report_embedding(*args, **kwargs):
 def observation_count(sentence_count: int, scoring: str, seeding: str, pairing: str | None = None) -> int:
     """Count score observations for the chosen scoring."""
 
-    if scoring == 'ordinary':
+    if scoring in ('ordinary', 'semfield'):
         return sentence_count
     return max(0, sentence_count - 1) if seeding != 'positional' or pairing == 'overlapping' else sentence_count // 2
 
@@ -66,7 +67,7 @@ def text_options(command):
 
     options = (
         click.argument('input_file', type=click.Path(exists=True, dir_okay=False, path_type=Path)),
-        click.option('-m', '--scoring', type=click.Choice(['ordinary', 'contrastive', 'semstamp']),
+        click.option('-m', '--scoring', type=click.Choice(['ordinary', 'contrastive', 'semstamp', 'semfield']),
                      default='contrastive', show_default=True, help='Watermark scoring mode.'),
         click.option('--seeding', type=click.Choice(['positional', 'lsh', 'fourier']), default='fourier',
                      show_default=True, help='Key seeding for ordinary and contrastive scoring.'),
@@ -232,7 +233,7 @@ def embed(
         return
 
     validate_pairing(scoring, seeding, pairing)
-    if scoring != 'semstamp' and seeding == 'fourier' and dimensions < 2:
+    if scoring in ('ordinary', 'contrastive') and seeding == 'fourier' and dimensions < 2:
         raise click.BadParameter('Fourier seeding requires at least two dimensions.', param_hint='--dimensions')
     text, spans = read_sentences(input_file, language)
     if batch and max_candidate_sets > 1:
@@ -283,7 +284,7 @@ def embed(
                     language=language,
                     seed=seed,
                     batch=batch,
-                    seeding=None if scoring == 'semstamp' else seeding,
+                    seeding=seeding if scoring in ('ordinary', 'contrastive') else None,
                     lsh_bits=lsh_bits,
                     lsh_margin=lsh_margin,
                     progress=show_progress,
@@ -310,6 +311,11 @@ def embed(
                                               language, alpha, beams, selection=semstamp_selection)
     elif not observations:
         rendered, selection = text, Selection('Contrast pair / contrastive', [], [], [], 0., 0.)
+    elif scoring == 'semfield':
+        rendered, selection = choose_rewrites(
+            text, spans, embedded, paraphrases, scoring, dimensions, language, one_sided=one_sided,
+            semfield_key=semfield_key_vector(seed, dimensions),
+        )
     elif seeding != 'positional':
         seeder = (SemanticLSH(seed, dimensions, lsh_bits, lsh_margin) if seeding == 'lsh' else
                   FourierSeeding(seed, dimensions, fourier_bandwidth))
@@ -339,15 +345,16 @@ def embed(
                               overlapping=(seeding == 'positional' and pairing == 'overlapping'
                                            and scoring == 'contrastive'))
     result['boundary_skipped'] = selection.boundary_skipped
-    result['blind_detection'].update(seeding_metadata(
-        seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
-    ))
-    if seeding == 'lsh':
+    if scoring != 'semfield':
+        result['blind_detection'].update(seeding_metadata(
+            seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
+        ))
+    if scoring != 'semfield' and seeding == 'lsh':
         result['lsh_margin_fallbacks'] = selection.lsh_margin_fallbacks
     context = click.get_current_context(silent=True)
     if context is not None and context.command.name == 'embed':
         click.echo(f'Candidates skipped to preserve sentence boundaries = {selection.boundary_skipped}', err=True)
-        if seeding == 'lsh':
+        if scoring != 'semfield' and seeding == 'lsh':
             click.echo(f'Original sentences retained because of the LSH margin = {selection.lsh_margin_fallbacks}',
                        err=True)
     return result
@@ -412,7 +419,7 @@ def detect(
 
     validate_pairing(scoring, seeding, pairing)
     validate_alignment(align, scoring, seeding)
-    if scoring != 'semstamp' and seeding == 'fourier' and dimensions < 2:
+    if scoring in ('ordinary', 'contrastive') and seeding == 'fourier' and dimensions < 2:
         raise click.BadParameter('Fourier seeding requires at least two dimensions.', param_hint='--dimensions')
     if not isinstance(prepared, PreparedDetection):
         _, spans = read_sentences(input_file, language)
@@ -505,7 +512,9 @@ def score_detection(vectors, *, scoring, pairing, dimensions, language, embeddin
                           semstamp_bits=semstamp_bits, semstamp_margin=semstamp_margin)
         return statistics
 
-    if seeding == 'lsh':
+    if scoring == 'semfield':
+        scores, null_sd = semfield_scores(vectors, semfield_key_vector(seed, dimensions))
+    elif seeding == 'lsh':
         seeder = SemanticLSH(seed, dimensions, lsh_bits, lsh_margin)
         scores, null_sd = seeder.score(vectors, scoring)
     elif seeding == 'fourier':
@@ -522,9 +531,10 @@ def score_detection(vectors, *, scoring, pairing, dimensions, language, embeddin
 
     statistics = detection_statistics(scores, null_sd, scoring, seed, alpha, unpaired, one_sided=one_sided)
     statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
-    statistics.update(seeding_metadata(
-        seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
-    ))
+    if scoring != 'semfield':
+        statistics.update(seeding_metadata(
+            seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
+        ))
     if scoring == 'contrastive' and (seeding != 'positional' or pairing == 'overlapping'):
         statistics.update(score_unit='adjacent pair')
 

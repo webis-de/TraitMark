@@ -186,7 +186,7 @@ def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> 
 
 
 def report_paired_comparison(selection: Selection, sentences_per_observation: int, alpha: float,
-                             seeding: str, overlapping: bool = False) -> dict:
+                             seeding: str, overlapping: bool = False, shared_key: bool = False) -> dict:
     """Report the comparison between original and rewritten scores."""
 
     deltas = [
@@ -195,7 +195,9 @@ def report_paired_comparison(selection: Selection, sentences_per_observation: in
     ]
     mean_delta = fmean(deltas)
     dependence = ('LSH' if seeding == 'lsh' else 'Fourier') if seeding != 'positional' else 'overlapping pair'
-    dependent = seeding != 'positional' or overlapping
+    if shared_key:
+        dependence = 'shared-key'
+    dependent = seeding != 'positional' or overlapping or shared_key
     paired_description = (f'descriptive, dependent {dependence} scores' if dependent
                           else f'two-sided paired t-test, alpha = {alpha}')
     click.echo(f'\nPaired comparison (rewrite vs. original, {paired_description})')
@@ -241,23 +243,25 @@ def report_embedding(
         'paired_comparison': None, 'original_mean': None, 'rewritten_mean': None,
         'unpaired_sentence_copied': unpaired,
     }
+    shared_key = scoring == 'semfield'
     if selection.original_scores:
         statistics.update(original_mean=fmean(selection.original_scores),
                           rewritten_mean=fmean(selection.rewritten_scores))
-        sentences_per_observation = 1 if scoring == 'ordinary' else 2
+        sentences_per_observation = 1 if scoring in ('ordinary', 'semfield') else 2
 
         statistics['paired_comparison'] = report_paired_comparison(selection, sentences_per_observation, alpha,
-                                                                   seeding, overlapping)
+                                                                   seeding, overlapping, shared_key)
 
         alternative = 'one-sided' if one_sided else 'two-sided'
         click.echo(f'\nBlind detection (rewrite vs. theoretical null, {alternative} one-sample z-test)')
-        if seeding != 'positional' or overlapping:
+        if seeding != 'positional' or overlapping or shared_key:
             statistics['blind_detection'] = detection_statistics(
                 selection.rewritten_scores, selection.rewrite_null_sd, scoring, seed, alpha, one_sided=one_sided,
             )
-            statistics['blind_detection'].update(seeding_metadata(
-                seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
-            ))
+            if not shared_key:
+                statistics['blind_detection'].update(seeding_metadata(
+                    seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
+                ))
             if scoring == 'contrastive':
                 statistics['blind_detection'].update(score_unit='adjacent pair')
             click.echo(render_detection(statistics['blind_detection']), nl=False)
@@ -272,16 +276,16 @@ def report_embedding(
             )
 
     elif not skipped:
-        click.echo('No complete sentence pairs to score.')
+        click.echo('No sentences to score.' if shared_key else 'No complete sentence pairs to score.')
 
     if skipped:
-        unit_label = 'sentence' if scoring == 'ordinary' else \
+        unit_label = 'sentence' if scoring in ('ordinary', 'semfield') else \
             'adjacent pair' if seeding != 'positional' or overlapping else 'pair'
         statistics['blind_detection']['unavailable_score_count'] = skipped
         click.echo(f'Unavailable embeddings left {skipped} {unit_label} score(s) uncounted.')
     if unpaired:
         click.echo('The final unpaired sentence was copied unchanged.')
-    if seeding != 'positional':
+    if seeding != 'positional' and not shared_key:
         statistics['blind_detection'].update(seeding_metadata(
             seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
         ))
