@@ -358,3 +358,100 @@ def overlapping_indexes(candidates, counts, key_vectors, beams):
         slot = parents[i, slot]
 
     return indexes
+
+
+@njit(cache=True, nogil=True)
+def fourier_indexes(candidates, derived_keys, start_key, enabled, states, choices, parents, counts,
+                    start, contrastive, sign):
+    """Continue Fourier beam search from the first changed candidate pool.
+
+    :param candidates: Sentence candidate vectors with stable indexes.
+    :param derived_keys: Key derived from each candidate for the next sentence.
+    :param start_key: Key for the first sentence.
+    :param enabled: Boolean mask of candidates available at each sentence.
+    :param states: Per-sentence beam rows storing rank, score sum, squared
+                   coefficient norm, and squared norm of the trailing coefficient.
+    :param choices: Candidate indexes for each retained beam state.
+    :param parents: Predecessor beam indexes for traceback.
+    :param counts: Number of retained paths at each sentence.
+    :param start: First sentence to recompute. Earlier rows remain valid.
+    :param contrastive: Whether to score overlapping adjacent pairs.
+    :param sign: Scoring direction.
+    :return: Candidate indexes along the strongest path.
+    """
+
+    length, width, dimensions = candidates.shape
+    beams = states.shape[1]
+    for i in range(start, length):
+        following = states[i]
+        active = counts[i - 1] if i else 1
+        filled = 0
+        for parent in range(active):
+            total = squared_norm = previous_tail = 0.
+            key = start_key
+            if i:
+                _, total, squared_norm, previous_tail = states[i - 1, parent]
+                last = choices[i - 1, parent]
+                key = derived_keys[i - 1, last]
+                previous_key = start_key
+                if i > 1:
+                    earlier = choices[i - 2, parents[i - 1, parent]]
+                    previous_key = derived_keys[i - 2, earlier]
+            for choice in range(width):
+                if not enabled[i, choice]:
+                    continue
+                vector = candidates[i, choice]
+                contribution = combined_squared = tail = 0.
+                if contrastive and i:
+                    # Only the previous coefficient changes. All earlier ones are final.
+                    for d in range(dimensions):
+                        left = candidates[i - 1, last, d]
+                        delta = left - vector[d]
+                        incoming = left - candidates[i - 2, earlier, d] if i > 1 else 0.
+                        combined = incoming + delta
+                        combined_squared += combined * combined
+                        tail += delta * delta
+                        contribution += delta * (previous_key[d] - key[d])
+                    next_squared = max(0., (squared_norm + (combined_squared - previous_tail)) + tail)
+                elif contrastive:
+                    next_squared = 0.
+                else:
+                    for d in range(dimensions):
+                        contribution += vector[d] * key[d]
+                        tail += vector[d] * vector[d]
+                    next_squared = squared_norm + tail
+
+                next_total = total + contribution
+                rank = -math.inf
+                if next_squared > 0.:
+                    rank = sign * next_total / math.sqrt(next_squared / dimensions)
+                elif contrastive and i == 0:
+                    projection = 0.
+                    for d in range(dimensions):
+                        projection += vector[d] * key[d]
+                    rank = sign * projection
+
+                slot = beam_slot(following, filled, rank)
+                if slot == beams:
+                    continue
+                for dest in range(min(filled, beams - 1), slot, -1):
+                    following[dest] = following[dest - 1]
+                    choices[i, dest] = choices[i, dest - 1]
+                    parents[i, dest] = parents[i, dest - 1]
+                following[slot, 0] = rank
+                following[slot, 1] = next_total
+                following[slot, 2] = next_squared
+                following[slot, 3] = tail
+                choices[i, slot] = choice
+                parents[i, slot] = parent
+                filled = min(filled + 1, beams)
+        counts[i] = filled
+        if not filled:
+            return np.empty(0, dtype=np.int64)
+
+    indexes = np.empty(length, dtype=np.int64)
+    slot = 0
+    for i in range(length - 1, -1, -1):
+        indexes[i] = choices[i, slot]
+        slot = parents[i, slot]
+    return indexes
