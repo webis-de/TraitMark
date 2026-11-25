@@ -455,3 +455,71 @@ def fourier_indexes(candidates, derived_keys, start_key, enabled, states, choice
         indexes[i] = choices[i, slot]
         slot = parents[i, slot]
     return indexes
+
+
+@njit(cache=True, nogil=True)
+def semfield_indexes(candidates, counts, key_vector, one_sided):
+    """Greedily select sentence rewrites under a shared Gaussian key.
+
+    :param candidates: Candidate vectors, shape (sentences, max candidates, dimensions).
+    :param counts: Number of valid candidates per sentence.
+    :param key_vector: Shared Gaussian key vector.
+    :param one_sided: Favor positive projections. Otherwise lock the sign at the first sentence.
+    :return: Selected candidate index per sentence.
+    """
+
+    length, _, dimensions = candidates.shape
+    aggregate = np.zeros(dimensions)
+    indexes = np.empty(length, dtype=np.int64)
+    direction = 1
+    for i in range(length):
+        lock_polarity = i == 0 and not one_sided
+        best_score = -math.inf
+        best_index = 0
+        best_projection = 0.
+        for choice in range(counts[i]):
+            projection = squared_norm = 0.
+            for d in range(dimensions):
+                value = aggregate[d] + candidates[i, choice, d]
+                projection += value * key_vector[d]
+                squared_norm += value * value
+            projection = projection / math.sqrt(squared_norm) if squared_norm else 0.
+            score = abs(projection) if lock_polarity else direction * projection
+            if choice == 0 or score > best_score:
+                best_score, best_index, best_projection = score, choice, projection
+        if lock_polarity and best_projection < 0.:
+            direction = -1
+        indexes[i] = best_index
+        for d in range(dimensions):
+            aggregate[d] += candidates[i, best_index, d]
+    return indexes
+
+
+@njit(cache=True, nogil=True)
+def semfield_projections(vectors, key_vector):
+    """Project sentence embeddings and estimate their shared-key null deviation.
+
+    :param vectors: Available sentence vectors, shape (sentences, dimensions).
+    :param key_vector: Shared Gaussian key vector.
+    :return: Per-sentence projections and effective null SD for detection.
+    """
+
+    length, dimensions = vectors.shape
+    aggregate = np.zeros(dimensions)
+    corrections = np.zeros(dimensions)
+    scores = np.zeros(length)
+    for i in range(length):
+        for d in range(dimensions):
+            value = vectors[i, d]
+            scores[i] += value * key_vector[d]
+            previous = aggregate[d]
+            total = previous + value
+            # Preserve small residuals when nearly opposite embeddings cancel.
+            corrections[d] += ((previous - total) + value if abs(previous) >= abs(value)
+                               else (value - total) + previous)
+            aggregate[d] = total
+
+    norm = 0.
+    for d in range(dimensions):
+        norm = math.hypot(norm, aggregate[d] + corrections[d])
+    return scores, norm / math.sqrt(length)

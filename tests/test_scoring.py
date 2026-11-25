@@ -65,6 +65,24 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(selection.rewritten_scores, [1])
         self.assertAlmostEqual(selection.null_sd, 1 / math.sqrt(2))
 
+    def test_semfield_selection_preserves_polarity_and_first_tie(self):
+        """Check greedy selection and the shared-key null SD."""
+
+        key = (1., 0.)
+        sentence = scoring.Sentence((0., 1.), [(-1., 0.), (1., 0.)], key)
+        for one_sided, index, projection in ((True, 1, 1.), (False, 0, -1.)):
+            with self.subTest(one_sided=one_sided):
+                selection = scoring.select_semfield([sentence, sentence], key, one_sided)
+                self.assertEqual(selection.indexes, [index, index])
+                self.assertEqual(selection.rewritten_scores, [projection, projection])
+                self.assertAlmostEqual(selection.rewrite_null_sd, math.sqrt(2))
+
+        scores, null_sd = scoring.semfield_scores([(1., 0.), None, (-1., 0.)], key)
+        self.assertEqual(scores, [1., -1.])
+        self.assertEqual(null_sd, 0.)
+        _, residual_sd = scoring.semfield_scores([(1., 0.), (1e-17, 1.), (-1., 0.), (0., -1.)], key)
+        self.assertAlmostEqual(residual_sd / 5e-18, 1.)
+
     def test_contrast_selection_matches_exhaustive_search(self):
         """Check that contrast selection matches exhaustive search."""
 
