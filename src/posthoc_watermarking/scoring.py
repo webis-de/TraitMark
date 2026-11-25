@@ -22,7 +22,7 @@ from statistics import fmean
 
 import numpy as np
 
-from .numba_kernels import disjoint_indexes, overlapping_indexes
+from .numba_kernels import disjoint_indexes, overlapping_indexes, semfield_indexes, semfield_projections
 
 type Vector = Sequence[float]
 
@@ -86,36 +86,24 @@ def semfield_scores(vectors: list[Vector | None], key_vector: Vector) -> tuple[l
     present = [vector for vector in vectors if vector is not None]
     if not present:
         return [], 0.
-    aggregate = [math.fsum(column) for column in zip(*present, strict=True)]
-    # The variance of the sum includes all cross-sentence terms from the shared key.
-    null_sd = math.hypot(*aggregate) / math.sqrt(len(present))
-    return [math.sumprod(vector, key_vector) for vector in present], null_sd
+    vectors_array = np.asarray(present, dtype=np.float64)
+    key = np.asarray(key_vector, dtype=np.float64)
+    if vectors_array.shape != (len(present), len(key)):
+        raise ValueError('SemField embeddings and key vector must have matching dimensions.')
+    scores, null_sd = semfield_projections(vectors_array, key)
+    return scores.tolist(), null_sd
 
 
 def select_semfield(sentences: list[Sentence], key_vector: Vector, one_sided: bool) -> Selection:
     """Greedily maximize the prospective normalized document projection."""
 
-    indexes = []
-    chosen = []
-    aggregate = (0.,) * len(key_vector)
-    direction = 1
-    for sentence in sentences:
-        lock_polarity = not one_sided and not indexes
-        best_score = -math.inf
-        for index, candidate in enumerate(sentence.candidates):
-            prospective = tuple(a + b for a, b in zip(aggregate, candidate, strict=True))
-            norm = math.hypot(*prospective)
-            projection = math.sumprod(prospective, key_vector) / norm if norm else 0.
-            score = abs(projection) if lock_polarity else direction * projection
-            if index == 0 or score > best_score:
-                best_score, best_index = score, index
-                best_aggregate, best_projection = prospective, projection
-        if lock_polarity and best_projection < 0:
-            direction = -1
-        aggregate = best_aggregate
-        indexes.append(best_index)
-        chosen.append(sentence.candidates[best_index])
-
+    if not sentences:
+        return Selection('Sentence / SemField', [], [], [], 0., 0.)
+    if any(not sentence.candidates for sentence in sentences):
+        raise ValueError('Each sentence must have at least one candidate.')
+    candidates, counts, _ = pack_candidates(sentences, len(key_vector))
+    indexes = semfield_indexes(candidates, counts, np.asarray(key_vector, dtype=np.float64), one_sided).tolist()
+    chosen = [sentence.candidates[index] for sentence, index in zip(sentences, indexes, strict=True)]
     originals, null_sd = semfield_scores([sentence.original for sentence in sentences], key_vector)
     rewrites, rewrite_null_sd = semfield_scores(chosen, key_vector)
     return Selection('Sentence / SemField', indexes, originals, rewrites, null_sd, rewrite_null_sd)
