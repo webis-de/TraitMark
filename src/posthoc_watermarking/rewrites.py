@@ -25,7 +25,7 @@ from pysbd.utils import TextSpan
 from .paraphrasing import generate_paraphrases
 from .provider import embed_vectors
 from .seeding import Seeder
-from .scoring import Selection, Sentence, select_contrastive, select_ordinary, select_overlapping
+from .scoring import Selection, Sentence, Vector, select_contrastive, select_ordinary, select_overlapping, select_semfield
 
 
 def sentence_spans(segmenter: pysbd.Segmenter, text: str) -> list[TextSpan]:
@@ -86,10 +86,11 @@ def choose_rewrites(
         one_sided: bool = False,
         beams: int = 16,
         pairing: str = 'non-overlapping',
+        semfield_key: Vector | None = None,
 ) -> tuple[str, Selection]:
     """Select and render watermark candidates while preserving sentence boundaries."""
 
-    if not one_sided:
+    if not one_sided and semfield_key is None:
         choices = []
         for sign in (1, -1):
             # One sign for the whole document: each branch filters its own candidate copies.
@@ -119,7 +120,7 @@ def choose_rewrites(
     originals = [span.sent.strip() for span in spans]
     available = {index: sentence for index, sentence in enumerate(embedded) if sentence is not None}
 
-    if scoring != 'ordinary' and pairing != 'overlapping':
+    if scoring == 'contrastive' and pairing != 'overlapping':
         # Skip each incomplete pair in place, keeping the original pairing for later sentences.
         available = {index: sentence for index, sentence in available.items() if (index ^ 1) in available}
 
@@ -130,14 +131,16 @@ def choose_rewrites(
     scored = list(available.values())
     discarded = 0
     while True:
-        if scoring == 'ordinary':
+        if semfield_key is not None:
+            selection = select_semfield(scored, semfield_key, one_sided)
+        elif scoring == 'ordinary':
             selection = select_ordinary(scored, dimensions)
         elif pairing == 'overlapping':
             selection = select_overlapping(embedded, dimensions, beams)
         else:
             selection = select_contrastive(scored, dimensions, beams=beams)
 
-        selected = (dict(enumerate(selection.indexes)) if pairing == 'overlapping' and scoring != 'ordinary'
+        selected = (dict(enumerate(selection.indexes)) if pairing == 'overlapping' and scoring == 'contrastive'
                     else dict(zip(available, selection.indexes, strict=True)))
         # Fill unscored positions with index zero so output remains aligned to every input sentence.
         selection.indexes = [selected.get(index, 0) for index in range(len(embedded))]

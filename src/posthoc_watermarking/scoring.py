@@ -73,6 +73,54 @@ class Selection:
     lsh_margin_fallbacks: int = 0
 
 
+def semfield_key_vector(seed: int, dimensions: int) -> Vector:
+    """Draw the shared, unnormalized Gaussian key vector for SemField."""
+
+    rng = random.Random(seed)
+    return tuple(rng.gauss(0., 1.) for _ in range(dimensions))
+
+
+def semfield_scores(vectors: list[Vector | None], key_vector: Vector) -> tuple[list[float], float]:
+    """Return sentence projections and the effective null SD for their mean."""
+
+    present = [vector for vector in vectors if vector is not None]
+    if not present:
+        return [], 0.
+    aggregate = [math.fsum(column) for column in zip(*present, strict=True)]
+    # The variance of the sum includes all cross-sentence terms from the shared key.
+    null_sd = math.hypot(*aggregate) / math.sqrt(len(present))
+    return [math.sumprod(vector, key_vector) for vector in present], null_sd
+
+
+def select_semfield(sentences: list[Sentence], key_vector: Vector, one_sided: bool) -> Selection:
+    """Greedily maximize the prospective normalized document projection."""
+
+    indexes = []
+    chosen = []
+    aggregate = (0.,) * len(key_vector)
+    direction = 1
+    for sentence in sentences:
+        lock_polarity = not one_sided and not indexes
+        best_score = -math.inf
+        for index, candidate in enumerate(sentence.candidates):
+            prospective = tuple(a + b for a, b in zip(aggregate, candidate, strict=True))
+            norm = math.hypot(*prospective)
+            projection = math.sumprod(prospective, key_vector) / norm if norm else 0.
+            score = abs(projection) if lock_polarity else direction * projection
+            if index == 0 or score > best_score:
+                best_score, best_index = score, index
+                best_aggregate, best_projection = prospective, projection
+        if lock_polarity and best_projection < 0:
+            direction = -1
+        aggregate = best_aggregate
+        indexes.append(best_index)
+        chosen.append(sentence.candidates[best_index])
+
+    originals, null_sd = semfield_scores([sentence.original for sentence in sentences], key_vector)
+    rewrites, rewrite_null_sd = semfield_scores(chosen, key_vector)
+    return Selection('Sentence / SemField', indexes, originals, rewrites, null_sd, rewrite_null_sd)
+
+
 def select_ordinary(sentences: list[Sentence], dimensions: int) -> Selection:
     """Select the best candidate for each sentence."""
 

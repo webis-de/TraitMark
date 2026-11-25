@@ -105,7 +105,7 @@ def prepare_collection(command, documents, options, *, pool=None):
         document_vectors = list(islice(vectors, count))
         rng = random.Random(options['seed'])
         # Only positional scoring uses these key vectors.
-        key_vectors = ((0.,) * options['dimensions'] if scoring == 'semstamp' or seeding != 'positional' else
+        key_vectors = ((0.,) * options['dimensions'] if scoring in ('semstamp', 'semfield') or seeding != 'positional' else
                        random_key_vector(rng, options['dimensions']) for _ in group)
         results[key] = (align_candidates(group, alternatives, document_vectors, key_vectors), alternatives)
     return results

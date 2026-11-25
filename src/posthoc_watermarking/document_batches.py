@@ -164,7 +164,7 @@ def report_detection_summary(statistics: list[dict | None], scoring: str, alpha:
     click.echo(f'Documents with scores = {len(scored)}')
     click.echo(f'Documents with estimable tests = {len(tested)}')
     click.echo(f'Documents without an estimable test = {len(statistics) - len(tested)}')
-    unit = 'sentence' if scoring == 'ordinary' else 'pair'
+    unit = 'sentence' if scoring in ('ordinary', 'semfield') else 'pair'
     if scored:
         unit = scored[0].get('score_unit', unit)
     click.echo(f'Total scored {unit} count = {sum(item['count'] for item in scored)}')
@@ -251,6 +251,9 @@ def checkpoint_signature(operation, source, output, options, documents):
         settings.pop('endpoint_embed', None)
     if settings.get('scoring') == 'semstamp':
         settings.pop('seeding', None)
+    if settings.get('scoring') == 'semfield':
+        for key in ('seeding', 'semstamp_bits', 'semstamp_margin', 'beams'):
+            settings.pop(key, None)
     if settings.get('seeding') != 'lsh':
         for key in ('lsh_bits', 'lsh_margin'):
             settings.pop(key, None)
@@ -582,7 +585,7 @@ def summarize_collection(db, operation, options):
     if operation == 'embed':
         skipped = sum(item.get('boundary_skipped', 0) for item in statistics)
         click.echo(f'Candidates skipped to preserve sentence boundaries = {skipped}')
-        if options.get('seeding') == 'lsh':
+        if options['scoring'] != 'semfield' and options.get('seeding') == 'lsh':
             fallbacks = sum(item.get('lsh_margin_fallbacks', 0) for item in statistics)
             click.echo(f'Original sentences retained because of the LSH margin = {fallbacks}')
 
@@ -599,7 +602,7 @@ def validate_pairing(scoring, seeding, pairing):
 def validate_alignment(align, scoring, seeding):
     """Check whether the requested watermark uses positional key vectors."""
 
-    if align and (seeding != 'positional' or scoring == 'semstamp'):
+    if align and (seeding != 'positional' or scoring not in ('ordinary', 'contrastive')):
         raise click.UsageError(
             '--align requires positional key vectors (ordinary or contrastive with --seeding positional).')
 

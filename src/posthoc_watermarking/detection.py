@@ -37,9 +37,9 @@ def detection_statistics(scores: list[float], null_sd: float, scoring: str, seed
     z_score = fmean(scores) / null_mean_sd if null_mean_sd else None
     p_value = (math.erfc(abs(z_score) / math.sqrt(2)) if not one_sided
                else .5 * math.erfc(z_score / math.sqrt(2))) if z_score is not None else None
-    return {
+    statistics = {
         'scoring': scoring, 'seed': seed, 'alpha': alpha, 'two_sided': not one_sided,
-        'score_unit': 'sentence' if scoring == 'ordinary' else 'pair', 'count': count,
+        'score_unit': 'sentence' if scoring in ('ordinary', 'semfield') else 'pair', 'count': count,
         'mean_score': fmean(scores) if scores else None,
         'score_sd': stdev(scores) if count > 1 else None,
         'null_mean': 0., 'null_sd': null_sd if count else None, 'null_mean_sd': null_mean_sd,
@@ -47,6 +47,9 @@ def detection_statistics(scores: list[float], null_sd: float, scoring: str, seed
         'rejected': p_value <= alpha if p_value is not None else None,
         'unpaired_sentence_excluded': unpaired,
     }
+    if scoring == 'semfield':
+        statistics.update(seeding='shared', null_variance_mode='shared-gaussian-key', null_sd_is_effective=True)
+    return statistics
 
 
 def render_detection(statistics: dict) -> str:
@@ -57,6 +60,8 @@ def render_detection(statistics: dict) -> str:
     if not statistics['count']:
         if skipped:
             return f'{unavailable}\n'
+        if statistics['scoring'] == 'semfield':
+            return 'No sentences to score.\n'
         return 'No complete sentence pairs to score.\n'
     sample_sd = f'{statistics['score_sd']:.6f}' if statistics['score_sd'] is not None else 'n/a'
     null_sd = f'{statistics['null_mean_sd']:.6f}' if statistics['null_mean_sd'] is not None else 'n/a'
@@ -74,6 +79,8 @@ def render_detection(statistics: dict) -> str:
                         f'margin = {statistics['lsh_margin']:g})')
     elif seeding == 'fourier':
         lines.insert(1, f'Seed synchronization = Fourier (bandwidth = {statistics['fourier_bandwidth']:g})')
+    elif seeding == 'shared':
+        lines.insert(1, 'Key vector = shared Gaussian')
     alternative = 'Two-sided' if statistics.get('two_sided', True) else 'One-sided'
     aligned = 'alignment_resamples' in statistics
     if aligned:
@@ -91,6 +98,8 @@ def render_detection(statistics: dict) -> str:
             lines.append(f'Fixed path z-score = {z_score:+.6f}')
     if statistics['p_value'] is not None:
         calibration = 'random-key calibration' if aligned else 'normal approximation'
+        if statistics['scoring'] == 'semfield':
+            calibration = 'Gaussian random-key null'
         if 'alignment_fixed_p_value' in statistics:
             calibration = 'weighted random-key calibration'
         z_label = 'Z-score of selected alignment' if aligned else 'Z-score'
@@ -117,15 +126,16 @@ def complete_detection_statistics(values: dict | None, options: dict) -> dict:
     seeding = ('positional' if statistics['scoring'] == 'semstamp' else
                statistics.get('seeding', options.get('seeding', 'positional')))
     statistics['score_unit'] = ('transition' if statistics['scoring'] == 'semstamp' else
-                                'sentence' if statistics['scoring'] == 'ordinary' else 'pair')
+                                'sentence' if statistics['scoring'] in ('ordinary', 'semfield') else 'pair')
     if statistics['scoring'] == 'contrastive' and (
             seeding != 'positional' or options.get('pairing') == 'overlapping'):
         statistics.update(score_unit='adjacent pair')
-    statistics.update(seeding_metadata(
-        seeding, lsh_bits=statistics.get('lsh_bits', options.get('lsh_bits', 2)),
-        lsh_margin=statistics.get('lsh_margin', options.get('lsh_margin', .01)),
-        fourier_bandwidth=statistics.get('fourier_bandwidth', options.get('fourier_bandwidth', .5)),
-    ))
+    if statistics['scoring'] != 'semfield':
+        statistics.update(seeding_metadata(
+            seeding, lsh_bits=statistics.get('lsh_bits', options.get('lsh_bits', 2)),
+            lsh_margin=statistics.get('lsh_margin', options.get('lsh_margin', .01)),
+            fourier_bandwidth=statistics.get('fourier_bandwidth', options.get('fourier_bandwidth', .5)),
+        ))
 
     for field in ('embedding_model', 'dimensions', 'language'):
         statistics[field] = options.get(field)
