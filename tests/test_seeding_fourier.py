@@ -8,7 +8,7 @@ from io import StringIO
 import pysbd
 
 from posthoc_watermarking import rewrites, scoring
-from posthoc_watermarking.seeding import FourierSeeding, normalized
+from posthoc_watermarking.seeding import FourierSearch, FourierSeeding, normalized
 
 
 class FourierSeedingTests(unittest.TestCase):
@@ -106,6 +106,38 @@ class FourierSeedingTests(unittest.TestCase):
         self.assertEqual(selection.boundary_skipped, 1)
         self.assertEqual(len(selection.original_scores), len(selection.rewritten_scores))
         self.assertEqual(len(selection.rewritten_scores), 2)
+
+    def test_resuming_after_pruning_matches_fresh_search(self):
+        """Check late boundary pruning, original fallback, and sign reset."""
+
+        rng = random.Random(29)
+        vectors = [normalized([rng.gauss(0., 1.) for _ in range(8)]) for _ in range(36)]
+        originals = vectors[:9]
+        candidates = [vectors[i:i + 3] for i in range(9, 36, 3)]
+        seeder = FourierSeeding(42, 8)
+
+        for scoring_name in ('ordinary', 'contrastive'):
+            with self.subTest(scoring=scoring_name):
+                search = FourierSearch(seeder, candidates, scoring_name, 3, originals=originals)
+                search.select(1)
+                search.discard(7, 1)
+                search.discard(5, 2)
+                for index in range(3):
+                    search.discard(6, index)
+                self.assertEqual(search.start, 5)
+
+                reduced = [pool.copy() for pool in candidates]
+                reduced[5].pop(2)
+                reduced[6] = [originals[6]]
+                reduced[7].pop(1)
+                indexes, chosen, _ = search.select(1)
+                fresh_indexes, fresh_chosen, _ = seeder.select(originals, reduced, scoring_name, 1, beams=3)
+                fresh_indexes[6] = -1
+                self.assertEqual(chosen, fresh_chosen)
+                self.assertEqual(search.reported_indexes(indexes), fresh_indexes)
+
+                search.reset()
+                self.assertEqual(search.select(-1), seeder.select(originals, candidates, scoring_name, -1, beams=3))
 
 
 if __name__ == '__main__':

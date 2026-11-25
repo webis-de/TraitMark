@@ -22,6 +22,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from heapq import nlargest
 
+import numpy as np
+
+from .numba_kernels import fourier_indexes
 from .scoring import Vector, difference, grouped_scores, random_key_vector, unit
 
 
@@ -294,52 +297,72 @@ class FourierSeeding(Seeder):
     def select(self, originals, candidates, scoring, sign, beams=16):
         """Choose candidate vectors with beam search under the smooth key schedule."""
 
+        search = FourierSearch(self, candidates, scoring, beams)
+        return search.select(sign)
+
+
+class FourierSearch:
+    """Keep projected keys and beam prefixes across boundary retries."""
+
+    def __init__(self, seeder: FourierSeeding, candidates: Sequence[Sequence[Vector]], scoring: str, beams: int,
+                 originals: Sequence[Vector] | None = None):
         if beams < 1:
             raise ValueError('Beam count must be positive.')
-        # Each path stores total score, independent-key coefficients for the
-        # existing beam heuristic, and its selected embeddings and keys.
-        paths = [(0., {}, 0., [], [], [])]
 
-        def rank(path):
-            """Rank a partial candidate path by its signed score relative to null variation."""
-            total, _, squared_norm, indexes, vectors, keys = path
-            if not squared_norm:
-                if scoring == 'contrastive' and len(indexes) == 1:
-                    return sign * math.sumprod(vectors[-1], keys[-1])
-                return -math.inf
-            return sign * total / math.sqrt(squared_norm / self.dimensions)
+        self.pools = [list(pool) for pool in candidates]
+        width = max(map(len, self.pools), default=0) + (originals is not None)
+        length = len(self.pools)
+        self.contrastive = scoring != 'ordinary'
+        self.start_key = np.asarray(seeder.start_key)
+        self.vectors = np.zeros((length, width, seeder.dimensions))
+        self.keys = np.zeros_like(self.vectors)
+        self.initial = np.zeros((length, width), dtype=np.bool_)
+        self.original_slots = [len(pool) for pool in self.pools]
+        if originals is not None:
+            for pool, original in zip(self.pools, originals, strict=True):
+                pool.append(original)
+        # Keep projection arithmetic identical to the detector. Keys are shared by both signs and retries.
+        project = lru_cache(maxsize=None)(seeder.key_vector)
+        for i, pool in enumerate(self.pools):
+            self.initial[i, :self.original_slots[i]] = True
+            if pool:
+                self.vectors[i, :len(pool)] = pool
+                if i + 1 < length:
+                    self.keys[i, :len(pool)] = [project(tuple(vector)) for vector in pool]
 
-        for position, alternatives in enumerate(candidates):
-            expanded = []
-            for total, coefficients, squared_norm, indexes, vectors, keys in paths:
-                key = self.start_key if position == 0 else self.key_vector(vectors[-1])
-                for index, vector in enumerate(alternatives):
-                    next_total = total
-                    updates = []
-                    if scoring == 'ordinary':
-                        next_total += math.sumprod(vector, key)
-                        updates.append((position, vector))
-                    elif position:
-                        delta = difference(vectors[-1], vector)
-                        key_delta = difference(keys[-1], key)
-                        next_total += math.sumprod(delta, key_delta)
-                        updates.extend(((position - 1, delta), (position, tuple(-x for x in delta))))
+        self.states = np.empty((length, beams, 4))
+        self.choices = np.empty((length, beams), dtype=np.int64)
+        self.parents = np.empty_like(self.choices)
+        self.counts = np.empty(length, dtype=np.int64)
+        self.reset()
 
-                    next_coefficients = coefficients.copy()
-                    next_squared_norm = squared_norm
-                    for anchor, contribution in updates:
-                        previous = next_coefficients.get(anchor, (0.,) * self.dimensions)
-                        combined = tuple(a + b for a, b in zip(previous, contribution, strict=True))
-                        next_squared_norm += math.sumprod(combined, combined) - math.sumprod(previous, previous)
-                        next_coefficients[anchor] = combined
-                    expanded.append((next_total, next_coefficients, max(0., next_squared_norm),
-                                     [*indexes, index], [*vectors, vector], [*keys, key]))
-            paths = nlargest(beams, expanded, key=rank)
+    def reset(self) -> None:
+        """Start a new scoring direction with all original candidates enabled."""
 
-        if not paths:
-            return [], [], 0
-        best = max(paths, key=rank)
-        return best[3], best[4], 0
+        self.enabled = self.initial.copy()
+        self.start = 0
+
+    def discard(self, position: int, index: int) -> None:
+        """Disable a rewrite and enable the original if the pool is exhausted."""
+
+        self.enabled[position, index] = False
+        if not self.enabled[position].any():
+            self.enabled[position, self.original_slots[position]] = True
+        self.start = min(self.start, position)
+
+    def select(self, sign: int) -> tuple[list[int], list[Vector], int]:
+        """Find the best path, reusing beam rows before the first pruned sentence."""
+
+        indexes = fourier_indexes(self.vectors, self.keys, self.start_key, self.enabled, self.states,
+                                  self.choices, self.parents, self.counts, self.start, self.contrastive, sign).tolist()
+        self.start = len(self.pools)
+        return indexes, [self.pools[i][index] for i, index in enumerate(indexes)], 0
+
+    def reported_indexes(self, indexes: list[int]) -> list[int]:
+        """Translate stable slots to current pool indexes, with minus one for original fallbacks."""
+
+        return [-1 if index == self.original_slots[i] else int(self.enabled[i, :index].sum())
+                for i, index in enumerate(indexes)]
 
 
 def seeding_metadata(seeding: str, *, lsh_bits: int = 2, lsh_margin: float = .01,

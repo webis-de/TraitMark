@@ -24,7 +24,7 @@ from pysbd.utils import TextSpan
 
 from .paraphrasing import generate_paraphrases
 from .provider import embed_vectors
-from .seeding import Seeder
+from .seeding import FourierSearch, FourierSeeding, Seeder
 from .scoring import Selection, Sentence, Vector, select_contrastive, select_ordinary, select_overlapping, select_semfield
 
 
@@ -205,19 +205,29 @@ def choose_seeded_rewrites(
         click.echo(f'Kept original text because an embedding needed for {seeding} selection is unavailable.', err=True)
         return text, Selection(label, [-1] * len(embedded), original_scores, original_scores.copy(), null_sd, null_sd)
 
+    candidate_vectors = [item.candidates for item in embedded if item is not None]
+    fourier_search = (FourierSearch(seeder, candidate_vectors, scoring, beams, originals=original_vectors)
+                      if isinstance(seeder, FourierSeeding) else None)
     choices = []
     for sign in ((1,) if one_sided else (1, -1)):
         # Each direction gets independent candidate pools because boundary failures prune candidates.
         texts = [list(items) for items in paraphrases]
-        vectors = [list(item.candidates) for item in embedded if item is not None]
+        vectors = [list(pool) for pool in candidate_vectors]
         original_fallback = [False] * len(texts)
         discarded = 0
+        if fourier_search is not None:
+            fourier_search.reset()
+            for pool, original in zip(texts, originals, strict=True):
+                pool.append(original)
 
         while True:
-            indexes, chosen, fallback = seeder.select(original_vectors, vectors, scoring, sign, beams=beams)
-            # A sentence whose pool was exhausted is represented internally by its original embedding.
-            indexes = [-1 if original_fallback[i] and index == 0 else index
-                       for i, index in enumerate(indexes)]
+            if fourier_search is not None:
+                indexes, chosen, fallback = fourier_search.select(sign)
+            else:
+                indexes, chosen, fallback = seeder.select(original_vectors, vectors, scoring, sign, beams=beams)
+                # Exhausted pools are represented internally by their original embeddings.
+                indexes = [-1 if original_fallback[i] and index == 0 else index
+                           for i, index in enumerate(indexes)]
             rewrites = [originals[i] if index == -1 else texts[i][index] for i, index in enumerate(indexes)]
             changed = [index for index, rewrite in enumerate(rewrites) if rewrite != originals[index]]
             if changed:
@@ -228,6 +238,8 @@ def choose_seeded_rewrites(
 
             if actual == expected:
                 scores, rewrite_sd = seeder.score(chosen, scoring)
+                if fourier_search is not None:
+                    indexes = fourier_search.reported_indexes(indexes)
                 selection = Selection(label, indexes, original_scores, scores, null_sd, rewrite_sd)
                 strength = abs(fmean(scores)) / rewrite_sd if scores and rewrite_sd else -math.inf
                 choices.append((strength, rendered, selection, fallback, discarded))
@@ -235,9 +247,12 @@ def choose_seeded_rewrites(
 
             # Re-run the search after excluding rewrites that changed segmentation.
             for i in reselect_boundary_rewrites(changed, expected, actual) or changed:
+                discarded += 1
+                if fourier_search is not None:
+                    fourier_search.discard(i, indexes[i])
+                    continue
                 texts[i].pop(indexes[i])
                 vectors[i].pop(indexes[i])
-                discarded += 1
                 if not texts[i]:
                     # Keep a valid path available even when every paraphrase breaks sentence boundaries.
                     texts[i].append(originals[i])
