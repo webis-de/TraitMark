@@ -21,8 +21,10 @@ import json
 import os
 import sqlite3
 from collections import deque
+from collections.abc import Callable
 from contextlib import closing, contextmanager, nullcontext, redirect_stdout
 from functools import wraps
+from inspect import signature
 from pathlib import Path
 from statistics import fmean, median, stdev
 from tempfile import TemporaryDirectory
@@ -385,14 +387,14 @@ def process_document(command, key, text, input_file, rewritten, options, prepare
     if not isinstance(prepared, PreparedDetection):
         with input_file.open('w', newline='') as stream:
             stream.write(text)
-    kwargs = {**options, 'input_file': input_file, 'yes': True}
+    kwargs = {**options, 'input_file': input_file, 'yes': True, 'cancel': False}
     if command.name == 'embed' and not options.get('batch', False):
         # Keep per-document stage bars below the overall collection bar.
         kwargs.update(show_progress=True, many_mode=True)
     if prepared is not None:
         kwargs['prepared'] = prepared
     if command.name == 'detect':
-        statistics = command.callback(**kwargs, render=False)
+        statistics = command.callback(**kwargs, output_file=None, render=False)
         return text, '', statistics
 
     report = io.StringIO()
@@ -703,17 +705,19 @@ def register_many_commands(group: click.Group, embed: click.Command, detect: cli
         ))
 
 
-def checkpointed(function):
-    """Wrap a single-document command with batch checkpointing."""
+def checkpointed[Result](function: Callable[..., Result], **callback_defaults: object) -> Callable[..., Result]:
+    """Supply internal callback defaults and wrap single-document batch runs."""
 
     from .batch_tracking import tracking_path
 
     @wraps(function)
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: object, **kwargs: object) -> Result:
         """Run a command with its checkpoint when needed."""
 
+        if args:
+            kwargs = signature(function).bind_partial(*args, **kwargs).arguments
         if not kwargs.get('batch') or kwargs.get('prepared') is not None or kwargs.get('cancel'):
-            return function(*args, **kwargs)
+            return function(**(callback_defaults | kwargs))
         if kwargs.get('max_candidate_sets', 1) > 1:
             raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
         source = kwargs['input_file'].resolve()
@@ -724,12 +728,12 @@ def checkpointed(function):
         state = tracking_path()
         options = {key: value for key, value in kwargs.items()
                    if key not in {'input_file', 'output_file', 'prepared', 'render', 'yes'}}
-        signature = checkpoint_signature(function.__name__, source, output, options,
-                                         [(source.name, source.read_text())])
+        checkpoint = checkpoint_signature(function.__name__, source, output, options,
+                                          [(source.name, source.read_text())])
         with lock_checkpoint(state):
             with closing(sqlite3.connect(state, timeout=0)) as db:
-                prepare_checkpoint(db, signature, [output], output, kwargs.get('yes', False), state=state, batch=True)
-                result = function(*args, **{**kwargs, 'yes': True})
+                prepare_checkpoint(db, checkpoint, [output], output, kwargs.get('yes', False), state=state, batch=True)
+                result = function(**(callback_defaults | kwargs | {'yes': True}))
             remove_checkpoint(state)
         return result
 
