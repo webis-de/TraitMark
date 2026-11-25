@@ -262,9 +262,11 @@ def run_batches[T](
                     raise ValueError(message) from exc
                 failures[custom_id] = exc if isinstance(exc, ContentRejected) else ValueError(message)
 
-    if recover is not None:
-        for key, error in failures.items():
-            results[key] = recover(expected[key], error)
+    if recover is not None and failures:
+        with tqdm(total=len(failures), desc=f'Retrying {stage.lower()} requests', unit='request') as progress:
+            for key, error in failures.items():
+                results[key] = recover(expected[key], error)
+                progress.update()
 
     if len(results) != len(expected):
         missing = next(custom_id for custom_id in expected if custom_id not in results)

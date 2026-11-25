@@ -1,7 +1,7 @@
 import json
 import unittest
-from contextlib import nullcontext
-from io import BytesIO
+from contextlib import nullcontext, redirect_stderr
+from io import BytesIO, StringIO
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
 
@@ -148,8 +148,15 @@ class BatchTests(unittest.TestCase):
         client.files.with_streaming_response.content.side_effect = lambda file_id: nullcontext(
             NS(iter_lines=lambda: (json.dumps(row) for row in records[file_id])))
         requests = [b.BatchRequest(key, {}) for key in ('one', 'two', 'three')]
-        recover = MagicMock(side_effect=[2, 3])
-        with patch.object(b, 'find_batch', return_value=job.id), patch.object(b, 'submit_batch') as submit:
+        log = StringIO()
+
+        def retry(request, failure):
+            self.assertIn('Retrying paraphrasing requests', log.getvalue())
+            return {'two': 2, 'three': 3}[request.custom_id]
+
+        recover = MagicMock(side_effect=retry)
+        with redirect_stderr(log), patch.object(b, 'find_batch', return_value=job.id), \
+                patch.object(b, 'submit_batch') as submit:
             result = b.run_batches(client, '/v1/responses', 'Paraphrasing', requests,
                                    lambda body, count: body['value'], recover=recover)
         submit.assert_not_called()
