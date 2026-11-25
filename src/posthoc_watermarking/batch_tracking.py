@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import sqlite3
+from collections import defaultdict
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -45,18 +47,27 @@ def connect(path, *, create):
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=30)
-    db.execute('CREATE TABLE IF NOT EXISTS api_batches (id TEXT PRIMARY KEY, request_hash TEXT NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS api_batches (id TEXT NOT NULL, request_hash TEXT NOT NULL, '
+               'api_key_file TEXT, endpoint TEXT, PRIMARY KEY (id, request_hash))')
     db.commit()
     with closing(db):
         yield db
 
 
-def remember_batch(batch_id, request_hash):
-    """Record a submitted batch and its request hash."""
+def remember_batch(batch_id, request_hash, *, embedding):
+    """Record a submitted batch and the provider that owns it."""
 
     with connect(tracking_path(), create=True) as db:
         if db is not None:
-            db.execute('INSERT OR REPLACE INTO api_batches VALUES (?, ?)', (batch_id, request_hash))
+            options = click.get_current_context().params
+            key_file = options.get('api_key_file')
+            endpoint = options.get('endpoint')
+            if embedding:
+                key_file = options.get('api_key_embed_file') or key_file
+                endpoint = options.get('endpoint_embed') or endpoint
+            db.execute('INSERT OR REPLACE INTO api_batches VALUES (?, ?, ?, ?)',
+                       (batch_id, request_hash, str(key_file.resolve()) if key_file else None,
+                        endpoint or os.environ.get('OPENAI_BASE_URL')))
             db.commit()
 
 
@@ -71,10 +82,10 @@ def find_batch(request_hash):
         return row[0] if row else None
 
 
-def has_batches():
+def has_batches(path):
     """Check whether the current checkpoint has submitted batches."""
 
-    with connect(tracking_path(), create=False) as db:
+    with connect(path, create=False) as db:
         return bool(db and db.execute('SELECT 1 FROM api_batches LIMIT 1').fetchone())
 
 
@@ -99,7 +110,7 @@ def matches_checkpoint(path):
     return bool(saved and saved[0] == signature)
 
 
-def cancel_current_batches(api_key_file, endpoint, batch):
+def cancel_current_batches(batch):
     """Cancel batches belonging to the current command."""
 
     if not batch:
@@ -108,7 +119,7 @@ def cancel_current_batches(api_key_file, endpoint, batch):
     if path is None or not path.exists() or not matches_checkpoint(path):
         click.echo('No submitted batches found for this command.')
         return
-    status = cancel_batches(path, api_key_file, endpoint)
+    status = cancel_batches(path)
     if status == 'cancelled':
         remove_cancelled_checkpoint(path)
     elif not status:
@@ -156,7 +167,7 @@ def discard_empty_checkpoint(path):
         click.echo('The checkpoint is in use. No submitted batch was found for this command.')
 
 
-def cancel_batches(path, api_key_file, endpoint):
+def cancel_batches(path):
     """Request cancellation of the batches in a checkpoint."""
 
     with connect(path, create=False) as db:
@@ -164,8 +175,10 @@ def cancel_batches(path, api_key_file, endpoint):
             click.echo('No submitted batches found for this command.')
             return False
 
-        rows = db.execute('SELECT id FROM api_batches').fetchall()
-        if not rows:
+        routes = defaultdict(list)
+        for batch_id, key_file, url in db.execute('SELECT id, api_key_file, endpoint FROM api_batches'):
+            routes[Path(key_file) if key_file else None, url].append(batch_id)
+        if not routes:
             click.echo('No submitted batches found for this command.')
             return False
 
@@ -173,15 +186,16 @@ def cancel_batches(path, api_key_file, endpoint):
 
         try:
             cancelled = False
-            with api_client(read_api_key(api_key_file), endpoint) as client:
-                for (batch_id,) in rows:
-                    batch = client.batches.retrieve(batch_id)
-                    if batch.status in {'completed', 'failed', 'expired', 'cancelled', 'cancelling'}:
-                        click.echo(f'Batch {batch_id} is already {batch.status}.')
-                    else:
-                        batch = client.batches.cancel(batch_id)
-                        click.echo(f'Batch {batch_id}: {batch.status}.')
-                    cancelled |= batch.status in {'cancelling', 'cancelled'}
+            for (key_file, url), batch_ids in routes.items():
+                with api_client(read_api_key(key_file), url) as client:
+                    for batch_id in batch_ids:
+                        batch = client.batches.retrieve(batch_id)
+                        if batch.status in {'completed', 'failed', 'expired', 'cancelled', 'cancelling'}:
+                            click.echo(f'Batch {batch_id} is already {batch.status}.')
+                        else:
+                            batch = client.batches.cancel(batch_id)
+                            click.echo(f'Batch {batch_id}: {batch.status}.')
+                        cancelled |= batch.status in {'cancelling', 'cancelled'}
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
 

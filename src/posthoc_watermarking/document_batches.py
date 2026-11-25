@@ -208,7 +208,7 @@ def report_embedding_summary(statistics: list[dict], scoring: str, alpha: float,
                              title='Blind detection summary', one_sided=one_sided)
 
 
-def collection_inputs(source, output, api_key_file, operation='embed', batch=False):
+def collection_inputs(source, output, api_key_file, operation='embed', batch=False, *, api_key_embed_file=None):
     """Read collection inputs and determine output targets."""
 
     directory = source.is_dir() and not batch and (output.is_dir() or (not output.exists() and operation == 'embed'))
@@ -223,8 +223,7 @@ def collection_inputs(source, output, api_key_file, operation='embed', batch=Fal
 
     targets = [output / key for key, _ in documents] if directory else [output]
     inputs = {source / key for key, _ in documents} if source.is_dir() else {source}
-    if api_key_file is not None:
-        inputs.add(api_key_file.resolve())
+    inputs.update(path.resolve() for path in (api_key_file, api_key_embed_file) if path is not None)
     for target in targets:
         if directory:
             check_target(target, output)
@@ -245,11 +244,13 @@ def checkpoint_signature(operation, source, output, options, documents):
     """Match resumable work by content and settings without storing credentials."""
 
     settings = {key: value for key, value in options.items()
-                if key not in {'api_key_file', 'n_jobs', 'batch', 'cancel', 'no_cache'}}
+                if key not in {'api_key_file', 'api_key_embed_file', 'n_jobs', 'batch', 'cancel', 'no_cache'}}
+    if settings.get('endpoint_embed') is None:
+        settings.pop('endpoint_embed', None)
     if settings.get('scoring') == 'semstamp':
         settings.pop('seeding', None)
     if settings.get('seeding') != 'lsh':
-        for key in ('lsh', 'lsh_bits', 'lsh_margin'):
+        for key in ('lsh_bits', 'lsh_margin'):
             settings.pop(key, None)
     if settings.get('seeding') != 'fourier':
         settings.pop('fourier_bandwidth', None)
@@ -267,27 +268,22 @@ def checkpoint_signature(operation, source, output, options, documents):
     if settings.get('max_candidate_sets') == 1:
         settings.pop('max_candidate_sets')
     settings['endpoint'] = settings.get('endpoint') or os.environ.get('OPENAI_BASE_URL')
-    # Preserve the existing checkpoint signature across the CLI rename.
-    if 'scoring' in settings:
-        settings['method'] = settings.pop('scoring')
-
     return json.dumps({
-        'version': 1, 'operation': operation, 'source': str(source), 'output': str(output),
+        'operation': operation, 'source': str(source), 'output': str(output),
         'settings': settings, 'organization': os.environ.get('OPENAI_ORG_ID'),
         'project': os.environ.get('OPENAI_PROJECT_ID'),
         'documents': [(key, hashlib.sha256(text.encode()).hexdigest()) for key, text in documents],
     }, sort_keys=True)
 
 
-def prepare_checkpoint(db, signature, targets, output, yes, options=None):
+def prepare_checkpoint(db, signature, targets, output, yes, *, state, batch):
     """Initialize or resume a collection checkpoint."""
 
     db.execute('CREATE TABLE IF NOT EXISTS metadata (signature TEXT NOT NULL)')
-    db.execute('CREATE TABLE IF NOT EXISTS batch_session (path TEXT, api_key_file TEXT, endpoint TEXT)')
+    saved = db.execute('SELECT signature FROM metadata').fetchone()
     db.execute('CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, text TEXT NOT NULL, '
                'report TEXT NOT NULL, statistics TEXT NOT NULL)')
     db.commit()
-    saved = db.execute('SELECT signature FROM metadata').fetchone()
     restarting = saved is not None and saved[0] != signature
     if restarting:
         confirm_overwrite('Input or settings changed. Restart this batch and overwrite its outputs?', yes)
@@ -297,15 +293,12 @@ def prepare_checkpoint(db, signature, targets, output, yes, options=None):
         restarting = not resume
 
     if restarting:
-        session = db.execute('SELECT path, api_key_file, endpoint FROM batch_session').fetchone()
-        if session:
-            from .batch_tracking import cancel_batches
-            path, api_key_file, endpoint = session
-            cancel_batches(Path(path), Path(api_key_file) if api_key_file else None, endpoint)
+        from .batch_tracking import cancel_batches, has_batches
+        if has_batches(state):
+            cancel_batches(state)
             db.execute('DELETE FROM api_batches')
         db.execute('DELETE FROM results')
         db.execute('DELETE FROM metadata')
-        db.execute('DELETE FROM batch_session')
         saved = None
 
     existing = sum(target.exists() for target in targets)
@@ -315,16 +308,7 @@ def prepare_checkpoint(db, signature, targets, output, yes, options=None):
         db.execute('INSERT INTO metadata VALUES (?)', (signature,))
         db.commit()
 
-    if options and options.get('batch', False):
-        from .batch_tracking import tracking_path
-        path = tracking_path()
-        if path is not None:
-            db.execute('DELETE FROM batch_session')
-            db.execute('INSERT INTO batch_session VALUES (?, ?, ?)',
-                       (str(path), str(options['api_key_file']) if options.get('api_key_file') else None,
-                        options.get('endpoint') or os.environ.get('OPENAI_BASE_URL')))
-            db.commit()
-    else:
+    if not batch:
         db.execute('PRAGMA locking_mode=EXCLUSIVE')
         db.execute('UPDATE metadata SET signature = signature')
         db.commit()
@@ -349,25 +333,12 @@ def export_document(output, key, text):
     atomic_text(target, text)
 
 
-def load_checkpoint_statistics(saved):
-    """Read statistics written before or after the scoring option was renamed."""
-
-    def rename(value):
-        if isinstance(value, dict):
-            return {('scoring' if key == 'method' else key): rename(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [rename(item) for item in value]
-        return value
-
-    return rename(json.loads(saved))
-
-
 def detection_columns(db):
     """Collect the detection CSV columns stored in a checkpoint."""
 
     columns = []
     for saved, report in db.execute('SELECT statistics, report FROM results ORDER BY rowid'):
-        statistics = load_checkpoint_statistics(saved)
+        statistics = json.loads(saved)
         for field in ('id', *statistics):
             if field not in columns:
                 columns.append(field)
@@ -385,7 +356,7 @@ def restore_exports(db, documents, output, directory, operation):
         for token, (text, report, statistics) in saved.items():
             key = json.loads(token)
             if operation == 'detect':
-                detection = load_checkpoint_statistics(statistics)
+                detection = json.loads(statistics)
                 text = render_document_detection(key, detection)
             export_document(output, key, text)
         return set(saved)
@@ -400,7 +371,7 @@ def restore_exports(db, documents, output, directory, operation):
             if token not in saved:
                 continue
             text, report, statistics = saved[token]
-            detection = load_checkpoint_statistics(statistics) if operation == 'detect' else None
+            detection = json.loads(statistics) if operation == 'detect' else None
             if operation == 'detect':
                 writer.writerow({'id': key, **detection})
             else:
@@ -526,9 +497,9 @@ def process_pending(db, command, documents, done, output, directory, options):
         prepared = {}
         if batch_mode and pending:
             from .collection_batch import prepare_collection
-            from .batch_tracking import has_batches
+            from .batch_tracking import has_batches, tracking_path
             preparation_options = {'pool': pool} if pool is not None else {}
-            prepared = prepare_collection(operation, documents if has_batches() else pending, options,
+            prepared = prepare_collection(operation, documents if has_batches(tracking_path()) else pending, options,
                                           **preparation_options)
         if pool is not None:
             options = {**options, 'defer_scoring': True}
@@ -587,7 +558,7 @@ def summarize_collection(db, operation, options):
     """Print the final summary for a collection."""
 
     if options['scoring'] == 'semstamp':
-        statistics = [load_checkpoint_statistics(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
+        statistics = [json.loads(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
         if operation == 'embed':
             measured = [item for item in statistics if item.get('no_green_candidate_count') is not None]
             missing = sum(item['no_green_candidate_count'] for item in measured)
@@ -604,7 +575,7 @@ def summarize_collection(db, operation, options):
         summarize = report_detection_summary
     else:
         summarize = report_embedding_summary
-    statistics = [load_checkpoint_statistics(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
+    statistics = [json.loads(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
     summarize(statistics, options['scoring'], options['alpha'], one_sided=options.get('one_sided', False))
     if operation == 'embed':
         skipped = sum(item.get('boundary_skipped', 0) for item in statistics)
@@ -646,7 +617,7 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
         raise click.UsageError('--batch requires an output file.')
     if options.pop('cancel', False):
         from .batch_tracking import cancel_current_batches
-        cancel_current_batches(options.get('api_key_file'), options.get('endpoint'), options['batch'])
+        cancel_current_batches(options['batch'])
         return
 
     if command.name == 'embed' and options.get('batch', False) and options['max_candidate_sets'] > 1:
@@ -668,7 +639,8 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
     directory = source.is_dir() and not options.get('batch', False) and (
             output.is_dir() or (not output.exists() and command.name == 'embed'))
     documents, targets = collection_inputs(source, output, options.get('api_key_file'), command.name,
-                                           options.get('batch', False))
+                                           options.get('batch', False),
+                                           api_key_embed_file=options.get('api_key_embed_file'))
 
     operation = command.name
     state = output / f'.~{operation}-batch.sqlite3' if directory else output.with_name(
@@ -677,7 +649,7 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
     signature = checkpoint_signature(operation, source, output, options, documents)
     with lock_checkpoint(state):
         with closing(sqlite3.connect(state, timeout=0)) as db:
-            prepare_checkpoint(db, signature, targets, output, yes, options)
+            prepare_checkpoint(db, signature, targets, output, yes, state=state, batch=options.get('batch', False))
             if operation == 'detect' and options.get('batch'):
                 # Keep committed groups durable for resume.
                 db.execute('PRAGMA journal_mode=WAL').fetchone()
@@ -756,7 +728,7 @@ def checkpointed(function):
                                          [(source.name, source.read_text())])
         with lock_checkpoint(state):
             with closing(sqlite3.connect(state, timeout=0)) as db:
-                prepare_checkpoint(db, signature, [output], output, kwargs.get('yes', False), options)
+                prepare_checkpoint(db, signature, [output], output, kwargs.get('yes', False), state=state, batch=True)
                 result = function(*args, **{**kwargs, 'yes': True})
             remove_checkpoint(state)
         return result

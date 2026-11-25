@@ -174,7 +174,7 @@ def run_batches[T](
                 raise ValueError(f'Batch {batch.id} is still cancelling. Try again after it finishes.')
             if batch is None or batch.status in {'failed', 'expired', 'cancelled'}:
                 batch = submit_batch(client, file, endpoint, stage, len(pending))
-                remember_batch(batch.id, request_hash)
+                remember_batch(batch.id, request_hash, embedding=endpoint == '/v1/embeddings')
             else:
                 click.echo(f'Reconnected to {stage.lower()} batch {batch.id} ({batch.status}).', err=True)
         except APIStatusError as exc:

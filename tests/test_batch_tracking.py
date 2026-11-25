@@ -141,9 +141,8 @@ class BatchTrackingTests(unittest.TestCase):
             client = client_with_results()
             client.batches.retrieve.return_value = job('batch-1', 'in_progress')
             client.batches.cancel.return_value = job('batch-1', 'cancelling')
-            with document_batches.lock_checkpoint(state), sqlite3.connect(state) as db:
-                db.execute('CREATE TABLE api_batches (id TEXT PRIMARY KEY, request_hash TEXT)')
-                db.execute('INSERT INTO api_batches VALUES (?, ?)', ('batch-1', 'hash'))
+            with document_batches.lock_checkpoint(state), batch_tracking.connect(state, create=True) as db:
+                db.execute('INSERT INTO api_batches (id, request_hash) VALUES (?, ?)', ('batch-1', 'hash'))
                 db.commit()
                 with patch.object(batch_tracking, 'matches_checkpoint', return_value=True), \
                         patch.object(provider, 'api_client', return_value=nullcontext(client)):
@@ -160,11 +159,15 @@ class BatchTrackingTests(unittest.TestCase):
         with runner.isolated_filesystem():
             Path('input').write_text('First. Second.')
             client = client_with_results()
-            args = ['detect', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
+            Path('embedding.key').write_text('embedding-token')
+            endpoint = 'https://embedding.invalid/v1'
+            args = ['detect', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2',
+                    '--endpoint', 'https://paraphrase.invalid/v1',
+                    '--endpoint-embed', endpoint, '--api-key-embed', 'embedding.key']
             client.batches.retrieve.return_value = job('batch-1', 'in_progress')
             client.batches.cancel.return_value = job('batch-1', 'cancelling')
-            with patch.object(cli, 'api_client', return_value=nullcontext(client)), \
-                    patch.object(provider, 'api_client', return_value=nullcontext(client)), \
+            with patch.object(cli, 'api_client', return_value=nullcontext(client)) as create, \
+                    patch.object(provider, 'api_client', return_value=nullcontext(client)) as cancel_client, \
                     patch.object(batches, 'submit_batch', return_value=job('batch-1', 'in_progress')), \
                     patch.object(batches, 'wait_for_batches', side_effect=KeyboardInterrupt()):
                 self.assertNotEqual(runner.invoke(cli.main, args).exit_code, 0)
@@ -174,6 +177,8 @@ class BatchTrackingTests(unittest.TestCase):
                 self.assertIn('No submitted batches found', different.output)
                 result = runner.invoke(cli.main, args + ['--cancel'])
             self.assertEqual(result.exit_code, 0, result.output)
+            create.assert_called_once_with('embedding-token', endpoint)
+            cancel_client.assert_called_once_with('embedding-token', endpoint)
             client.batches.cancel.assert_called_once_with('batch-1')
             self.assertIn('cancelling', result.output)
             self.assertFalse(state.exists())

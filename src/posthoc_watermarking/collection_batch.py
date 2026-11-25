@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import random
+from contextlib import ExitStack
 from functools import partial
 from itertools import islice
 
@@ -66,10 +67,17 @@ def prepare_collection(command, documents, options, *, pool=None):
         return {key: PreparedDetection([], 0, unpaired)
                 for (key, _), (_, unpaired) in zip(documents, groups, strict=True)}
     try:
-        with api_client(read_api_key(options['api_key_file']), options['endpoint']) as client:
-            if isinstance(client, OpenAI):
-                client._embedding_cache_enabled = not options.get('no_cache', False)
+        with ExitStack() as stack:
+            key_file, endpoint = options['api_key_file'], options['endpoint']
+            key_embed, endpoint_embed = options.get('api_key_embed_file'), options.get('endpoint_embed')
+            embedding_client = stack.enter_context(api_client(read_api_key(key_embed or key_file),
+                                                              endpoint_embed or endpoint))
+            if isinstance(embedding_client, OpenAI):
+                embedding_client._embedding_cache_enabled = not options.get('no_cache', False)
             if command == 'embed':
+                client = embedding_client
+                if key_embed is not None or endpoint_embed is not None:
+                    client = stack.enter_context(api_client(read_api_key(key_file), endpoint))
                 candidates = generate_paraphrases(
                     client, sentences, options['paraphrase_model'], options['candidates'], batch=True,
                     n_jobs=options['n_jobs'], thinking_effort=options['thinking_effort'],
@@ -79,7 +87,7 @@ def prepare_collection(command, documents, options, *, pool=None):
             else:
                 candidates = None
                 texts = sentences
-            vectors = iter(embed_vectors(client, texts, options['embedding_model'], options['dimensions'],
+            vectors = iter(embed_vectors(embedding_client, texts, options['embedding_model'], options['dimensions'],
                                          batch=True))
     except (OpenAIError, OSError, ValueError) as exc:
         raise click.ClickException(describe_api_error(exc)) from exc
