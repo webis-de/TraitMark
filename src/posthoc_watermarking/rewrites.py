@@ -132,7 +132,7 @@ def choose_rewrites(
     discarded = 0
     while True:
         if semfield_key is not None:
-            selection = select_semfield(scored, semfield_key, one_sided)
+            selection = select_semfield(scored, semfield_key, one_sided, beams)
         elif scoring == 'ordinary':
             selection = select_ordinary(scored, dimensions)
         elif pairing == 'overlapping':

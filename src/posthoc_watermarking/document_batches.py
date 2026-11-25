@@ -252,7 +252,7 @@ def checkpoint_signature(operation, source, output, options, documents):
     if settings.get('scoring') == 'semstamp':
         settings.pop('seeding', None)
     if settings.get('scoring') == 'semfield':
-        for key in ('seeding', 'semstamp_bits', 'semstamp_margin', 'beams'):
+        for key in ('seeding', 'semstamp_bits', 'semstamp_margin'):
             settings.pop(key, None)
     if settings.get('seeding') != 'lsh':
         for key in ('lsh_bits', 'lsh_margin'):

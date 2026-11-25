@@ -314,7 +314,7 @@ def embed(
     elif scoring == 'semfield':
         rendered, selection = choose_rewrites(
             text, spans, embedded, paraphrases, scoring, dimensions, language, one_sided=one_sided,
-            semfield_key=semfield_key_vector(seed, dimensions),
+            beams=beams, semfield_key=semfield_key_vector(seed, dimensions),
         )
     elif seeding != 'positional':
         seeder = (SemanticLSH(seed, dimensions, lsh_bits, lsh_margin) if seeding == 'lsh' else
