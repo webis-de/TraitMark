@@ -100,23 +100,28 @@ class CollectionBatchTests(unittest.TestCase):
         """Check that embed and detect batch combine documents."""
 
         output, scores = self.root / 'output.jsonl', self.root / 'scores.csv'
+        routing = ['--endpoint', 'https://paraphrase.invalid/v1',
+                   '--endpoint-embed', 'https://embedding.invalid/v1']
+
         def paraphrases(client, sentences, model, count, **kwargs):
             """Provide paraphrases for the test."""
 
+            self.assertEqual(client, routing[1])
             self.assertEqual(sentences, ['First.', 'Second.', 'Third.', 'Fourth.'])
             self.assertTrue(kwargs['batch'])
             return [[sentence] for sentence in sentences]
         def embeddings(client, texts, model, dimensions, **kwargs):
             """Provide embeddings for the test."""
 
+            self.assertEqual(client, routing[3])
             self.assertTrue(kwargs['batch'])
             return [(1., 0.)] * len(texts)
-        with patch.object(collection_batch, 'api_client', side_effect=lambda *args: nullcontext(None)), \
+        with patch.object(collection_batch, 'api_client', side_effect=lambda key, url: nullcontext(url)), \
                 patch.object(collection_batch, 'generate_paraphrases', side_effect=paraphrases) as para, \
                 patch.object(collection_batch, 'embed_vectors', side_effect=embeddings) as embed, \
                 patch.object(document_batches, 'tqdm', side_effect=lambda items, **kwargs: items) as progress:
             result = self.runner.invoke(cli.main, ['embed-many', str(self.source), str(output),
-                                                  '--batch', '--scoring', 'ordinary', '-d', '2'])
+                                                  '--batch', '--scoring', 'ordinary', '-d', '2', *routing])
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(para.call_count, 1)
             self.assertEqual(embed.call_count, 1)
@@ -125,7 +130,7 @@ class CollectionBatchTests(unittest.TestCase):
             self.assertIn('Embedding summary', result.output)
             self.assertIn('Candidates skipped to preserve sentence boundaries = 0', result.output)
             result = self.runner.invoke(cli.main, ['detect-many', str(output), str(scores),
-                                                  '--batch', '--scoring', 'ordinary', '-d', '2'])
+                                                  '--batch', '--scoring', 'ordinary', '-d', '2', *routing])
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(embed.call_count, 2)
             self.assertEqual(len(embed.call_args.args[1]), 4)

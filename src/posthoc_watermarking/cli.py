@@ -15,6 +15,7 @@
 import math
 import os
 import random
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 
@@ -71,6 +72,10 @@ def text_options(command):
                      type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
                      metavar='FILE', help='Read the OpenAI API key from FILE. Defaults to OPENAI_API_KEY.'),
         click.option('--endpoint', help='API base URL. Defaults to OPENAI_BASE_URL or the OpenAI endpoint.'),
+        click.option('--endpoint-embed', help='API base URL for embeddings. Defaults to --endpoint.'),
+        click.option('--api-key-embed', 'api_key_embed_file',
+                     type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
+                     metavar='FILE', help='Read the embedding API key from FILE. Defaults to --api-key.'),
         click.option('--no-cache', is_flag=True, help='Disable the shared embedding cache.'),
         click.option('-e', '--embedding-model', default=DEFAULT_EMBEDDING_MODEL, show_default=True,
                      help='Embedding model that supports the dimensions parameter.'),
@@ -120,7 +125,7 @@ def main() -> None:
 def load_candidates(
         client, text, spans, sentences, *, paraphrase_model, embedding_model, candidates,
         max_candidate_sets, n_jobs, thinking_effort, dimensions, language, seed, batch,
-        seeding, lsh_bits, lsh_margin, progress=True, many_mode=False,
+        seeding, lsh_bits, lsh_margin, progress=True, many_mode=False, embedding_client=None,
 ):
     """Generate and embed candidates for each sentence."""
 
@@ -134,7 +139,9 @@ def load_candidates(
         for sentence, rewrites in zip(sentences, paraphrases, strict=True)
         for text in (sentence, *rewrites)
     ]
-    vectors = embed_vectors(client, texts, embedding_model, dimensions, batch=batch, progress=progress,
+    if embedding_client is None:
+        embedding_client = client
+    vectors = embed_vectors(embedding_client, texts, embedding_model, dimensions, batch=batch, progress=progress,
                             many_mode=many_mode)
     rng = random.Random(seed)
     key_vectors = ((0.,) * dimensions if seeding != 'positional' else random_key_vector(rng, dimensions)
@@ -150,6 +157,7 @@ def load_candidates(
             thinking_effort=thinking_effort,
             progress=progress,
             many_mode=many_mode,
+            embedding_client=embedding_client,
             hasher=SemanticLSH(seed, dimensions, lsh_bits, lsh_margin) if seeding == 'lsh' else None,
         )
     return embedded, paraphrases
@@ -203,11 +211,13 @@ def embed(
         no_cache: bool = False,
         show_progress: bool = True,
         many_mode: bool = False,
+        endpoint_embed: str | None = None,
+        api_key_embed_file: Path | None = None,
 ) -> dict:
     '''Watermark INPUT_FILE and report the change in scores.'''
 
     if cancel:
-        cancel_current_batches(api_key_file, endpoint, batch)
+        cancel_current_batches(batch)
         return
 
     validate_pairing(scoring, seeding, pairing)
@@ -223,7 +233,7 @@ def embed(
     observations = observation_count(len(sentences), scoring, seeding, pairing)
 
     if output_file.exists() and any(
-            output_file.samefile(path) for path in (input_file, api_key_file) if path is not None
+            output_file.samefile(path) for path in (input_file, api_key_file, api_key_embed_file) if path is not None
     ):
         raise click.BadParameter('Choose an output file distinct from the input and API key files.',
                                  param_hint='--output-file')
@@ -242,9 +252,14 @@ def embed(
         embedded, paraphrases = prepared
     elif observations:
         try:
-            with api_client(read_api_key(api_key_file), endpoint) as client:
-                if isinstance(client, OpenAI):
-                    client._embedding_cache_enabled = not no_cache
+            with ExitStack() as stack:
+                client = stack.enter_context(api_client(read_api_key(api_key_file), endpoint))
+                embedding_client = client
+                if endpoint_embed is not None or api_key_embed_file is not None:
+                    embedding_client = stack.enter_context(
+                        api_client(read_api_key(api_key_embed_file or api_key_file), endpoint_embed or endpoint))
+                if isinstance(embedding_client, OpenAI):
+                    embedding_client._embedding_cache_enabled = not no_cache
                 embedded, paraphrases = load_candidates(
                     client, text, spans, sentences,
                     paraphrase_model=paraphrase_model,
@@ -262,6 +277,7 @@ def embed(
                     lsh_margin=lsh_margin,
                     progress=show_progress,
                     many_mode=many_mode,
+                    embedding_client=embedding_client,
                 )
                 if scoring == 'semstamp':
                     if max_candidate_sets > 1:
@@ -273,6 +289,7 @@ def embed(
                             batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
                             progress=show_progress,
                             many_mode=many_mode,
+                            embedding_client=embedding_client,
                         )
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
@@ -370,13 +387,15 @@ def detect(
         alignment_resamples: int = 999,
         n_jobs: int = 1,
         defer_scoring: bool = False,
+        endpoint_embed: str | None = None,
+        api_key_embed_file: Path | None = None,
 ) -> dict:
     '''Measure watermark alignment in INPUT_FILE.'''
 
     if batch and output_file is None and prepared is None:
         raise click.UsageError('--batch requires an output file.')
     if cancel:
-        cancel_current_batches(api_key_file, endpoint, batch)
+        cancel_current_batches(batch)
         return
 
     validate_pairing(scoring, seeding, pairing)
@@ -386,8 +405,8 @@ def detect(
     if not isinstance(prepared, PreparedDetection):
         _, spans = read_sentences(input_file, language)
     if output_file is not None:
-        if output_file.resolve() == input_file.resolve() or (api_key_file and
-                                                             output_file.resolve() == api_key_file.resolve()):
+        if any(output_file.resolve() == path.resolve()
+               for path in (input_file, api_key_file, api_key_embed_file) if path is not None):
             raise click.BadParameter('Choose an output file distinct from the input and API key files.',
                                      param_hint='output_file')
         if output_file.is_file():
@@ -429,9 +448,9 @@ def detect(
 
     if vectors is None:
         sentences = [span.sent.strip() for span in spans]
-        api_key = read_api_key(api_key_file)
+        api_key = read_api_key(api_key_embed_file or api_key_file)
         try:
-            with api_client(api_key, endpoint) as client:
+            with api_client(api_key, endpoint_embed or endpoint) as client:
                 if isinstance(client, OpenAI):
                     client._embedding_cache_enabled = not no_cache
                 vectors = embed_vectors(client, sentences, embedding_model, dimensions, batch=batch, progress=render)

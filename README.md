@@ -25,6 +25,8 @@ uv run posthoc-watermarking detect watermarked.txt
 
 Use the same seed, scoring method, embedding model, dimensions, and
 segmentation language when detecting. Changes to sentence order or boundaries can disrupt the watermark.
+Use `--endpoint-embed` and `--api-key-embed FILE` to override the API endpoint and key for embedding requests.
+Each omitted option uses the corresponding default API setting.
 
 By default, embedding selects a positive or negative direction for the whole document, and detection tests
 both tails. Use `--one-sided` on both embedding and detection to select positive-direction watermarking and

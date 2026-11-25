@@ -137,7 +137,7 @@ def missing_green_candidates(vectors, pools, partitions):
 
 def replenish(client, text, spans, embedded, paraphrases, partitions, language, beams, *,
               candidates, max_candidate_sets, paraphrase_model, embedding_model, dimensions,
-              batch, n_jobs, thinking_effort, progress=True, many_mode=False):
+              batch, n_jobs, thinking_effort, progress=True, many_mode=False, embedding_client=None):
     """Request additional candidates for positions without a green paraphrase."""
 
     if batch and max_candidate_sets > 1:
@@ -159,11 +159,18 @@ def replenish(client, text, spans, embedded, paraphrases, partitions, language, 
         for index in pending:
             attempts[index] += 1
 
-        add_candidate_set(client, originals, pending, paraphrases, embedded, candidates=candidates,
-                          paraphrase_model=paraphrase_model, embedding_model=embedding_model,
-                          dimensions=dimensions, batch=batch, n_jobs=n_jobs,
-                          thinking_effort=thinking_effort, progress=progress,
-                          many_mode=many_mode, generate=generate_paraphrases, embed=embed_vectors)
+        add_candidate_set(client, originals, pending, paraphrases, embedded,
+                          candidates=candidates,
+                          paraphrase_model=paraphrase_model,
+                          embedding_model=embedding_model,
+                          dimensions=dimensions,
+                          batch=batch, n_jobs=n_jobs,
+                          thinking_effort=thinking_effort,
+                          progress=progress,
+                          many_mode=many_mode,
+                          embedding_client=embedding_client,
+                          generate=generate_paraphrases,
+                          embed=embed_vectors)
 
 
 def embed(text, spans, embedded, paraphrases, partitions, language, alpha, beams, selection=None):
