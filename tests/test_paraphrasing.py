@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
 
 from openai import BadRequestError, OpenAIError
+import httpx2
 from posthoc_watermarking import paraphrasing as p
 
 
@@ -222,7 +223,7 @@ class ParaphrasingTests(unittest.TestCase):
         """Check that content rejections retry without prompt changes and continue."""
 
         client = MagicMock()
-        error = BadRequestError('Blocked', response=NS(request=None, status_code=400, headers={}),
+        error = BadRequestError('Blocked', response=httpx2.Response(400, request=httpx2.Request('POST', 'https://example.com/v1/chat/completions')),
                                 body={'code': 'content_policy_violation'})
         refusal = {'status': 'completed', 'output': [{'type': 'message', 'content': [
             {'type': 'refusal', 'refusal': 'Refused'},

@@ -185,7 +185,7 @@ class CliTests(unittest.TestCase):
         """Check that embedding content rejection leaves a placeholder in input order."""
 
         client = MagicMock()
-        error = BadRequestError('Filtered', response=NS(request=None, status_code=400, headers={}),
+        error = BadRequestError('Filtered', response=httpx.Response(400, request=httpx.Request('POST', 'https://example.com/v1/embeddings')),
                                 body={'code': 'content_filter'})
 
         def create(**body):
