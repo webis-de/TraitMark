@@ -94,15 +94,17 @@ def semfield_scores(vectors: list[Vector | None], key_vector: Vector) -> tuple[l
     return scores.tolist(), null_sd
 
 
-def select_semfield(sentences: list[Sentence], key_vector: Vector, one_sided: bool) -> Selection:
+def select_semfield(sentences: list[Sentence], key_vector: Vector, one_sided: bool, beams: int = 1) -> Selection:
     """Greedily maximize the prospective normalized document projection."""
 
+    if beams < 1:
+        raise ValueError('Beam count must be positive.')
     if not sentences:
         return Selection('Sentence / SemField', [], [], [], 0., 0.)
     if any(not sentence.candidates for sentence in sentences):
         raise ValueError('Each sentence must have at least one candidate.')
     candidates, counts, _ = pack_candidates(sentences, len(key_vector))
-    indexes = semfield_indexes(candidates, counts, np.asarray(key_vector, dtype=np.float64), one_sided).tolist()
+    indexes = semfield_indexes(candidates, counts, np.asarray(key_vector, dtype=np.float64), one_sided, beams).tolist()
     chosen = [sentence.candidates[index] for sentence, index in zip(sentences, indexes, strict=True)]
     originals, null_sd = semfield_scores([sentence.original for sentence in sentences], key_vector)
     rewrites, rewrite_null_sd = semfield_scores(chosen, key_vector)

@@ -458,40 +458,65 @@ def fourier_indexes(candidates, derived_keys, start_key, enabled, states, choice
 
 
 @njit(cache=True, nogil=True)
-def semfield_indexes(candidates, counts, key_vector, one_sided):
-    """Greedily select sentence rewrites under a shared Gaussian key.
+def semfield_indexes(candidates, counts, key_vector, one_sided, beams):
+    """Select sentence rewrites using beam search under a shared Gaussian key.
 
     :param candidates: Candidate vectors, shape (sentences, max candidates, dimensions).
     :param counts: Number of valid candidates per sentence.
     :param key_vector: Shared Gaussian key vector.
-    :param one_sided: Favor positive projections. Otherwise lock the sign at the first sentence.
+    :param one_sided: Favor positive projections.
+    :param beams: Maximum number of partial paths retained.
     :return: Selected candidate index per sentence.
     """
 
     length, _, dimensions = candidates.shape
-    aggregate = np.zeros(dimensions)
-    indexes = np.empty(length, dtype=np.int64)
-    direction = 1
+    choices = np.empty((length, beams), dtype=np.int64)
+    parents = np.empty_like(choices)
+    current = np.zeros((beams, dimensions))
+    following = np.empty_like(current)
+    directions = np.ones(beams)
+    next_directions = np.empty(beams)
+    ranks = np.empty((beams, 1))
+    active = 1
     for i in range(length):
-        lock_polarity = i == 0 and not one_sided
-        best_score = -math.inf
-        best_index = 0
-        best_projection = 0.
-        for choice in range(counts[i]):
-            projection = squared_norm = 0.
-            for d in range(dimensions):
-                value = aggregate[d] + candidates[i, choice, d]
-                projection += value * key_vector[d]
-                squared_norm += value * value
-            projection = projection / math.sqrt(squared_norm) if squared_norm else 0.
-            score = abs(projection) if lock_polarity else direction * projection
-            if choice == 0 or score > best_score:
-                best_score, best_index, best_projection = score, choice, projection
-        if lock_polarity and best_projection < 0.:
-            direction = -1
-        indexes[i] = best_index
-        for d in range(dimensions):
-            aggregate[d] += candidates[i, best_index, d]
+        filled = 0
+        for parent in range(active):
+            for choice in range(counts[i]):
+                projection = squared_norm = 0.
+                for d in range(dimensions):
+                    value = current[parent, d] + candidates[i, choice, d]
+                    projection += value * key_vector[d]
+                    squared_norm += value * value
+                projection = projection / math.sqrt(squared_norm) if squared_norm else 0.
+                direction = directions[parent]
+                if i == 0 and not one_sided:
+                    direction = -1. if projection < 0. else 1.
+                rank = direction * projection
+                slot = beam_slot(ranks, filled, rank)
+                if slot == beams:
+                    continue
+                for dest in range(min(filled, beams - 1), slot, -1):
+                    ranks[dest] = ranks[dest - 1]
+                    following[dest] = following[dest - 1]
+                    next_directions[dest] = next_directions[dest - 1]
+                    choices[i, dest] = choices[i, dest - 1]
+                    parents[i, dest] = parents[i, dest - 1]
+                ranks[slot, 0] = rank
+                for d in range(dimensions):
+                    following[slot, d] = current[parent, d] + candidates[i, choice, d]
+                next_directions[slot] = direction
+                choices[i, slot] = choice
+                parents[i, slot] = parent
+                filled = min(filled + 1, beams)
+        current, following = following, current
+        directions, next_directions = next_directions, directions
+        active = filled
+
+    indexes = np.empty(length, dtype=np.int64)
+    slot = 0
+    for i in range(length - 1, -1, -1):
+        indexes[i] = choices[i, slot]
+        slot = parents[i, slot]
     return indexes
 
 

@@ -48,10 +48,9 @@ To replenish insufficient candidate pools, set `--max-candidate-sets` above its 
 `--scoring semstamp` provides a post-hoc adaptation of SemStamp (Hou et al., 2024a/b).
 
 `--scoring semfield` applies [SemField](https://arxiv.org/abs/2610.11848) to existing text.
-It greedily selects sentence rewrites by projecting the normalized sum of embeddings onto one shared Gaussian key
+It selects sentence rewrites using beam search by projecting the normalized sum of embeddings onto one shared Gaussian key
 vector. The default locks the scoring direction from the first selected sentence, as in SemField-PL.
-Use `--one-sided` to select in the positive direction. SemField uses its own key derivation and greedy selection,
-so `--seeding` and `--beams` do not affect it.
+Use `--one-sided` to select in the positive direction. SemField uses its own key derivation. Use `--beams 1` for greedy selection.
 
 Contrastive embedding uses beam search to optimize the document's detection score (`--beams`, default 5).
 Use `--beams 1` for greedy selection.
