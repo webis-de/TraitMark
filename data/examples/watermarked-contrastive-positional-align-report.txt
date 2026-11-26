@@ -1,0 +1,18 @@
+Scoring = ordinary, seed = 42
+Seed synchronization = positional (aligned)
+Scored sentence count = 21
+Mean score = -0.066575
+Sample score SD = 0.092508
+Null mean score = 0
+Null SD of the mean = 0.019288
+Alpha = 0.01
+Alignment gaps = 2
+Penalized alignment score = 1.2213
+Random comparison keys = 999
+Gap cost = 0.0883883
+Fixed path p-value before weighting = 0.003
+Edit search p-value before weighting = 0.042
+Fixed path z-score = -2.845639
+Z-score of selected alignment = -3.451649
+Two-sided p-value (weighted random-key calibration) = 0.00375
+Reject the null hypothesis = yes
