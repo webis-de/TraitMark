@@ -20,6 +20,7 @@ class DetectionTests(unittest.TestCase):
         self.assertIs(result['unpaired_sentence_excluded'], True)
         expected = (
             'Scoring = ordinary, seed = 42\n'
+            'Seed synchronization = positional\n'
             'Scored sentence count = 2\n'
             'Mean score = 0.200000\n'
             'Sample score SD = 0.141421\n'
