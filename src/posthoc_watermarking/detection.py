@@ -81,6 +81,9 @@ def render_detection(statistics: dict) -> str:
         lines.insert(1, f'Seed synchronization = Fourier (bandwidth = {statistics['fourier_bandwidth']:g})')
     elif seeding == 'shared':
         lines.insert(1, 'Key vector = shared Gaussian')
+    elif seeding == 'positional' and statistics['scoring'] != 'semstamp':
+        label = 'positional (aligned)' if 'alignment_resamples' in statistics else 'positional'
+        lines.insert(1, f'Seed synchronization = {label}')
     alternative = 'Two-sided' if statistics.get('two_sided', True) else 'One-sided'
     aligned = 'alignment_resamples' in statistics
     if aligned:
