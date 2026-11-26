@@ -1,0 +1,11 @@
+Scoring = ordinary, seed = 42
+Seed synchronization = Fourier (bandwidth = 0.5)
+Scored sentence count = 22
+Mean score = 0.127378
+Sample score SD = 0.072397
+Null mean score = 0
+Null SD of the mean = 0.018844
+Alpha = 0.01
+Z-score = +6.759456
+Two-sided p-value (normal approximation) = 1.38511e-11
+Reject the null hypothesis = yes
