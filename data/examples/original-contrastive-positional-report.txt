@@ -1,0 +1,11 @@
+Scoring = contrastive, seed = 42
+Seed synchronization = positional
+Scored pair count = 11
+Mean score = -0.014146
+Sample score SD = 0.179813
+Null mean score = 0
+Null SD of the mean = 0.048397
+Alpha = 0.01
+Z-score = -0.292292
+Two-sided p-value (normal approximation) = 0.770063
+Reject the null hypothesis = no

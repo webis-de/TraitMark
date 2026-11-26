@@ -1,0 +1,11 @@
+Scoring = contrastive, seed = 42
+Seed synchronization = Fourier (bandwidth = 0.5)
+Scored adjacent pair count = 21
+Mean score = 0.084149
+Sample score SD = 0.187087
+Null mean score = 0
+Null SD of the mean = 0.041197
+Alpha = 0.01
+Z-score = +2.042582
+Two-sided p-value (normal approximation) = 0.0410938
+Reject the null hypothesis = no
