@@ -132,6 +132,11 @@ uv run posthoc-watermarking detect-many watermarked.jsonl reports.csv
 Omit the output path from `detect-many` to print the reports and summary without saving them. Runs without an
 output path do not create a checkpoint for resuming. A file output contains CSV detection statistics. For directory
 input, an existing output directory receives individual reports, while a new or existing file receives CSV.
+To print the collection summary again from a saved CSV, run:
+
+```sh
+uv run posthoc-watermarking summarize-detection reports.csv
+```
 
 Use `--align` with `detect` or `detect-many` to recover positional watermarks after sentence insertions or
 deletions. The search defaults to two total edits, a maximum offset of two sentences, and 999 random comparison keys.
