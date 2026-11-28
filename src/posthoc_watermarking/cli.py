@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import csv
 import math
 import os
 import random
@@ -27,7 +28,7 @@ from .batch_tracking import cancel_current_batches
 from .bertscore import bertscore, bertscore_many
 from .detection import PreparedDetection, detection_statistics, render_detection
 from .document_batches import checkpointed, confirm_overwrite, register_many_commands, validate_alignment, \
-    validate_pairing
+    validate_pairing, report_detection_summary
 from .paraphrasing import generate_paraphrases
 from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, describe_api_error, embed_vectors, \
     read_api_key
@@ -542,6 +543,55 @@ def score_detection(vectors, *, scoring, pairing, dimensions, language, embeddin
     if len(scores) != observations:
         statistics['unavailable_score_count'] = observations - len(scores)
     return statistics
+
+
+@main.command()
+@click.argument('input_file', type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path))
+def summary(input_file: Path) -> None:
+    """Print a detection summary from a CSV file."""
+
+    required = {'scoring', 'alpha', 'two_sided', 'count', 'mean_score', 'z_score', 'p_value', 'rejected'}
+    rows = []
+    settings = None
+    try:
+        with input_file.open(encoding='utf-8-sig', newline='') as stream:
+            reader = csv.DictReader(stream)
+            if reader.fieldnames is None or not required.issubset(reader.fieldnames):
+                raise click.ClickException('Input is not a supported CSV: required columns are missing.')
+
+            for line, row in enumerate(reader, start=2):
+                try:
+                    count = int(row['count'])
+                    alpha = float(row['alpha'])
+                    def boolean(value):
+                        if value.lower() not in ('true', 'false'):
+                            raise ValueError('expected True or False')
+                        return value.lower() == 'true'
+
+                    current = (row['scoring'], alpha, boolean(row['two_sided']), row.get('score_unit') or '')
+                    if settings is not None and current != settings:
+                        raise ValueError('mixed scoring, alpha, test direction or score units')
+
+                    settings = current
+                    item = {'count': count, 'score_unit': current[3] or
+                            ('sentence' if current[0] in ('ordinary', 'semfield') else 'pair')}
+
+                    for field in ('mean_score', 'z_score', 'p_value'):
+                        value = row[field]
+                        item[field] = float(value) if value else None
+                    item['rejected'] = boolean(row['rejected']) if item['p_value'] is not None else None
+                    rows.append(item)
+
+                except (TypeError, ValueError, KeyError) as exc:
+                    raise click.ClickException(f'Invalid CSV row {line}: {exc}') from exc
+
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if settings is None:
+        raise click.ClickException('Input CSV contains no detection results.')
+
+    scoring, alpha, two_sided, _ = settings
+    report_detection_summary(rows, scoring, alpha, one_sided=not two_sided)
 
 
 register_many_commands(main, embed, detect)
