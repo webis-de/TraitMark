@@ -62,7 +62,7 @@ def band_scores(vectors, present, key_vectors, scores, drift, contrastive, overl
             for d in range(dimensions):
                 component = key_vectors[j, d]
                 if contrastive:
-                    component = key_vectors[j - 1, d] - component
+                    component = component - key_vectors[j - 1, d]
                 score += vectors[i, d] * component
             scores[i, j - i + drift] = score
             if j == i:
@@ -238,8 +238,8 @@ def disjoint_indexes(candidates, counts, key_vectors, beams):
             for b in range(second_count):
                 score = squared = 0.
                 for d in range(dimensions):
-                    delta = candidates[left, a, d] - candidates[right, b, d]
-                    score += delta * (key_vectors[left, d] - key_vectors[right, d])
+                    delta = candidates[right, b, d] - candidates[left, a, d]
+                    score += delta * (key_vectors[right, d] - key_vectors[left, d])
                     squared += delta * delta
                 option = a * second_count + b
                 options[option, 0] = score
@@ -313,12 +313,12 @@ def overlapping_indexes(candidates, counts, key_vectors, beams):
                     coefficient_squared = pair_score = 0.
                     for d in range(dimensions):
                         left = candidates[i - 1, last, d]
-                        delta = left - candidates[i, choice, d]
-                        incoming = left - candidates[i - 2, earlier, d] if has_previous_pair else 0.
+                        delta = candidates[i, choice, d] - left
+                        incoming = candidates[i - 2, earlier, d] - left if has_previous_pair else 0.
                         coefficient = incoming + delta
                         coefficient_squared += coefficient * coefficient
                         tail_squared += delta * delta
-                        pair_score += delta * (key_vectors[i - 1, d] - key_vectors[i, d])
+                        pair_score += delta * (key_vectors[i, d] - key_vectors[i - 1, d])
                     finished += coefficient_squared
                     total += pair_score
                 else:
@@ -406,12 +406,12 @@ def fourier_indexes(candidates, derived_keys, start_key, enabled, states, choice
                     # Only the previous coefficient changes. All earlier ones are final.
                     for d in range(dimensions):
                         left = candidates[i - 1, last, d]
-                        delta = left - vector[d]
-                        incoming = left - candidates[i - 2, earlier, d] if i > 1 else 0.
+                        delta = vector[d] - left
+                        incoming = candidates[i - 2, earlier, d] - left if i > 1 else 0.
                         combined = incoming + delta
                         combined_squared += combined * combined
                         tail += delta * delta
-                        contribution += delta * (previous_key[d] - key[d])
+                        contribution += delta * (key[d] - previous_key[d])
                     next_squared = max(0., (squared_norm + (combined_squared - previous_tail)) + tail)
                 elif contrastive:
                     next_squared = 0.

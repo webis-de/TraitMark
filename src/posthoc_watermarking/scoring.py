@@ -132,7 +132,7 @@ def contrast_pair_score(
 ) -> tuple[float, float]:
     """Score a sentence pair and compute its null variance."""
 
-    delta = difference(first, second)
+    delta = difference(second, first)
     return math.sumprod(delta, contrast_vector), contrast_null_variance(delta, dimensions)
 
 
@@ -144,11 +144,11 @@ def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 
     indexes, original_scores, rewritten_scores = [], [], []
     null_variances, rewrite_null_variances = [], []
     for first, second in batched(sentences, 2):
-        contrast_vector = difference(first.key_vector, second.key_vector)
-        # The pair objective adds the first projection and subtracts the second.
-        best_first = max(range(len(first.candidates)),
+        contrast_vector = difference(second.key_vector, first.key_vector)
+        # The pair objective subtracts the first projection and adds the second.
+        best_first = min(range(len(first.candidates)),
                          key=lambda i: math.sumprod(first.candidates[i], contrast_vector))
-        best_second = min(range(len(second.candidates)),
+        best_second = max(range(len(second.candidates)),
                           key=lambda i: math.sumprod(second.candidates[i], contrast_vector))
         indexes.extend((best_first, best_second))
         score, variance = contrast_pair_score(first.original, second.original, contrast_vector, dimensions)
@@ -168,7 +168,7 @@ def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 
     best = disjoint_indexes(*pack_candidates(sentences, dimensions), beams).tolist()
     scores, variances = [], []
     for (first, second), (a, b) in zip(batched(sentences, 2), batched(best, 2), strict=True):
-        contrast_vector = difference(first.key_vector, second.key_vector)
+        contrast_vector = difference(second.key_vector, first.key_vector)
         score, variance = contrast_pair_score(first.candidates[a], second.candidates[b], contrast_vector, dimensions)
         scores.append(score)
         variances.append(variance)
@@ -216,7 +216,7 @@ def score_vectors(vectors, key_vectors, scoring, dimensions):
         ):
             if first is None or second is None:
                 continue
-            score, variance = contrast_pair_score(first, second, difference(r_first, r_second), dimensions)
+            score, variance = contrast_pair_score(first, second, difference(r_second, r_first), dimensions)
             scores.append(score)
             null_variances.append(variance)
         null_sd = math.sqrt(fmean(null_variances)) if null_variances else 0.
@@ -239,9 +239,9 @@ def grouped_scores(vectors, key_vectors, anchors, scoring, dimensions):
             for i in range(1, len(vectors)):
                 if any(value is None for value in (vectors[i - 1], vectors[i], key_vectors[i - 1], key_vectors[i])):
                     continue
-                delta = difference(vectors[i - 1], vectors[i])
-                contrast_vector = difference(key_vectors[i - 1], key_vectors[i])
-                yield delta, contrast_vector, ((anchors[i - 1], delta), (anchors[i], tuple(-x for x in delta)))
+                delta = difference(vectors[i], vectors[i - 1])
+                contrast_vector = difference(key_vectors[i], key_vectors[i - 1])
+                yield delta, contrast_vector, ((anchors[i - 1], tuple(-x for x in delta)), (anchors[i], delta))
         observations = pairs()
     for vector, scoring_vector, contributions in observations:
         scores.append(math.sumprod(vector, scoring_vector))

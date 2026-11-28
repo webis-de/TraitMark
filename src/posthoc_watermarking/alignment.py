@@ -175,7 +175,7 @@ def detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided
     if contrastive:
         # A contrastive observation is the difference of adjacent sentence
         # embeddings. Position zero has no preceding sentence to pair with.
-        valid = [None] + [difference(left, right) if left is not None and right is not None else None
+        valid = [None] + [difference(right, left) if left is not None and right is not None else None
                           for left, right in zip(vectors, vectors[1:])]
         # Any adjacent pair may become eligible after an alignment shift.
         variances = [contrast_null_variance(delta, dimensions) for delta in valid if delta is not None]

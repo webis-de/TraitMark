@@ -221,10 +221,10 @@ class SemanticLSH(Seeder):
                         total += math.sumprod(vector, key_vector)
                         updates = [(anchor, vector)]
                     elif path.vectors and path.anchor != anchor:
-                        delta = tuple(a - b for a, b in zip(path.vectors[-1], vector, strict=True))
+                        delta = tuple(a - b for a, b in zip(vector, path.vectors[-1], strict=True))
                         total += math.sumprod(delta, tuple(a - b for a, b in
-                                                           zip(path.key_vector, key_vector, strict=True)))
-                        updates = [(path.anchor, delta), (anchor, tuple(-value for value in delta))]
+                                                           zip(key_vector, path.key_vector, strict=True)))
+                        updates = [(path.anchor, tuple(-value for value in delta)), (anchor, delta)]
                     coefficients = path.coefficients.copy()
                     squared_norm = path.squared_norm
 
