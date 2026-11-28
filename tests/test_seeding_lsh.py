@@ -30,6 +30,7 @@ class SemanticLSHTests(unittest.TestCase):
         self.assertEqual(first.key_vector(1), SemanticLSH(42, 2, 1).key_vector(1))
         self.assertNotEqual(first.key_vector(1), second.key_vector(1))
         self.assertNotEqual(first.key_vector(None), first.key_vector(0))
+        self.assertEqual(first.key_vector(None), scoring_module.random_key_vector(random.Random(42), 2))
         self.assertAlmostEqual(math.hypot(*first.key_vector(0)), 1.)
         first.planes = ((1., 0.),)
         self.assertEqual(first.signature([1, 2]), first.signature([2, 4]))
