@@ -1,11 +1,11 @@
 Scoring = contrastive, seed = 42
 Seed synchronization = LSH (2 bits, margin = 0.01)
 Scored adjacent pair count = 21
-Mean score = -0.179437
-Sample score SD = 0.153890
+Mean score = -0.174646
+Sample score SD = 0.164034
 Null mean score = 0
-Null SD of the mean = 0.036249
+Null SD of the mean = 0.036288
 Alpha = 0.01
-Z-score = -4.950094
-Two-sided p-value (normal approximation) = 7.41776e-07
+Z-score = -4.812732
+Two-sided p-value (normal approximation) = 1.48881e-06
 Reject the null hypothesis = yes

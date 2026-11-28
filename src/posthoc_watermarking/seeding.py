@@ -98,7 +98,7 @@ class SemanticLSH(Seeder):
             raise ValueError('Invalid LSH dimensions, bit count, or margin.')
         self.seed, self.dimensions, self.bits, self.margin = seed, dimensions, bits, margin
         self.planes = hyperplanes(dimensions, bits)
-        self._key_vectors = {}
+        self._key_vectors = {None: random_key_vector(random.Random(seed), dimensions)}
 
     def projections(self, vector):
         """Project an embedding onto the LSH hyperplanes."""
@@ -122,8 +122,7 @@ class SemanticLSH(Seeder):
         """Derive the key vector for an LSH anchor."""
 
         if anchor not in self._key_vectors:
-            label = 'start' if anchor is None else str(anchor)
-            message = f'posthoc-watermarking:lsh-direction:v1:{self.dimensions}:{self.bits}:{label}'.encode()
+            message = f'posthoc-watermarking:lsh-direction:v1:{self.dimensions}:{self.bits}:{anchor}'.encode()
             digest = hmac.new(str(self.seed).encode(), message, hashlib.sha256).digest()
             rng = random.Random(int.from_bytes(digest, 'big'))
             self._key_vectors[anchor] = normalized([rng.gauss(0, 1) for _ in range(self.dimensions)])
