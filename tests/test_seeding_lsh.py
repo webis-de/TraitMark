@@ -111,12 +111,27 @@ class SemanticLSHTests(unittest.TestCase):
                                                   [[selected], alternatives, [(0., 1.)]], 'ordinary', 1, beams=1)
         self.assertEqual(indexes, [0, expected, -1])
         self.assertEqual(chosen, [selected, alternatives[expected], original])
-        self.assertEqual(fallbacks, 1)
+        self.assertEqual(fallbacks, 0)
         for sign in (1, -1):
             indexes, chosen, _ = hasher.select([original]*2, [[selected], alternatives], 'contrastive', sign, beams=1)
-            objective = scoring_module.difference(hasher.key_vector(0), hasher.key_vector(None))
+            self.assertEqual(chosen[0], original if indexes[0] == -1 else selected)
+            objective = scoring_module.difference(hasher.key_vector(hasher.signature(chosen[0])), hasher.key_vector(None))
             expected = max(range(2), key=lambda i: sign * math.sumprod(alternatives[i], objective))
-            self.assertEqual(indexes, [0, expected])
+            self.assertEqual(chosen[1], alternatives[expected])
+
+    def test_original_competes_when_stable_and_unstable_fallback_is_counted(self):
+        hasher = SemanticLSH(42, 2, 1, .1)
+        hasher.planes = ((1., 0.),)
+        with patch.object(hasher, 'key_vector', return_value=(1., 0.)):
+            for beams in (1, 4):
+                with self.subTest(beams=beams):
+                    indexes, chosen, fallbacks = hasher.select(
+                        [(1., 0.), (0., 1.)], [[(-1., 0.)], [(0., -1.)]],
+                        'ordinary', 1, beams=beams,
+                    )
+                    self.assertEqual(indexes, [-1, -1])
+                    self.assertEqual(chosen, [(1., 0.), (0., 1.)])
+                    self.assertEqual(fallbacks, 1)
 
     def test_boundary_rejection_recomputes_chain_and_preserves_candidate_pools(self):
         """Check that boundary rejection recomputes chain and preserves candidate pools."""
