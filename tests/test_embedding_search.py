@@ -36,13 +36,15 @@ class BeamSearchTests(unittest.TestCase):
 
                     scores, sd = hasher.score(vectors, scoring)
                     return sign * sum(scores) / (sd * math.sqrt(len(scores))) if scores and sd else -math.inf
-                exhaustive = max(strength(vectors) for vectors in itertools.product(*candidates))
-                indexes, selected, fallback = hasher.select(originals, candidates, scoring, sign, beams=16)
+                pools = [pool + [original] for pool, original in zip(candidates, originals)]
+                exhaustive = max(strength(vectors) for vectors in itertools.product(*pools))
+                indexes, selected, fallback = hasher.select(originals, candidates, scoring, sign, beams=81)
                 greedy = hasher.select(originals, candidates, scoring, sign, beams=1)
                 with self.subTest(scoring=scoring, sign=sign):
                     self.assertAlmostEqual(strength(selected), exhaustive)
                     self.assertGreaterEqual(strength(selected), strength(greedy[1]))
-                    self.assertEqual(selected, [pool[i] for pool, i in zip(candidates, indexes)])
+                    self.assertEqual(selected, [original if i == -1 else pool[i]
+                                                for pool, original, i in zip(candidates, originals, indexes)])
                     self.assertEqual(fallback, 0)
                     improvements += strength(selected) > strength(greedy[1]) + 1e-10
         self.assertGreater(improvements, 0)
@@ -65,7 +67,7 @@ class BeamSearchTests(unittest.TestCase):
                 self.assertGreaterEqual(sign * sum(scores) / sd, sign * sum(old_scores) / old_sd)
                 self.assertEqual(result[0][3], -1)
                 self.assertEqual(result[1][3], originals[3])
-                self.assertEqual(result[2], 1)
+                self.assertEqual(result[2], 0)
         self.assertEqual(hasher.select([], [], 'ordinary', 1), ([], [], 0))
         with self.assertRaises(ValueError):
             hasher.select([], [], 'ordinary', 1, beams=0)

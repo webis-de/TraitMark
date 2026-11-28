@@ -165,11 +165,12 @@ class SemanticLSH(Seeder):
             key_vector = self.key_vector(anchor)
             objective = key_vector if scoring == 'ordinary' or not chosen else tuple(
                 a - b for a, b in zip(key_vector, previous_key_vector, strict=True))
-            stable = [i for i, vector in enumerate(alternatives) if self.stable(vector)]
+            stable = [(i, vector) for i, vector in enumerate(alternatives) if self.stable(vector)]
+            if self.stable(original):
+                stable.append((-1, original))
 
             if stable:
-                index = max(stable, key=lambda i: sign * math.sumprod(alternatives[i], objective))
-                vector = alternatives[index]
+                index, vector = max(stable, key=lambda item: sign * math.sumprod(item[1], objective))
             else:
                 index, vector = -1, original
                 fallback += 1
@@ -203,11 +204,15 @@ class SemanticLSH(Seeder):
                 return -math.inf
             return sign * path.total / math.sqrt(path.squared_norm / self.dimensions)
 
+        fallback_count = 0
         for original, alternatives in zip(originals, candidates, strict=True):
             pool = [(i, vector, self.signature(vector)) for i, vector in enumerate(alternatives)
                     if self.stable(vector)]
+            if self.stable(original):
+                pool.append((-1, original, self.signature(original)))
             if not pool:
                 pool = [(-1, original, self.signature(original))]
+                fallback_count += 1
 
             expanded = []
             for path in paths:
@@ -243,7 +248,7 @@ class SemanticLSH(Seeder):
             scores, sd = self.score(choice[1], scoring)
             return sign * sum(scores) / (sd * math.sqrt(len(scores))) if scores and sd else -math.inf
 
-        choices = [greedy, *[(list(path.indexes), list(path.vectors), path.indexes.count(-1)) for path in paths]]
+        choices = [greedy, *[(list(path.indexes), list(path.vectors), fallback_count) for path in paths]]
         return max(choices, key=strength)
 
 
