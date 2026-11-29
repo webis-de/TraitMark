@@ -350,6 +350,26 @@ def detection_columns(db):
     return columns
 
 
+def export_embedding_detection(db, documents, output, options):
+    """Export the saved blind-detection statistics in detect-many CSV format."""
+
+    saved = {token: json.loads(statistics) for token, statistics in
+             db.execute('SELECT id, statistics FROM results')}
+    rows = []
+    columns = ['id']
+    for key, _ in documents:
+        result = saved[json.dumps(key)]
+        statistics = complete_detection_statistics(result['blind_detection'], options)
+        rows.append({'id': key, **statistics})
+        for field in statistics:
+            if field not in columns:
+                columns.append(field)
+    with click.open_file(output.absolute(), 'w', atomic=True) as stream:
+        writer = csv.DictWriter(stream, fieldnames=columns, lineterminator='\n')
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def restore_exports(db, documents, output, directory, operation):
     """Restore outputs from results committed before an interrupted export."""
 
@@ -612,6 +632,7 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
 
     options = options.copy()
     yes = options.pop('yes', False)
+    no_report = options.pop('no_report', False)
 
     validate_pairing(options.get('scoring'), options.get('seeding', 'positional'), options.get('pairing'))
     validate_alignment(options.get('align'), options.get('scoring'), options.get('seeding', 'positional'))
@@ -641,6 +662,13 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
         return
 
     source, output = source.resolve(), output.resolve()
+    report_output = (output.with_suffix('.csv') if command.name == 'embed' and not no_report
+                     and not options.get('no_cache', False) else None)
+    if report_output is not None:
+        if report_output == output or report_output == source:
+            raise click.UsageError('The detection report would overwrite the input or embedding output.')
+        if report_output.exists():
+            confirm_overwrite(f'Overwrite detection report {report_output}?', yes)
     directory = source.is_dir() and not options.get('batch', False) and (
             output.is_dir() or (not output.exists() and command.name == 'embed'))
     documents, targets = collection_inputs(source, output, options.get('api_key_file'), command.name,
@@ -670,6 +698,9 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
                     db.commit()
                 raise
             summarize_collection(db, operation, options)
+            if report_output is not None:
+                export_embedding_detection(db, documents, report_output, options)
+                click.echo(f'Detection report: {report_output}', err=True)
         if operation == 'detect' and not directory:
             # The checkpoint can rebuild a partial CSV. Sync the completed file
             # and its directory entry before discarding that recovery data.
@@ -699,6 +730,8 @@ def register_many_commands(group: click.Group, embed: click.Command, detect: cli
         parameters = [
             click.Argument(['input_path'], type=click.Path(exists=True, path_type=Path)),
             click.Argument(['output'], type=click.Path(path_type=Path), required=command.name != 'detect'),
+            *([click.Option(['--no-report'], is_flag=True, help='Do not write a detection CSV report.')]
+              if command.name == 'embed' else []),
             *(copy.copy(param) for param in command.params if param.name not in {'input_file', 'output_file'}),
         ]
         group.add_command(click.Command(

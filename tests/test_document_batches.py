@@ -68,6 +68,43 @@ class DocumentBatchTests(unittest.TestCase):
 
         return self.runner.invoke(main, [operation, str(source), str(output), *extra], input=input)
 
+    def test_embed_many_detection_report_and_overwrite(self):
+        source = self.write_jsonl([{'id': 'one', 'text': 'First.'}, {'id': 'two', 'text': 'Second.'}])
+        output = self.root / 'watermarked.jsonl'
+        report = output.with_suffix('.csv')
+
+        def rewrite(input_file, output_file, **options):
+            output_file.write_text(input_file.read_text())
+            return embedding_result()
+
+        with patch.object(embed, 'callback', side_effect=rewrite) as callback:
+            result = self.invoke('embed-many', source, output)
+            self.assertEqual(result.exit_code, 0, result.output)
+            with report.open() as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual([row['id'] for row in rows], ['one', 'two'])
+            self.assertEqual(rows[0]['scoring'], 'contrastive')
+            self.assertEqual(rows[0]['embedding_model'], 'text-embedding-3-small')
+            self.assertEqual(rows[0]['p_value'], str(detection_result()['p_value']))
+            previous = report.read_text()
+            callback.reset_mock()
+            result = self.invoke('embed-many', source, output, input='n\n')
+            self.assertNotEqual(result.exit_code, 0)
+            self.assertEqual(report.read_text(), previous)
+            callback.assert_not_called()
+            result = self.invoke('embed-many', source, output, '--no-report', '-y')
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(report.read_text(), previous)
+            report.write_text('existing report')
+            result = self.invoke('embed-many', source, output, '--no-cache', input='y\n')
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertNotIn('Overwrite detection report', result.output)
+            self.assertEqual(report.read_text(), 'existing report')
+            report.unlink()
+            result = self.invoke('embed-many', source, output, '--no-cache', '-y')
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertFalse(report.exists())
+
     def test_jsonl_resume_and_recover_export(self):
         """Check that jsonl resume and recover export."""
 
@@ -99,7 +136,7 @@ class DocumentBatchTests(unittest.TestCase):
             self.assertEqual(calls, ['first\ntext', 'second café', 'second café'])
             self.assertEqual(self.records(output)[1], {'id': '1', 'text': 'rewritten second café'})
             output.unlink()
-            result = self.invoke('embed-many', source, output)
+            result = self.invoke('embed-many', source, output, input='y\ny\n')
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertEqual(len(calls), 3)
             self.assertEqual(len(self.records(output)), 2)
@@ -404,7 +441,7 @@ class DocumentBatchTests(unittest.TestCase):
                     target = output / 'nested' / 'one.txt'
                     expected = target.read_bytes()
                     target.unlink()
-                    result = self.invoke(operation + '-many', source, output)
+                    result = self.invoke(operation + '-many', source, output, input='y\ny\n')
                     self.assertEqual(result.exit_code, 0, result.output)
                     self.assertEqual(target.read_bytes(), expected)
                     self.assertEqual(seen, [b'First.\r\nSecond.'])
@@ -561,7 +598,7 @@ class DocumentBatchTests(unittest.TestCase):
         source_jsonl = self.write_jsonl([{'id': 'one', 'text': 'Text.'}])
         for operation, command in (('embed', embed), ('detect', detect)):
             for source in (source_directory, source_jsonl):
-                for flag, reply in (([], 'y\n'), (['-y'], None), (['--yes'], None)):
+                for flag, reply in (([], 'y\ny\n'), (['-y'], None), (['--yes'], None)):
                     with self.subTest(operation=operation, source=source, flag=flag):
                         name = f'{operation}-{source.stem}-{len(flag)}-{flag[-1] if flag else 'prompt'}'
                         output = self.root / (name if source.is_dir() else name + '.jsonl')
