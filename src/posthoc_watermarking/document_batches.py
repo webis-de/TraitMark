@@ -246,7 +246,8 @@ def checkpoint_signature(operation, source, output, options, documents):
     """Match resumable work by content and settings without storing credentials."""
 
     settings = {key: value for key, value in options.items()
-                if key not in {'api_key_file', 'api_key_embed_file', 'n_jobs', 'batch', 'cancel', 'no_cache'}}
+                if key not in {
+                    'api_key_file', 'api_key_embed_file', 'n_jobs', 'batch', 'cancel', 'no_cache', 'no_report'}}
     if settings.get('endpoint_embed') is None:
         settings.pop('endpoint_embed', None)
     if settings.get('scoring') == 'semstamp':
@@ -669,7 +670,7 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
 
     source, output = source.resolve(), output.resolve()
     report_output = (output.with_suffix('.csv') if command.name == 'embed' and not no_report
-                     and not options.get('no_cache', False) else None)
+                                                   and not options.get('no_cache', False) else None)
     if report_output is not None:
         if report_output == output or report_output == source:
             raise click.UsageError('The detection report would overwrite the input or embedding output.')
