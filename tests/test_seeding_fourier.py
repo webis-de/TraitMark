@@ -1,17 +1,95 @@
 import itertools
+import csv
+import json
 import math
 import random
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+import numpy as np
 import pysbd
+from click.testing import CliRunner
 
-from posthoc_watermarking import rewrites, scoring
+from posthoc_watermarking import cli, rewrites, scoring
+from posthoc_watermarking.numba_kernels import fourier_comparison_hits, fourier_projected_hits
 from posthoc_watermarking.seeding import FourierSearch, FourierSeeding, normalized
 
 
 class FourierSeedingTests(unittest.TestCase):
+    def test_random_fourier_kernel_matches_full_scoring_with_missing_sentences(self):
+        vectors = [normalized([1., 2., 3.]), None, normalized([-1., 1., 2.]),
+                   normalized([2., 1., -1.]), normalized([1., -3., 1.])]
+        rng = np.random.default_rng(123)
+        frequencies = rng.normal(size=(5, 3, 3))
+        phases = rng.uniform(0., 2 * math.pi, size=(5, 3))
+        starts = rng.normal(size=(5, 3))
+        dense = np.asarray([vector if vector is not None else (0., 0., 0.) for vector in vectors])
+        present = np.asarray([vector is not None for vector in vectors])
+        for scoring_name in ('ordinary', 'contrastive'):
+            scores = []
+            for i in range(len(starts)):
+                seeder = FourierSeeding(42, 3)
+                seeder.frequencies = tuple(map(tuple, frequencies[i]))
+                seeder.phases = tuple(phases[i])
+                seeder.start_key = normalized(starts[i])
+                observations, _ = seeder.score(vectors, scoring_name)
+                scores.append(sum(observations))
+            for one_sided in (True, False):
+                threshold = .3
+                expected = sum((score if one_sided else abs(score)) >= threshold for score in scores)
+                actual = fourier_comparison_hits(dense, present, frequencies, phases, starts,
+                                                 scoring_name == 'contrastive', one_sided, threshold)
+                self.assertEqual(actual, expected)
+                projections = frequencies @ dense[:-1].T
+                projected = fourier_projected_hits(dense, present, projections, phases, starts,
+                                                   scoring_name == 'contrastive', one_sided, threshold)
+                self.assertEqual(projected, expected)
+
+    def test_monte_carlo_p_value_and_default_approximation(self):
+        vectors = [normalized([1., 2., 3.]), normalized([-2., 1., 1.])]
+        settings = dict(scoring='ordinary', pairing=None, dimensions=3, language='en',
+                        embedding_model='test', seed=42, alpha=.05, one_sided=False, unpaired=False,
+                        align=False, alignment_edits=2, alignment_drift=2, alignment_resamples=999,
+                        seeding='fourier', lsh_bits=2, lsh_margin=.01, fourier_bandwidth=.5,
+                        semstamp_bits=3, semstamp_margin=.002, sentence_count=2)
+        with patch.object(FourierSeeding, 'comparison_hits', return_value=1) as comparison:
+            ordinary = cli.score_detection(vectors, **settings)
+            comparison.assert_not_called()
+            calibrated = cli.score_detection(vectors, **settings, fourier_resamples=99)
+            self.assertEqual(calibrated['p_value'], .02)
+            self.assertTrue(calibrated['rejected'])
+            self.assertEqual(calibrated['fourier_resamples'], 99)
+            self.assertEqual(calibrated['z_score'], ordinary['z_score'])
+            self.assertIn('random-key calibration', cli.render_detection(calibrated))
+
+    def test_fourier_resamples_in_single_and_collection_detection(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / 'input.txt'
+            source.write_text('First. Second.')
+            collection = root / 'input.jsonl'
+            collection.write_text(json.dumps({'id': 'one', 'text': source.read_text()}) + '\n')
+            report = root / 'report.csv'
+            vectors = [normalized([1., 2., 3.]), normalized([-2., 1., 1.])]
+            with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
+                 patch.object(cli, 'embed_vectors', return_value=vectors):
+                runner = CliRunner()
+                single = runner.invoke(cli.main, ['detect', str(source), '-d', '3', '-j', '1',
+                                                   '--fourier-resamples', '9'])
+                self.assertEqual(single.exit_code, 0, single.output)
+                self.assertIn('Random comparison keys = 9', single.output)
+                self.assertIn('p-value (random-key calibration)', single.output)
+                many = runner.invoke(cli.main, ['detect-many', str(collection), str(report), '-d', '3', '-j', '1',
+                                                 '--fourier-resamples', '9'])
+                self.assertEqual(many.exit_code, 0, many.output)
+            with report.open() as stream:
+                result = next(csv.DictReader(stream))
+            self.assertEqual(result['fourier_resamples'], '9')
+            self.assertGreaterEqual(float(result['p_value']), .1)
     def test_key_vectors_are_deterministic_normalized_and_contextual(self):
         """Check deterministic unit keys and previous-sentence conditioning."""
 

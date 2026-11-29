@@ -28,6 +28,12 @@ class PreparedDetection(NamedTuple):
     unpaired: bool
 
 
+def random_key_p_value(hits: int, resamples: int) -> float:
+    """Calculate a plus-one random-key Monte Carlo p-value."""
+
+    return (1 + hits) / (1 + resamples)
+
+
 def detection_statistics(scores: list[float], null_sd: float, scoring: str, seed: int, alpha: float,
                          unpaired: bool = False, one_sided: bool = False) -> dict:
     """Calculate blind detection statistics from watermark scores."""
@@ -100,14 +106,17 @@ def render_detection(statistics: dict) -> str:
         if (z_score := statistics.get('alignment_fixed_z_score')) is not None:
             lines.append(f'Fixed path z-score = {z_score:+.6f}')
     if statistics['p_value'] is not None:
-        calibration = 'random-key calibration' if aligned else 'normal approximation'
+        calibration = 'random-key calibration' if aligned or statistics.get('fourier_resamples') else 'normal approximation'
         if statistics['scoring'] == 'semfield':
             calibration = 'Gaussian random-key null'
         if 'alignment_fixed_p_value' in statistics:
             calibration = 'weighted random-key calibration'
         z_label = 'Z-score of selected alignment' if aligned else 'Z-score'
+        if statistics.get('fourier_resamples'):
+            lines.append(f'Random comparison keys = {statistics["fourier_resamples"]}')
+            z_label = 'Approximate Z-score'
         lines.extend([
-            f'{z_label} = {statistics['z_score']:+.6f}',
+            f'{z_label} = {statistics['z_score']:+.6f}' if statistics['z_score'] is not None else f'{z_label} = unavailable',
             f'{alternative} p-value ({calibration}) = {statistics['p_value']:.6g}',
             f'Reject the null hypothesis = {'yes' if statistics['rejected'] else 'no'}',
         ])

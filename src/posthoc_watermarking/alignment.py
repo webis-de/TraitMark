@@ -22,7 +22,7 @@ from statistics import fmean
 import numpy as np
 from numba import config, get_num_threads, set_num_threads
 
-from .detection import detection_statistics
+from .detection import detection_statistics, random_key_p_value
 from .numba_kernels import band_scores, comparison_hits, parallel_comparison_hits, warm_alignment
 from .scoring import contrast_null_variance, difference, grouped_scores, random_key_vector, score_vectors
 
@@ -230,8 +230,8 @@ def detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided
             dense, present, edits, drift, gap_cost, contrastive, overlapping, one_sided,
             score, fixed_score, resamples, n_jobs,
         )
-        fixed_p = (1 + fixed_hits) / (1 + resamples) if fixed_estimable else None
-        search_p = (1 + search_hits) / (1 + resamples) if search_estimable else None
+        fixed_p = random_key_p_value(fixed_hits, resamples) if fixed_estimable else None
+        search_p = random_key_p_value(search_hits, resamples) if search_estimable else None
         # Weighted Bonferroni keeps the combined false-positive rate at alpha.
         p_value = min(1., (fixed_p or 1.) / FIXED_PATH_WEIGHT, (search_p or 1.) / EDIT_SEARCH_WEIGHT)
         statistics.update(p_value=p_value, rejected=p_value <= alpha)

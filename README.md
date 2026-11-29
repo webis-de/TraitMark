@@ -41,6 +41,8 @@ boundary edit when unchanged context resumes. Candidates near hash boundaries ar
 `--lsh-margin` control the hash and boundary margin. `--seeding fourier` instead maps the previous sentence embedding
 to a smooth key vector with random Fourier features. `--fourier-bandwidth` controls how quickly keys change as the
 embedding changes. Both seeded modes use `--beams` during embedding.
+For Fourier detection, `--fourier-resamples 999` calibrates the p-value against 999 randomly generated
+Fourier key sequences. The default of 1 retains the normal approximation; the displayed Z-score remains approximate.
 
 `--scoring semstamp` provides a separate post-hoc adaptation of SemStamp (Hou et al., 2024a/b).
 To replenish insufficient candidate pools, set `--max-candidate-sets` above its default of 1.

@@ -33,6 +33,117 @@ def warm_alignment():
 
 
 @njit(cache=True, nogil=True)
+def fourier_comparison_hits(vectors, present, frequencies, phases, starts, contrastive, one_sided, observed):
+    """Count random Fourier key sequences scoring at least as high as observed.
+
+    :param vectors: Sentence embeddings, shape (length, dimensions).
+    :param present: Boolean mask for available embeddings, shape (length,).
+    :param frequencies: Fourier frequency vectors, shape (samples, dimensions, dimensions).
+    :param phases: Fourier phases, shape (samples, dimensions).
+    :param starts: Nonzero Gaussian start vectors, shape (samples, dimensions).
+    :param contrastive: Score adjacent embedding and key differences.
+    :param one_sided: Compare signed scores when true, absolute scores otherwise.
+    :param observed: Observed score threshold, absolute for a two-sided test.
+
+    :return: Number of comparison scores at least as large as the threshold.
+    """
+
+    length, dimensions = vectors.shape
+    hits = 0
+    keys = np.zeros((length, dimensions))
+    for sample in range(len(starts)):
+        norm = 0.
+        for d in range(dimensions):
+            norm += starts[sample, d] ** 2
+        norm = math.sqrt(norm)
+        for d in range(dimensions):
+            keys[0, d] = starts[sample, d] / norm
+        for i in range(1, length):
+            if not present[i - 1]:
+                continue
+            norm = 0.
+            for k in range(dimensions):
+                value = phases[sample, k]
+                for d in range(dimensions):
+                    value += frequencies[sample, k, d] * vectors[i - 1, d]
+                keys[i, k] = math.cos(value)
+                norm += keys[i, k] ** 2
+            norm = math.sqrt(norm)
+            if norm:
+                for d in range(dimensions):
+                    keys[i, d] /= norm
+        score = 0.
+        for i in range(length):
+            if contrastive:
+                if i == 0 or not present[i] or not present[i - 1] or (i > 1 and not present[i - 2]):
+                    continue
+                for d in range(dimensions):
+                    score += (vectors[i, d] - vectors[i - 1, d]) * (keys[i, d] - keys[i - 1, d])
+            elif present[i] and (i == 0 or present[i - 1]):
+                for d in range(dimensions):
+                    score += vectors[i, d] * keys[i, d]
+        hits += (score if one_sided else abs(score)) >= observed
+    return hits
+
+
+@njit(cache=True, nogil=True)
+def fourier_projected_hits(vectors, present, projections, phases, starts, contrastive, one_sided, observed):
+    """Score Fourier sequences from Gaussian projections onto the observed contexts.
+
+    :param vectors: Sentence embeddings, shape (length, dimensions).
+    :param present: Boolean mask for available embeddings, shape (length,).
+    :param projections: Frequency projections onto preceding sentence embeddings,
+                        shape (samples, dimensions, length - 1).
+    :param phases: Fourier phases, shape (samples, dimensions).
+    :param starts: Nonzero Gaussian start vectors, shape (samples, dimensions).
+    :param contrastive: Score adjacent embedding and key differences.
+    :param one_sided: Compare signed scores when true, absolute scores otherwise.
+    :param observed: Observed score threshold, absolute for a two-sided test.
+
+    :return: Number of comparison scores at least as large as the threshold.
+    """
+
+    length, dimensions = vectors.shape
+    keys = np.zeros((length, dimensions))
+    hits = 0
+    for sample in range(len(starts)):
+        norm = math.sqrt(np.sum(starts[sample] ** 2))
+        for d in range(dimensions):
+            keys[0, d] = starts[sample, d] / norm
+        for i in range(1, length):
+            if not present[i - 1]:
+                continue
+            norm = 0.
+            for k in range(dimensions):
+                keys[i, k] = math.cos(projections[sample, k, i - 1] + phases[sample, k])
+                norm += keys[i, k] ** 2
+            norm = math.sqrt(norm)
+            if norm:
+                for d in range(dimensions):
+                    keys[i, d] /= norm
+        score = 0.
+        for i in range(length):
+            if contrastive:
+                if i == 0 or not present[i] or not present[i - 1] or (i > 1 and not present[i - 2]):
+                    continue
+                for d in range(dimensions):
+                    score += (vectors[i, d] - vectors[i - 1, d]) * (keys[i, d] - keys[i - 1, d])
+            elif present[i] and (i == 0 or present[i - 1]):
+                for d in range(dimensions):
+                    score += vectors[i, d] * keys[i, d]
+        hits += (score if one_sided else abs(score)) >= observed
+    return hits
+
+
+@cache
+def warm_fourier():
+    """Compile Fourier calibration before starting collection worker processes."""
+
+    fourier_projected_hits(np.ones((2, 2)), np.ones(2, dtype=np.bool_), np.zeros((1, 2, 1)),
+                           np.zeros((1, 2)), np.ones((1, 2)), False, False, 0.)
+
+
+@njit(cache=True, nogil=True)
 def band_scores(vectors, present, key_vectors, scores, drift, contrastive, overlapping):
     """Fill the match scores for offsets in the alignment band.
 

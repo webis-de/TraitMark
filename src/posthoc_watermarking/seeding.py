@@ -24,7 +24,7 @@ from heapq import nlargest
 
 import numpy as np
 
-from .numba_kernels import fourier_indexes
+from .numba_kernels import fourier_comparison_hits, fourier_indexes, fourier_projected_hits
 from .scoring import Vector, difference, grouped_scores, random_key_vector, unit
 
 
@@ -259,6 +259,7 @@ class FourierSeeding(Seeder):
             raise ValueError('Fourier seeding requires at least two dimensions and a positive finite bandwidth.')
         self.seed = seed
         self.dimensions = dimensions
+        self.bandwidth = bandwidth
 
         # Keep the first key identical to the ordinary seeded key schedule.
         self.start_key = random_key_vector(random.Random(seed), dimensions)
@@ -297,6 +298,40 @@ class FourierSeeding(Seeder):
         # Keep the existing independent-key null estimate for initial calibration.
         # Each position gets a distinct anchor here. Fourier-key covariance is not modeled yet.
         return grouped_scores(vectors, keys, anchors, scoring, self.dimensions)
+
+    def comparison_hits(self, vectors, scoring, observed, resamples, one_sided=False):
+        """Count random Fourier sequences at least as extreme as the observed score."""
+
+        present = np.asarray([vector is not None for vector in vectors], dtype=np.bool_)
+        dense = np.asarray([vector if vector is not None else (0.,) * self.dimensions for vector in vectors],
+                           dtype=np.float64)
+        rng = np.random.default_rng()
+        contexts = dense[:-1]
+        # Each Gaussian frequency's projections have this joint covariance.
+        # Sampling them jointly avoids generating unused frequency dimensions.
+        use_projections = len(contexts) < self.dimensions
+        if use_projections:
+            eigenvalues, eigenvectors = np.linalg.eigh(contexts @ contexts.T)
+            factor = eigenvectors * np.sqrt(np.maximum(eigenvalues, 0.)) / self.bandwidth
+        width = len(contexts) if use_projections else self.dimensions
+        # Bound the normal samples to approximately 8 MiB per worker.
+        block_size = max(1, (1 << 20) // max(1, self.dimensions * width))
+        threshold = observed if one_sided else abs(observed)
+        hits = 0
+        for offset in range(0, resamples, block_size):
+            count = min(block_size, resamples - offset)
+            phases = rng.uniform(0., 2 * math.pi, (count, self.dimensions))
+            starts = rng.standard_normal((count, self.dimensions))
+            if use_projections:
+                samples = rng.standard_normal((count, self.dimensions, width))
+                projections = samples @ factor.T
+                hits += fourier_projected_hits(dense, present, projections, phases, starts,
+                                               scoring == 'contrastive', one_sided, threshold)
+            else:
+                frequencies = rng.normal(0., 1 / self.bandwidth, (count, self.dimensions, self.dimensions))
+                hits += fourier_comparison_hits(dense, present, frequencies, phases, starts,
+                                                scoring == 'contrastive', one_sided, threshold)
+        return int(hits)
 
     def select(self, originals, candidates, scoring, sign, beams=16):
         """Choose candidate vectors with beam search under the smooth key schedule."""
