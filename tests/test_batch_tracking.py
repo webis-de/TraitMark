@@ -10,6 +10,7 @@ from click.testing import CliRunner
 from openai import OpenAIError
 
 from posthoc_watermarking import batch_tracking, batches, cli, collection_batch, document_batches, provider
+from tests import temporary_working_directory
 
 
 def job(batch_id, status):
@@ -35,7 +36,7 @@ class BatchTrackingTests(unittest.TestCase):
         """Check that collection reconnects to running batch."""
 
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             Path('input').write_text('{"id":"one","text":"First. Second."}\n')
             client = client_with_results()
             args = ['detect-many', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
@@ -61,7 +62,7 @@ class BatchTrackingTests(unittest.TestCase):
         """Check that single command reconnects completed batch."""
 
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             Path('input').write_text('First. Second.')
             client = client_with_results()
             args = ['detect', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
@@ -84,7 +85,7 @@ class BatchTrackingTests(unittest.TestCase):
         """Check that batch detection requires output."""
 
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             Path('input').write_text('First. Second.')
             for command in ('detect', 'detect-many'):
                 result = runner.invoke(cli.main, [command, 'input', '--batch'])
@@ -97,7 +98,7 @@ class BatchTrackingTests(unittest.TestCase):
         """Check that batch directory input uses file output."""
 
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             source = Path('inputs').resolve()
             source.mkdir()
             (source / 'one.txt').write_text('First. Second.')
@@ -110,7 +111,7 @@ class BatchTrackingTests(unittest.TestCase):
         """Check that cancel removes matching checkpoint before submission."""
 
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             for command in ('detect', 'detect-many'):
                 source = Path(f'input-{command}')
                 source.write_text('First. Second.' if command == 'detect' else
@@ -135,7 +136,7 @@ class BatchTrackingTests(unittest.TestCase):
         """Check that cancel can access sidecar while checkpoint is locked."""
 
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             Path('input').write_text('{"id":"one","text":"First. Second."}\n')
             state = Path('.~output.detect-batch.sqlite3').resolve()
             client = client_with_results()
@@ -156,7 +157,7 @@ class BatchTrackingTests(unittest.TestCase):
         """Check that cancel matches command and requests cancellation."""
 
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             Path('input').write_text('First. Second.')
             client = client_with_results()
             Path('embedding.key').write_text('embedding-token')
@@ -188,7 +189,7 @@ class BatchTrackingTests(unittest.TestCase):
         """Check that changed checkpoint cancels old batch only after restart confirmed."""
 
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             Path('input').write_text('{"id":"one","text":"First. Second."}\n')
             client = client_with_results()
             args = ['detect-many', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
@@ -213,7 +214,7 @@ class BatchTrackingTests(unittest.TestCase):
         """Check that failed cancellation retains checkpoint."""
 
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             Path('input').write_text('First. Second.')
             client = client_with_results()
             args = ['detect', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
@@ -233,7 +234,7 @@ class BatchTrackingTests(unittest.TestCase):
         """Check that single changed signature cancels old batch."""
 
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             Path('input').write_text('First. Second.')
             client = client_with_results()
             args = ['detect', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']

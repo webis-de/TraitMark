@@ -12,6 +12,7 @@ from openai import OpenAI
 from posthoc_watermarking import cli, collection_batch
 from posthoc_watermarking import document_batches
 from posthoc_watermarking import provider
+from tests import temporary_working_directory
 
 
 class CollectionBatchTests(unittest.TestCase):
@@ -79,7 +80,7 @@ class CollectionBatchTests(unittest.TestCase):
         def client(*args):
             return OpenAI(api_key='test', base_url='https://example.invalid/v1')
 
-        with self.runner.isolated_filesystem(temp_dir=self.root), \
+        with temporary_working_directory(self.root), \
                 patch.object(collection_batch, 'api_client', side_effect=client), \
                 patch.object(provider, 'run_batches', side_effect=batches):
             first = self.runner.invoke(cli.main, args)
