@@ -259,6 +259,9 @@ def checkpoint_signature(operation, source, output, options, documents):
             settings.pop(key, None)
     if settings.get('seeding') != 'fourier':
         settings.pop('fourier_bandwidth', None)
+        settings.pop('fourier_resamples', None)
+    elif settings.get('fourier_resamples') == 1:
+        settings.pop('fourier_resamples')
     drift = settings.pop('alignment_drift', DEFAULT_ALIGNMENT_DRIFT)
     if settings.get('align'):
         settings['alignment_calibration'] = (
@@ -517,6 +520,9 @@ def process_pending(db, command, documents, done, output, directory, options):
     document_workers = min(jobs, len(pending)) if operation == 'detect' else 0
     if document_workers > 1:
         # Workers score whole documents, including calibration, without spawning nested pools.
+        if options.get('seeding') == 'fourier' and options.get('fourier_resamples', 1) > 1:
+            from .numba_kernels import warm_fourier
+            warm_fourier()
         pool_context = scoring_workers(document_workers, len(pending), alignment=options.get('align', False))
     with pool_context as pool, TemporaryDirectory(prefix='watermark-batch-') as temporary:
         prepared = {}
@@ -533,7 +539,7 @@ def process_pending(db, command, documents, done, output, directory, options):
         remaining = ((index, document) for index, document in enumerate(documents, start=1)
                      if json.dumps(document[0]) not in done)
         chunk_size = 1
-        if pool is not None and not options.get('align'):
+        if pool is not None and not options.get('align') and options.get('fourier_resamples', 1) <= 1:
             # Amortize IPC for cheaper scores while leaving enough chunks to balance the workers.
             chunk_size = max(1, min(16, len(pending) // (4 * document_workers)))
         results = scored_documents(command, remaining, input_file, rewritten, options, prepared, pool,

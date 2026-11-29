@@ -26,7 +26,7 @@ from openai import OpenAI, OpenAIError
 from .alignment import DEFAULT_ALIGNMENT_DRIFT, detect_aligned
 from .batch_tracking import cancel_current_batches
 from .bertscore import bertscore, bertscore_many
-from .detection import PreparedDetection, detection_statistics, render_detection
+from .detection import PreparedDetection, detection_statistics, random_key_p_value, render_detection
 from .document_batches import checkpointed, confirm_overwrite, register_many_commands, validate_alignment, \
     validate_pairing, report_detection_summary
 from .paraphrasing import generate_paraphrases
@@ -186,7 +186,7 @@ def load_candidates(
               help='Maximum candidate sets per sentence.')
 @click.option('--thinking-effort', type=click.Choice(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']),
               default='low', show_default=True, help='Paraphrasing reasoning effort.')
-@click.option('--beams', type=click.IntRange(min=1), default=16, show_default=True,
+@click.option('-b', '--beams', type=click.IntRange(min=1), default=16, show_default=True,
               help='Candidate sequences retained during contrastive or semantic-seeded embedding.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
               help='Maximum simultaneous immediate paraphrasing requests.')
@@ -371,6 +371,8 @@ def embed(
               help='Maximum offset in either direction between sentence and key positions with --align.')
 @click.option('--alignment-resamples', type=click.IntRange(min=1), default=999, show_default=True,
               help='Number of comparison keys with --align.')
+@click.option('--fourier-resamples', type=click.IntRange(min=1), default=1, show_default=True,
+              help='Random Fourier comparison keys; 1 uses the normal approximation.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), show_default=True,
               default=len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1),
               help='Worker processes for detect-many or threads for single-document alignment calibration.')
@@ -402,6 +404,7 @@ def detect(
         alignment_edits: int,
         alignment_drift: int,
         alignment_resamples: int,
+        fourier_resamples: int,
         n_jobs: int,
         batch: bool,
         cancel: bool,
@@ -481,7 +484,7 @@ def detect(
                     embedding_model=embedding_model, seed=seed, alpha=alpha, one_sided=one_sided,
                     unpaired=unpaired, align=align, alignment_edits=alignment_edits, alignment_drift=alignment_drift,
                     alignment_resamples=alignment_resamples, seeding=seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
-                    fourier_bandwidth=fourier_bandwidth,
+                    fourier_bandwidth=fourier_bandwidth, fourier_resamples=fourier_resamples,
                     semstamp_bits=semstamp_bits, semstamp_margin=semstamp_margin, sentence_count=sentence_count)
     if defer_scoring:
         return partial(score_detection, vectors, **settings)
@@ -495,7 +498,7 @@ def detect(
 def score_detection(vectors, *, scoring, pairing, dimensions, language, embedding_model, seed, alpha, one_sided,
                     unpaired, align, alignment_edits, alignment_drift, alignment_resamples, seeding,
                     lsh_bits, lsh_margin, fourier_bandwidth, semstamp_bits, semstamp_margin, sentence_count,
-                    n_jobs=1):
+                    n_jobs=1, fourier_resamples=1):
     """Score prepared detection embeddings without API calls or report writes."""
 
     if align:
@@ -531,6 +534,12 @@ def score_detection(vectors, *, scoring, pairing, dimensions, language, embeddin
             scores, null_sd = score_vectors(vectors, key_vectors, scoring, dimensions)
 
     statistics = detection_statistics(scores, null_sd, scoring, seed, alpha, unpaired, one_sided=one_sided)
+    if seeding == 'fourier' and scoring in ('ordinary', 'contrastive') and fourier_resamples > 1:
+        statistics['fourier_resamples'] = fourier_resamples
+        if scores:
+            hits = seeder.comparison_hits(vectors, scoring, math.fsum(scores), fourier_resamples, one_sided)
+            statistics['p_value'] = random_key_p_value(hits, fourier_resamples)
+            statistics['rejected'] = statistics['p_value'] <= alpha
     statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
     if scoring != 'semfield':
         statistics.update(seeding_metadata(
