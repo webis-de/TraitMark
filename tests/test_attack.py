@@ -4,6 +4,7 @@ from unittest.mock import patch
 from click.testing import CliRunner
 
 from posthoc_watermarking.attack import main, select_candidate
+from tests import temporary_working_directory
 
 
 class AttackTests(unittest.TestCase):
@@ -93,7 +94,7 @@ class AttackTests(unittest.TestCase):
         """Check that jsonl batch preserves ids."""
 
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             with open('in.jsonl', 'w') as f:
                 f.write('{"id": 3, "text": "First."}\n{"id": "x", "text": "Second."}\n')
             with patch('posthoc_watermarking.attack.BigramAttack') as attack:
@@ -203,7 +204,7 @@ class AttackTests(unittest.TestCase):
         import json
         from pathlib import Path
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             Path('in.jsonl').write_text('{"id": 1, "text": "first"}\n{"id": 2, "text": "second"}\n')
             with patch('posthoc_watermarking.attack.BigramAttack') as attack:
                 attack.return_value.text.side_effect = ['FIRST', RuntimeError('interrupted')]
@@ -222,7 +223,7 @@ class AttackTests(unittest.TestCase):
 
         from pathlib import Path
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             Path('input/nested').mkdir(parents=True)
             Path('input/nested/a.txt').write_text('hello')
             with patch('posthoc_watermarking.attack.BigramAttack') as attack:
@@ -236,7 +237,7 @@ class AttackTests(unittest.TestCase):
 
         from pathlib import Path
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             Path('input').write_text('{"id":1,"text":"hello"}\n')
             with patch('posthoc_watermarking.attack.BigramAttack') as attack:
                 attack.return_value.text.return_value = 'rewritten'
@@ -251,7 +252,7 @@ class AttackTests(unittest.TestCase):
         import json
         from pathlib import Path
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             records = [{'id': 1, 'text': 'first', 'prompt': 'original prompt'},
                        {'id': 2, 'text': 'second', 'prompt': 'another prompt'}]
             Path('in.jsonl').write_text(''.join(json.dumps(record) + '\n' for record in records))
@@ -270,7 +271,7 @@ class AttackTests(unittest.TestCase):
         """Check that refuses same path."""
 
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             with open('text.txt', 'w') as f:
                 f.write('Text.')
             self.assertNotEqual(runner.invoke(main, ['attack', 'bigram', 'text.txt', '-o', 'text.txt']).exit_code, 0)
@@ -280,7 +281,7 @@ class AttackTests(unittest.TestCase):
 
         from pathlib import Path
         runner = CliRunner()
-        with runner.isolated_filesystem():
+        with temporary_working_directory():
             Path('input.txt').write_text('Source text.')
             with patch('posthoc_watermarking.attack.LocalFullParaphraseAttack') as attack:
                 attack.return_value.text.return_value = 'Local rewrite.'
