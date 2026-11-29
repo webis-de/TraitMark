@@ -153,8 +153,9 @@ def replenish(client, text, spans, embedded, paraphrases, partitions, language, 
         if not pending:
             return selection
 
-        click.echo(f'Requesting another candidate set for {len(pending)} sentences without a green paraphrase.',
-                   err=True)
+        if not many_mode:
+            click.echo(f'Requesting another candidate set for {len(pending)} sentences without a green paraphrase.',
+                       err=True)
 
         for index in pending:
             attempts[index] += 1
