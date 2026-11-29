@@ -32,6 +32,28 @@ def client_with_results():
 
 
 class BatchTrackingTests(unittest.TestCase):
+    def test_embed_many_cancel_ignores_report_option(self):
+        """Report export settings do not prevent cancellation of an embedding batch."""
+
+        runner = CliRunner()
+        with temporary_working_directory():
+            Path('input.jsonl').write_text('{"id":"one","text":"First. Second."}\n')
+            args = ['embed-many', 'input.jsonl', 'output.jsonl', '--batch']
+            with patch.object(collection_batch, 'prepare_collection', side_effect=KeyboardInterrupt()):
+                self.assertNotEqual(runner.invoke(cli.main, args).exit_code, 0)
+            state = Path('.~output.jsonl.embed-batch.sqlite3')
+            with batch_tracking.connect(state, create=True) as db:
+                db.execute('INSERT INTO api_batches (id, request_hash) VALUES (?, ?)', ('batch-1', 'hash'))
+                db.commit()
+            client = client_with_results()
+            client.batches.retrieve.return_value = job('batch-1', 'in_progress')
+            client.batches.cancel.return_value = job('batch-1', 'cancelling')
+            with patch.object(provider, 'api_client', return_value=nullcontext(client)):
+                result = runner.invoke(cli.main, args + ['--no-report', '--cancel'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            client.batches.cancel.assert_called_once_with('batch-1')
+            self.assertFalse(state.exists())
+
     def test_collection_reconnects_to_running_batch(self):
         """Check that collection reconnects to running batch."""
 
