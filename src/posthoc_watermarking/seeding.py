@@ -291,13 +291,13 @@ class FourierSeeding(Seeder):
         keys.extend(self.key_vector(vector) for vector in vectors[:-1])
         return list(range(len(vectors))), keys
 
-    def score(self, vectors, scoring):
+    def score(self, vectors, scoring, coordinate_contributions=None):
         """Score a sequence using Fourier-derived keys and the current null estimate."""
 
         anchors, keys = self.chain(vectors)
         # Keep the existing independent-key null estimate for initial calibration.
         # Each position gets a distinct anchor here. Fourier-key covariance is not modeled yet.
-        return grouped_scores(vectors, keys, anchors, scoring, self.dimensions)
+        return grouped_scores(vectors, keys, anchors, scoring, self.dimensions, coordinate_contributions)
 
     def comparison_hits(self, vectors, scoring, observed, resamples, one_sided=False):
         """Count random Fourier sequences at least as extreme as the observed score."""

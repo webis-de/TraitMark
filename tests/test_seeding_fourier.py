@@ -15,11 +15,38 @@ import pysbd
 from click.testing import CliRunner
 
 from posthoc_watermarking import cli, rewrites, scoring
-from posthoc_watermarking.numba_kernels import fourier_comparison_hits, fourier_projected_hits
+from posthoc_watermarking.numba_kernels import fourier_comparison_hits, fourier_projected_hits, fourier_sign_hits
 from posthoc_watermarking.seeding import FourierSearch, FourierSeeding, normalized
 
 
 class FourierSeedingTests(unittest.TestCase):
+    def test_packed_sign_sampler_counts_ties_and_ignores_padding(self):
+        contributions = np.array([1., 2., -2., 1., -1., 0., 2., -2., 1.])
+        patterns = np.array(list(itertools.product((0, 1), repeat=len(contributions))), dtype=np.uint8)
+        packed = np.packbits(patterns, axis=1, bitorder='little')
+        packed[:, -1] |= 0b11111110
+        totals = [sum(value if bit else -value for bit, value in zip(pattern, contributions, strict=True))
+                  for pattern in patterns]
+        observed = sum(contributions)
+        self.assertEqual(fourier_sign_hits(contributions, packed, True), sum(total >= observed for total in totals))
+        self.assertEqual(fourier_sign_hits(contributions, packed, False),
+                         sum(abs(total) >= abs(observed) for total in totals))
+
+    def test_sign_flip_contributions_match_explicit_key_changes(self):
+        vectors = [(1., 0.), (0., 1.), None, (0., -1.), (-1., 0.), (0., 1.)]
+        seeder = FourierSeeding(42, 2)
+        start_key, phases = seeder.start_key, seeder.phases
+        for scoring_name in ('ordinary', 'contrastive'):
+            contributions = [[0., 0.], [0., 0.]]
+            observed, _ = seeder.score(vectors, scoring_name, contributions)
+            for signs in itertools.product((-1, 1), repeat=4):
+                seeder.start_key = tuple(sign * value for sign, value in zip(signs[:2], start_key))
+                seeder.phases = tuple(phase + (math.pi if sign < 0 else 0.)
+                                      for sign, phase in zip(signs[2:], phases))
+                scores, _ = seeder.score(vectors, scoring_name)
+                self.assertAlmostEqual(math.fsum(scores), math.sumprod(signs, sum(contributions, [])))
+            self.assertAlmostEqual(math.fsum(observed), math.fsum(sum(contributions, [])))
+
     def test_random_fourier_kernel_matches_full_scoring_with_missing_sentences(self):
         vectors = [normalized([1., 2., 3.]), None, normalized([-1., 1., 2.]),
                    normalized([2., 1., -1.]), normalized([1., -3., 1.])]
@@ -64,7 +91,7 @@ class FourierSeedingTests(unittest.TestCase):
             self.assertTrue(calibrated['rejected'])
             self.assertEqual(calibrated['fourier_resamples'], 99)
             self.assertEqual(calibrated['z_score'], ordinary['z_score'])
-            self.assertIn('random-key calibration', cli.render_detection(calibrated))
+            self.assertIn('Fourier key calibration', cli.render_detection(calibrated))
 
     def test_fourier_resamples_in_single_and_collection_detection(self):
         with TemporaryDirectory() as temporary:
@@ -82,10 +109,25 @@ class FourierSeedingTests(unittest.TestCase):
                                                    '--fourier-resamples', '9'])
                 self.assertEqual(single.exit_code, 0, single.output)
                 self.assertIn('Random comparison keys = 9', single.output)
-                self.assertIn('p-value (random-key calibration)', single.output)
+                self.assertIn('p-value (Fourier key calibration)', single.output)
                 many = runner.invoke(cli.main, ['detect-many', str(collection), str(report), '-d', '3', '-j', '1',
                                                  '--fourier-resamples', '9'])
                 self.assertEqual(many.exit_code, 0, many.output)
+                sign_flip = ['--fourier-mc-method', 'sign']
+                single = runner.invoke(cli.main, ['detect', str(source), '-d', '3', '-j', '1',
+                                                   '--fourier-resamples', '9', *sign_flip])
+                self.assertEqual(single.exit_code, 0, single.output)
+                self.assertIn('Random sign patterns = 9', single.output)
+                self.assertIn('p-value (Fourier sign calibration)', single.output)
+                sign_report = root / 'sign-flip.csv'
+                many = runner.invoke(cli.main, ['detect-many', str(collection), str(sign_report), '-d', '3', '-j', '1',
+                                                 '--fourier-resamples', '9', *sign_flip])
+                self.assertEqual(many.exit_code, 0, many.output)
+            with sign_report.open() as stream:
+                result = next(csv.DictReader(stream))
+            self.assertEqual(result['fourier_mc_method'], 'sign')
+            self.assertEqual(result['fourier_resamples'], '9')
+            self.assertGreaterEqual(float(result['p_value']), .1)
             with report.open() as stream:
                 result = next(csv.DictReader(stream))
             self.assertEqual(result['fourier_resamples'], '9')

@@ -33,6 +33,34 @@ def warm_alignment():
 
 
 @njit(cache=True, nogil=True)
+def fourier_sign_hits(contributions, packed_signs, one_sided):
+    """Count extreme sign draws using one bit per independent sign."""
+
+    observed = 0.
+    for value in contributions:
+        observed += value
+    threshold = observed if one_sided else abs(observed)
+    hits = 0
+    for sample in range(len(packed_signs)):
+        score = 0.
+        for i in range(len(contributions)):
+            bit = (packed_signs[sample, i // 8] >> (i % 8)) & 1
+            score += (2 * bit - 1) * contributions[i]
+        hits += (score if one_sided else abs(score)) >= threshold
+    return hits
+
+
+@njit(cache=True, fastmath={'reassoc', 'contract'})
+def fourier_projection(frequency, context):
+    """Project one context using a vectorizable dot product."""
+
+    result = 0.
+    for d in range(len(frequency)):
+        result += frequency[d] * context[d]
+    return result
+
+
+@njit(cache=True, nogil=True)
 def fourier_comparison_hits(vectors, present, frequencies, phases, starts, contrastive, one_sided, observed):
     """Count random Fourier key sequences scoring at least as high as observed.
 
@@ -63,9 +91,7 @@ def fourier_comparison_hits(vectors, present, frequencies, phases, starts, contr
                 continue
             norm = 0.
             for k in range(dimensions):
-                value = phases[sample, k]
-                for d in range(dimensions):
-                    value += frequencies[sample, k, d] * vectors[i - 1, d]
+                value = phases[sample, k] + fourier_projection(frequencies[sample, k], vectors[i - 1])
                 keys[i, k] = math.cos(value)
                 norm += keys[i, k] ** 2
             norm = math.sqrt(norm)
@@ -141,6 +167,15 @@ def warm_fourier():
 
     fourier_projected_hits(np.ones((2, 2)), np.ones(2, dtype=np.bool_), np.zeros((1, 2, 1)),
                            np.zeros((1, 2)), np.ones((1, 2)), False, False, 0.)
+    fourier_comparison_hits(np.ones((2, 2)), np.ones(2, dtype=np.bool_), np.zeros((1, 2, 2)),
+                            np.zeros((1, 2)), np.ones((1, 2)), False, False, 0.)
+
+
+@cache
+def warm_fourier_sign():
+    """Compile the packed sign sampler before starting collection workers."""
+
+    fourier_sign_hits(np.zeros(2), np.zeros((1, 1), dtype=np.uint8), False)
 
 
 @njit(cache=True, nogil=True)

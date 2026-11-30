@@ -223,8 +223,12 @@ def score_vectors(vectors, key_vectors, scoring, dimensions):
     return scores, null_sd
 
 
-def grouped_scores(vectors, key_vectors, anchors, scoring, dimensions):
-    """Score sentences or overlapping pairs, grouping contributions by key vector."""
+def grouped_scores(vectors, key_vectors, anchors, scoring, dimensions, coordinate_contributions=None):
+    """Score observations and optionally collect Fourier terms by coordinate.
+
+    The optional buffers collect the start key (anchor 0) and the remaining
+    keys separately because they have independent coordinate signs.
+    """
 
     coefficients = defaultdict(lambda: [0.] * dimensions)
     scores = []
@@ -249,6 +253,11 @@ def grouped_scores(vectors, key_vectors, anchors, scoring, dimensions):
             for i, value in enumerate(contribution):
                 coefficients[anchor][i] += value
     variance = sum(math.sumprod(value, value) for value in coefficients.values()) / dimensions
+    if coordinate_contributions is not None:
+        for anchor, coefficient in coefficients.items():
+            terms = coordinate_contributions[0 if anchor == 0 else 1]
+            for i, (value, key_value) in enumerate(zip(coefficient, key_vectors[anchor], strict=True)):
+                terms[i] += value * key_value
     return scores, math.sqrt(variance / len(scores)) if scores else 0.
 
 

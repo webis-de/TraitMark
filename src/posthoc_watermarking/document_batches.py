@@ -264,6 +264,8 @@ def checkpoint_signature(operation, source, output, options, documents):
         settings.pop('fourier_resamples', None)
     elif settings.get('fourier_resamples') == 1:
         settings.pop('fourier_resamples')
+    if settings.get('fourier_mc_method') == 'key':
+        settings.pop('fourier_mc_method')
     drift = settings.pop('alignment_drift', DEFAULT_ALIGNMENT_DRIFT)
     if settings.get('align'):
         settings['alignment_calibration'] = (
@@ -555,8 +557,11 @@ def process_pending(db, command, documents, done, output, directory, options):
     if document_workers > 1:
         # Workers score whole documents, including calibration, without spawning nested pools.
         if options.get('seeding') == 'fourier' and options.get('fourier_resamples', 1) > 1:
-            from .numba_kernels import warm_fourier
-            warm_fourier()
+            from .numba_kernels import warm_fourier, warm_fourier_sign
+            if options.get('fourier_mc_method', 'key') == 'sign':
+                warm_fourier_sign()
+            else:
+                warm_fourier()
         pool_context = scoring_workers(document_workers, len(pending), alignment=options.get('align', False))
     with pool_context as pool, TemporaryDirectory(prefix='watermark-batch-') as temporary:
         prepared = {}
@@ -668,6 +673,16 @@ def validate_alignment(align, scoring, seeding):
             '--align requires positional key vectors (ordinary or contrastive with --seeding positional).')
 
 
+def validate_fourier_mc(scoring, seeding, resamples, method):
+    """Check that sign flipping is enabled for a supported score."""
+
+    if method == 'sign':
+        if seeding != 'fourier' or scoring not in ('ordinary', 'contrastive'):
+            raise click.UsageError('--fourier-mc-method sign requires Fourier seeding with ordinary or contrastive scoring.')
+        if resamples <= 1:
+            raise click.UsageError('--fourier-mc-method sign requires --fourier-resamples greater than 1.')
+
+
 def run_collection(command: click.Command, source: Path, output: Path | None, options: dict) -> None:
     """Run or resume an embedding or detection collection."""
 
@@ -686,6 +701,9 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
         from .batch_tracking import cancel_current_batches
         cancel_current_batches(options['batch'])
         return
+
+    validate_fourier_mc(options.get('scoring'), options.get('seeding'), options.get('fourier_resamples', 1),
+                        options.get('fourier_mc_method', 'key'))
 
     if command.name == 'embed' and options.get('batch', False) and options['max_candidate_sets'] > 1:
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
