@@ -18,6 +18,7 @@ import json
 import sqlite3
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import closing
 from itertools import batched, chain
 from pathlib import Path
 
@@ -105,8 +106,10 @@ def embed_vectors(
     if not _skip_cache and getattr(client, '_embedding_cache_enabled', False) is True:
         endpoint = str(client.base_url).rstrip('/')
         hashes = [hashlib.sha256(text.encode('utf-8')).hexdigest() for text in texts]
-        with sqlite3.connect(Path.cwd() / 'embedding-cache.sqlite', timeout=30) as db:
-            db.execute('PRAGMA journal_mode=WAL')
+        cache_path = Path.cwd() / 'embedding-cache.sqlite'
+        with closing(sqlite3.connect(cache_path, timeout=60)) as db:
+            if db.execute('PRAGMA journal_mode').fetchone()[0].lower() != 'wal':
+                db.execute('PRAGMA journal_mode=WAL')
             db.execute('CREATE TABLE IF NOT EXISTS embeddings (endpoint TEXT, model TEXT, dimensions INTEGER, '
                        'hash TEXT, vector TEXT NOT NULL, PRIMARY KEY (endpoint, model, dimensions, hash))')
             found = {}
@@ -115,24 +118,29 @@ def embed_vectors(
                                  'AND hash=?', (endpoint, model, dimensions, digest)).fetchone()
                 if row:
                     found[digest] = tuple(json.loads(row[0]))
-            missing = {}
-            for digest, value in zip(hashes, texts, strict=True):
-                if digest not in found:
-                    missing.setdefault(digest, value)
-            if missing:
-                # Release the database lock during network requests.
-                vectors = embed_vectors(client, list(missing.values()), model, dimensions, batch=batch,
-                                        progress=progress, many_mode=many_mode, n_jobs=n_jobs, embedding_batch_size=embedding_batch_size, _skip_cache=True)
-                for digest, vector in zip(missing, vectors, strict=True):
-                    found[digest] = vector
-                    if vector is not None:
-                        db.execute('INSERT OR IGNORE INTO embeddings VALUES (?, ?, ?, ?, ?)',
-                                   (endpoint, model, dimensions, digest, json.dumps(vector)))
-            elif progress and not batch:
-                with tqdm(total=len(texts), desc='Embedding', unit='text', position=1 if many_mode else None,
-                          leave=False) as progress_bar:
-                    progress_bar.update(len(texts))
-            return [found[digest] for digest in hashes]
+        missing = {}
+        for digest, value in zip(hashes, texts, strict=True):
+            if digest not in found:
+                missing.setdefault(digest, value)
+        if missing:
+            vectors = embed_vectors(client, list(missing.values()), model, dimensions, batch=batch,
+                                    progress=progress, many_mode=many_mode, n_jobs=n_jobs,
+                                    embedding_batch_size=embedding_batch_size, _skip_cache=True)
+            rows = []
+            for digest, vector in zip(missing, vectors, strict=True):
+                found[digest] = vector
+                if vector is not None:
+                    # Encode before starting the write transaction: JSON encoding
+                    # can otherwise hold SQLite's sole writer lock for a long time.
+                    rows.append((endpoint, model, dimensions, digest, json.dumps(vector)))
+            if rows:
+                with closing(sqlite3.connect(cache_path, timeout=60)) as db, db:
+                    db.executemany('INSERT OR IGNORE INTO embeddings VALUES (?, ?, ?, ?, ?)', rows)
+        elif progress and not batch:
+            with tqdm(total=len(texts), desc='Embedding', unit='text', position=1 if many_mode else None,
+                      leave=False) as progress_bar:
+                progress_bar.update(len(texts))
+        return [found[digest] for digest in hashes]
 
     requests = (
         BatchRequest(
