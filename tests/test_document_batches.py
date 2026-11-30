@@ -64,7 +64,7 @@ class DocumentBatchTests(unittest.TestCase):
         documents = list(enumerate([('first', 'a'), ('second', 'b'), ('third', 'c')]))
         with patch('posthoc_watermarking.document_batches.detect_document_thread', side_effect=run_document), \
                 patch('posthoc_watermarking.document_batches.complete_detection_statistics', side_effect=lambda s, _: s):
-            results = scored_documents(detect, documents, None, None, {'batch': False}, {}, None, 2, 1, 3)
+            results = scored_documents(detect, documents, None, None, {'batch': False}, {}, None, 2, 1)
             thread = threading.Thread(target=lambda: output.extend(results))
             thread.start()
             try:

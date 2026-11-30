@@ -464,8 +464,7 @@ def detect_document_thread(command, key, text, options, pool):
         return result
 
 
-def scored_documents(command, remaining, input_file, rewritten, options, prepared, pool, workers, chunk_size,
-                     total=None):
+def scored_documents(command, remaining, input_file, rewritten, options, prepared, pool, workers, chunk_size):
     """Prepare documents and yield their scores in input order."""
 
     queued = deque()
@@ -475,17 +474,15 @@ def scored_documents(command, remaining, input_file, rewritten, options, prepare
         executor = ThreadPoolExecutor(max_workers=workers)
 
         try:
-            with tqdm(total=total, desc='Processing', unit='document', position=0) as progress:
-                for _, (key, text) in remaining:
-                    future = executor.submit(detect_document_thread, command, key, text, options, pool)
-                    future.add_done_callback(lambda _: progress.update())
-                    queued.append((key, text, future))
-                for key, text, future in queued:
-                    try:
-                        statistics = future.result()
-                    except click.ClickException as exc:
-                        raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
-                    yield key, text, '', complete_detection_statistics(statistics, options)
+            for _, (key, text) in remaining:
+                future = executor.submit(detect_document_thread, command, key, text, options, pool)
+                queued.append((key, text, future))
+            for key, text, future in queued:
+                try:
+                    statistics = future.result()
+                except click.ClickException as exc:
+                    raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
+                yield key, text, '', complete_detection_statistics(statistics, options)
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
         return
@@ -546,7 +543,9 @@ def process_pending(db, command, documents, done, output, directory, options):
     operation = command.name
     columns = detection_columns(db) if operation == 'detect' else []
     batch_mode = options.get('batch', False)
-    commit_every = 10 if operation == 'detect' and batch_mode else 1
+    # A resume rebuilds the CSV from the checkpoint, so detection results can
+    # share a transaction without leaving an inconsistent export after a crash.
+    commit_every = 10 if operation == 'detect' else 1
     pending = [(key, text) for key, text in documents if json.dumps(key) not in done]
     display_reports = []
 
@@ -578,8 +577,8 @@ def process_pending(db, command, documents, done, output, directory, options):
             # Amortize IPC for cheaper scores while leaving enough chunks to balance the workers.
             chunk_size = max(1, min(16, len(pending) // (4 * document_workers)))
         results = scored_documents(command, remaining, input_file, rewritten, options, prepared, pool,
-                                   document_workers, chunk_size, len(pending))
-        if pending and not (operation == 'detect' and not batch_mode and document_workers > 1):
+                                   document_workers, chunk_size)
+        if pending:
             description = 'Scoring' if batch_mode else 'Processing'
             results = tqdm(results, total=len(pending), desc=description, unit='document', position=0)
         for index, (key, text, report, statistics) in enumerate(results, start=1):
