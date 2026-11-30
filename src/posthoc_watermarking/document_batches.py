@@ -476,17 +476,9 @@ def scored_documents(command, remaining, input_file, rewritten, options, prepare
         try:
             result = process_document(command, key, text, input_file, rewritten, options, prepared.get(key))
         except KeyboardInterrupt:
-            # Preserve completed results in order without waiting for workers
-            # that were still scoring when the interrupt arrived.
-            while queued and (queued[0][1] is None or queued[0][1].ready()):
+            # Preserve the next completed result without waiting for scoring workers.
+            if queued and (queued[0][1] is None or queued[0][1].ready()):
                 yield from resolve()
-            if not queued:
-                for saved_key, saved_text, report, statistics in chunk:
-                    if callable(statistics):
-                        break
-                    if command.name == 'detect':
-                        statistics = complete_detection_statistics(statistics, options)
-                    yield saved_key, saved_text, report, statistics
             raise
         except Exception as exc:
             # Commit earlier documents before reporting a preparation failure.
