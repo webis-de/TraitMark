@@ -22,6 +22,7 @@ import os
 import sqlite3
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext, redirect_stdout
 from functools import wraps
 from inspect import signature
@@ -446,11 +447,48 @@ def score_chunk(jobs):
     return results
 
 
-def scored_documents(command, remaining, input_file, rewritten, options, prepared, pool, workers, chunk_size):
+def detect_document_thread(command, key, text, options, pool):
+    """Prepare and score a document independently of other collection workers."""
+
+    with TemporaryDirectory(prefix='watermark-detect-') as temporary:
+        input_file = Path(temporary) / 'input.txt'
+        input_file.write_text(text, newline='')
+        kwargs = {**options, 'input_file': input_file, 'yes': True, 'cancel': False,
+                  'output_file': None, 'render': False, 'show_progress': False,
+                  'many_mode': True, 'n_jobs': 1}
+        result = command.callback(**kwargs)
+        if callable(result):
+            result = pool.apply_async(score_chunk, ([result],)).get()[0]
+            if isinstance(result, Exception):
+                raise result
+        return result
+
+
+def scored_documents(command, remaining, input_file, rewritten, options, prepared, pool, workers, chunk_size,
+                     total=None):
     """Prepare documents and yield their scores in input order."""
 
     queued = deque()
     chunk = []
+
+    if command.name == 'detect' and not options.get('batch', False) and workers > 1:
+        executor = ThreadPoolExecutor(max_workers=workers)
+
+        try:
+            with tqdm(total=total, desc='Processing', unit='document', position=0) as progress:
+                for _, (key, text) in remaining:
+                    future = executor.submit(detect_document_thread, command, key, text, options, pool)
+                    future.add_done_callback(lambda _: progress.update())
+                    queued.append((key, text, future))
+                for key, text, future in queued:
+                    try:
+                        statistics = future.result()
+                    except click.ClickException as exc:
+                        raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
+                    yield key, text, '', complete_detection_statistics(statistics, options)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+        return
 
     def submit():
         jobs = [score if callable(score) else None for _, _, _, score in chunk]
@@ -540,8 +578,8 @@ def process_pending(db, command, documents, done, output, directory, options):
             # Amortize IPC for cheaper scores while leaving enough chunks to balance the workers.
             chunk_size = max(1, min(16, len(pending) // (4 * document_workers)))
         results = scored_documents(command, remaining, input_file, rewritten, options, prepared, pool,
-                                   document_workers if pool is not None else 0, chunk_size)
-        if pending:
+                                   document_workers, chunk_size, len(pending))
+        if pending and not (operation == 'detect' and not batch_mode and document_workers > 1):
             description = 'Scoring' if batch_mode else 'Processing'
             results = tqdm(results, total=len(pending), desc=description, unit='document', position=0)
         for index, (key, text, report, statistics) in enumerate(results, start=1):
