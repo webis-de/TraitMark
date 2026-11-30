@@ -17,6 +17,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from itertools import batched, chain
 from pathlib import Path
 
@@ -92,7 +93,7 @@ def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
 
 def embed_vectors(
         client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, batch: bool = False,
-        progress: bool = True, many_mode: bool = False,
+        progress: bool = True, many_mode: bool = False, n_jobs: int = 1,
         _skip_cache: bool = False,
 ) -> list[Vector | None]:
     """Embed texts and normalize their vectors."""
@@ -117,7 +118,7 @@ def embed_vectors(
             if missing:
                 # Release the database lock during network requests.
                 vectors = embed_vectors(client, list(missing.values()), model, dimensions, batch=batch,
-                                        progress=progress, many_mode=many_mode, _skip_cache=True)
+                                        progress=progress, many_mode=many_mode, n_jobs=n_jobs, _skip_cache=True)
                 for digest, vector in zip(missing, vectors, strict=True):
                     found[digest] = vector
                     if vector is not None:
@@ -135,7 +136,7 @@ def embed_vectors(
             {'model': model, 'input': inputs, 'dimensions': dimensions, 'encoding_format': 'float'},
             input_count=len(inputs),
         )
-        for index, inputs in enumerate(batched(texts, EMBEDDING_BATCH_SIZE), start=1)
+        for index, inputs in enumerate(batched(texts, 8 if n_jobs > 1 and not batch else EMBEDDING_BATCH_SIZE), start=1)
     )
 
     def parse_embeddings(body: dict, input_count: int) -> list[Vector | None]:
@@ -193,10 +194,34 @@ def embed_vectors(
         vectors = []
 
         def embed_requests(progress_bar=None):
-            for request in requests:
-                vectors.extend(immediate(request))
-                if progress_bar is not None:
-                    progress_bar.update(request.input_count)
+            if n_jobs <= 1:
+                for request in requests:
+                    vectors.extend(immediate(request))
+                    if progress_bar is not None:
+                        progress_bar.update(request.input_count)
+                return
+            pending = {}
+            ordered = {}
+            iterator = iter(enumerate(requests))
+            executor = ThreadPoolExecutor(max_workers=n_jobs)
+            try:
+                for index, request in iterator:
+                    pending[executor.submit(immediate, request)] = (index, request.input_count)
+                    if len(pending) >= n_jobs:
+                        future = next(as_completed(pending))
+                        completed, count = pending.pop(future)
+                        ordered[completed] = future.result()
+                        if progress_bar is not None:
+                            progress_bar.update(count)
+                for future in as_completed(pending):
+                    completed, count = pending[future]
+                    ordered[completed] = future.result()
+                    if progress_bar is not None:
+                        progress_bar.update(count)
+            finally:
+                executor.shutdown(wait=False, cancel_futures=True)
+            for index in range(len(ordered)):
+                vectors.extend(ordered[index])
 
         if progress:
             with tqdm(total=len(texts), desc='Embedding', unit='text',
