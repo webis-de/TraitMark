@@ -16,6 +16,9 @@ import math
 from statistics import fmean, stdev
 from typing import NamedTuple
 
+import numpy as np
+
+from .numba_kernels import fourier_sign_hits
 from .seeding import seeding_metadata
 from .scoring import Vector
 
@@ -32,6 +35,21 @@ def random_key_p_value(hits: int, resamples: int) -> float:
     """Calculate a plus-one random-key Monte Carlo p-value."""
 
     return (1 + hits) / (1 + resamples)
+
+
+def fourier_sign_flip_hits(coordinate_contributions, resamples, one_sided=False):
+    """Count null scores at least as extreme as the observed Fourier score."""
+
+    contributions = np.asarray(coordinate_contributions, dtype=np.float64).ravel()
+    rng = np.random.default_rng()
+    packed_width = (len(contributions) + 7) // 8
+    block_size = max(1, (1 << 20) // max(1, packed_width))
+    hits = 0
+    for offset in range(0, resamples, block_size):
+        count = min(block_size, resamples - offset)
+        packed_signs = rng.integers(0, 256, size=(count, packed_width), dtype=np.uint8)
+        hits += fourier_sign_hits(contributions, packed_signs, one_sided)
+    return hits
 
 
 def detection_statistics(scores: list[float], null_sd: float, scoring: str, seed: int, alpha: float,
@@ -113,7 +131,12 @@ def render_detection(statistics: dict) -> str:
             calibration = 'weighted random-key calibration'
         z_label = 'Z-score of selected alignment' if aligned else 'Z-score'
         if statistics.get('fourier_resamples'):
-            lines.append(f'Random comparison keys = {statistics["fourier_resamples"]}')
+            if statistics.get('fourier_mc_method') == 'sign':
+                calibration = 'Fourier sign calibration'
+                lines.append(f'Random sign patterns = {statistics["fourier_resamples"]}')
+            else:
+                calibration = 'Fourier key calibration'
+                lines.append(f'Random comparison keys = {statistics["fourier_resamples"]}')
             z_label = 'Approximate Z-score'
         lines.extend([
             f'{z_label} = {statistics['z_score']:+.6f}' if statistics['z_score'] is not None else f'{z_label} = unavailable',

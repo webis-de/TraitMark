@@ -26,9 +26,10 @@ from openai import OpenAI, OpenAIError
 from .alignment import DEFAULT_ALIGNMENT_DRIFT, detect_aligned
 from .batch_tracking import cancel_current_batches
 from .bertscore import bertscore, bertscore_many
-from .detection import PreparedDetection, detection_statistics, random_key_p_value, render_detection
+from .detection import PreparedDetection, detection_statistics, fourier_sign_flip_hits, random_key_p_value, \
+    render_detection
 from .document_batches import checkpointed, confirm_overwrite, register_many_commands, validate_alignment, \
-    validate_pairing, report_detection_summary
+    validate_fourier_mc, validate_pairing, report_detection_summary
 from .paraphrasing import generate_paraphrases
 from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, describe_api_error, embed_vectors, \
     read_api_key
@@ -375,7 +376,9 @@ def embed(
 @click.option('--alignment-resamples', type=click.IntRange(min=1), default=999, show_default=True,
               help='Number of comparison keys with --align.')
 @click.option('--fourier-resamples', type=click.IntRange(min=1), default=1, show_default=True,
-              help='Random Fourier comparison keys; 1 uses the normal approximation.')
+              help='Fourier Monte Carlo draws. Set to 1 for the normal approximation.')
+@click.option('--fourier-mc-method', type=click.Choice(['key', 'sign']), default='key',
+              show_default=True, help='How to draw Fourier Monte Carlo comparison scores.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), show_default=True,
               default=len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1),
               help='Worker processes for detection and maximum simultaneous embedding requests.')
@@ -409,6 +412,7 @@ def detect(
         alignment_drift: int,
         alignment_resamples: int,
         fourier_resamples: int,
+        fourier_mc_method: str,
         n_jobs: int,
         batch: bool,
         cancel: bool,
@@ -429,6 +433,7 @@ def detect(
 
     validate_pairing(scoring, seeding, pairing)
     validate_alignment(align, scoring, seeding)
+    validate_fourier_mc(scoring, seeding, fourier_resamples, fourier_mc_method)
     if scoring in ('ordinary', 'contrastive') and seeding == 'fourier' and dimensions < 2:
         raise click.BadParameter('Fourier seeding requires at least two dimensions.', param_hint='--dimensions')
     if not isinstance(prepared, PreparedDetection):
@@ -469,6 +474,8 @@ def detect(
         statistics.update(seeding_metadata(
             seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
         ))
+        if fourier_resamples > 1 and seeding == 'fourier' and scoring in ('ordinary', 'contrastive'):
+            statistics.update(fourier_resamples=fourier_resamples, fourier_mc_method=fourier_mc_method)
         output_report(render_detection(statistics))
         return statistics
 
@@ -506,6 +513,7 @@ def detect(
                     lsh_margin=lsh_margin,
                     fourier_bandwidth=fourier_bandwidth,
                     fourier_resamples=fourier_resamples,
+                    fourier_mc_method=fourier_mc_method,
                     semstamp_bits=semstamp_bits,
                     semstamp_margin=semstamp_margin,
                     sentence_count=sentence_count)
@@ -521,7 +529,7 @@ def detect(
 def score_detection(vectors, *, scoring, pairing, dimensions, language, embedding_model, seed, alpha, one_sided,
                     unpaired, align, alignment_edits, alignment_drift, alignment_resamples, seeding,
                     lsh_bits, lsh_margin, fourier_bandwidth, semstamp_bits, semstamp_margin, sentence_count,
-                    n_jobs=1, fourier_resamples=1):
+                    n_jobs=1, fourier_resamples=1, fourier_mc_method='key'):
     """Score prepared detection embeddings without API calls or report writes."""
 
     if align:
@@ -539,6 +547,7 @@ def score_detection(vectors, *, scoring, pairing, dimensions, language, embeddin
                           semstamp_bits=semstamp_bits, semstamp_margin=semstamp_margin)
         return statistics
 
+    coordinate_contributions = None
     if scoring == 'semfield':
         scores, null_sd = semfield_scores(vectors, semfield_key_vector(seed, dimensions))
     elif seeding == 'lsh':
@@ -546,7 +555,11 @@ def score_detection(vectors, *, scoring, pairing, dimensions, language, embeddin
         scores, null_sd = seeder.score(vectors, scoring)
     elif seeding == 'fourier':
         seeder = FourierSeeding(seed, dimensions, fourier_bandwidth)
-        scores, null_sd = seeder.score(vectors, scoring)
+        if fourier_mc_method == 'sign' and fourier_resamples > 1:
+            coordinate_contributions = [[0.] * dimensions, [0.] * dimensions]
+            scores, null_sd = seeder.score(vectors, scoring, coordinate_contributions)
+        else:
+            scores, null_sd = seeder.score(vectors, scoring)
     else:
         rng = random.Random(seed)
         key_vectors = (random_key_vector(rng, dimensions) for _ in range(sentence_count))
@@ -559,8 +572,12 @@ def score_detection(vectors, *, scoring, pairing, dimensions, language, embeddin
     statistics = detection_statistics(scores, null_sd, scoring, seed, alpha, unpaired, one_sided=one_sided)
     if seeding == 'fourier' and scoring in ('ordinary', 'contrastive') and fourier_resamples > 1:
         statistics['fourier_resamples'] = fourier_resamples
+        statistics['fourier_mc_method'] = fourier_mc_method
         if scores:
-            hits = seeder.comparison_hits(vectors, scoring, math.fsum(scores), fourier_resamples, one_sided)
+            if coordinate_contributions is not None:
+                hits = fourier_sign_flip_hits(coordinate_contributions, fourier_resamples, one_sided)
+            else:
+                hits = seeder.comparison_hits(vectors, scoring, math.fsum(scores), fourier_resamples, one_sided)
             statistics['p_value'] = random_key_p_value(hits, fourier_resamples)
             statistics['rejected'] = statistics['p_value'] <= alpha
     statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
