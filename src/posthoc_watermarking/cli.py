@@ -488,12 +488,27 @@ def detect(
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
 
-    settings = dict(scoring=scoring, pairing=pairing, dimensions=dimensions, language=language,
-                    embedding_model=embedding_model, seed=seed, alpha=alpha, one_sided=one_sided,
-                    unpaired=unpaired, align=align, alignment_edits=alignment_edits, alignment_drift=alignment_drift,
-                    alignment_resamples=alignment_resamples, seeding=seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin,
-                    fourier_bandwidth=fourier_bandwidth, fourier_resamples=fourier_resamples,
-                    semstamp_bits=semstamp_bits, semstamp_margin=semstamp_margin, sentence_count=sentence_count)
+    settings = dict(scoring=scoring,
+                    pairing=pairing,
+                    dimensions=dimensions,
+                    language=language,
+                    embedding_model=embedding_model,
+                    seed=seed,
+                    alpha=alpha,
+                    one_sided=one_sided,
+                    unpaired=unpaired,
+                    align=align,
+                    alignment_edits=alignment_edits,
+                    alignment_drift=alignment_drift,
+                    alignment_resamples=alignment_resamples,
+                    seeding=seeding,
+                    lsh_bits=lsh_bits,
+                    lsh_margin=lsh_margin,
+                    fourier_bandwidth=fourier_bandwidth,
+                    fourier_resamples=fourier_resamples,
+                    semstamp_bits=semstamp_bits,
+                    semstamp_margin=semstamp_margin,
+                    sentence_count=sentence_count)
     if defer_scoring:
         return partial(score_detection, vectors, **settings)
 
@@ -580,6 +595,7 @@ def summary(input_file: Path) -> None:
                 try:
                     count = int(row['count'])
                     alpha = float(row['alpha'])
+
                     def boolean(value):
                         if value.lower() not in ('true', 'false'):
                             raise ValueError('expected True or False')
@@ -590,8 +606,9 @@ def summary(input_file: Path) -> None:
                         raise ValueError('mixed scoring, alpha, test direction or score units')
 
                     settings = current
-                    item = {'count': count, 'score_unit': current[3] or
-                            ('sentence' if current[0] in ('ordinary', 'semfield') else 'pair')}
+                    item = {'count': count,
+                            'score_unit': current[3] or (
+                                'sentence' if current[0] in ('ordinary', 'semfield') else 'pair')}
 
                     for field in ('mean_score', 'z_score', 'p_value'):
                         value = row[field]
