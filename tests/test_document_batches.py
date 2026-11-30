@@ -1,6 +1,7 @@
 import json
 import csv
 import sqlite3
+import threading
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
@@ -12,6 +13,7 @@ from click.testing import CliRunner
 
 from posthoc_watermarking.cli import detect, embed, main
 from posthoc_watermarking.detection import detection_statistics, render_detection
+from posthoc_watermarking.document_batches import scored_documents
 
 
 def detection_result():
@@ -28,6 +30,33 @@ def embedding_result():
 
 
 class DocumentBatchTests(unittest.TestCase):
+    def test_parallel_detection_keeps_workers_busy_behind_slow_first_document(self):
+        release = threading.Event()
+        third_started = threading.Event()
+        output = []
+
+        def run_document(command, key, text, options, pool):
+            if key == 'first':
+                release.wait(5)
+            if key == 'third':
+                third_started.set()
+            return detection_result()
+
+        documents = list(enumerate([('first', 'a'), ('second', 'b'), ('third', 'c')]))
+        with patch('posthoc_watermarking.document_batches.detect_document_thread', side_effect=run_document), \
+                patch('posthoc_watermarking.document_batches.complete_detection_statistics', side_effect=lambda s, _: s):
+            results = scored_documents(detect, documents, None, None, {'batch': False}, {}, None, 2, 1, 3)
+            thread = threading.Thread(target=lambda: output.extend(results))
+            thread.start()
+            try:
+                self.assertTrue(third_started.wait(3), 'A finished worker was not given another document')
+                self.assertEqual(output, [])
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual([item[0] for item in output], ['first', 'second', 'third'])
+
     def setUp(self):
         """Set up the test fixture."""
 
@@ -964,7 +993,7 @@ class DocumentBatchTests(unittest.TestCase):
                             return detection_result() if operation == 'detect' else embedding_result()
 
                         with patch.object(command, 'callback', first_run):
-                            self.assertNotEqual(self.invoke(operation + '-many', source, output).exit_code, 0)
+                            self.assertNotEqual(self.invoke(operation + '-many', source, output, '-j', '1').exit_code, 0)
 
                         processed = []
 
@@ -977,7 +1006,7 @@ class DocumentBatchTests(unittest.TestCase):
                             return detection_result() if operation == 'detect' else embedding_result()
 
                         with patch.object(command, 'callback', side_effect=complete):
-                            result = self.invoke(operation + '-many', source, output, input=reply)
+                            result = self.invoke(operation + '-many', source, output, '-j', '1', input=reply)
                         self.assertEqual(result.exit_code, 0, result.output)
                         self.assertEqual(processed, expected)
                         self.assertEqual(result.output.count('Resume interrupted batch?'), 1)
