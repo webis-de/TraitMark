@@ -247,7 +247,7 @@ def checkpoint_signature(operation, source, output, options, documents):
 
     settings = {key: value for key, value in options.items()
                 if key not in {
-                    'api_key_file', 'api_key_embed_file', 'n_jobs', 'batch', 'cancel', 'no_cache', 'no_report'}}
+                    'api_key_file', 'api_key_embed_file', 'n_jobs', 'embedding_batch_size', 'batch', 'cancel', 'no_cache', 'no_report'}}
     if settings.get('endpoint_embed') is None:
         settings.pop('endpoint_embed', None)
     if settings.get('scoring') == 'semstamp':
