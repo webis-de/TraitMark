@@ -92,6 +92,8 @@ def text_options(command):
         click.option('--no-cache', is_flag=True, help='Disable the shared embedding cache.'),
         click.option('-e', '--embedding-model', default=DEFAULT_EMBEDDING_MODEL, show_default=True,
                      help='Embedding model that supports the dimensions parameter.'),
+        click.option('--embedding-batch-size', type=click.IntRange(min=1), default=8, show_default=True,
+                     help='Maximum texts per immediate embedding request.'),
         click.option('-d', '--dimensions', type=click.IntRange(min=1), default=128, show_default=True,
                      help='Dimension of the embeddings and random key vectors.'),
         click.option('--lsh-bits', type=click.IntRange(1, 64), default=2, show_default=True,
@@ -137,7 +139,7 @@ def main() -> None:
 def load_candidates(
         client, text, spans, sentences, *, paraphrase_model, embedding_model, candidates,
         max_candidate_sets, n_jobs, thinking_effort, dimensions, language, seed, batch,
-        seeding, lsh_bits, lsh_margin, progress=True, many_mode=False, embedding_client=None,
+        seeding, lsh_bits, lsh_margin, progress=True, many_mode=False, embedding_client=None, embedding_batch_size=8,
 ):
     """Generate and embed candidates for each sentence."""
 
@@ -154,7 +156,7 @@ def load_candidates(
     if embedding_client is None:
         embedding_client = client
     vectors = embed_vectors(embedding_client, texts, embedding_model, dimensions, batch=batch, progress=progress,
-                            many_mode=many_mode, n_jobs=n_jobs)
+                            many_mode=many_mode, n_jobs=n_jobs, embedding_batch_size=embedding_batch_size)
     rng = random.Random(seed)
     key_vectors = ((0.,) * dimensions if seeding != 'positional' else random_key_vector(rng, dimensions)
                    for _ in sentences)
@@ -169,7 +171,7 @@ def load_candidates(
             thinking_effort=thinking_effort,
             progress=progress,
             many_mode=many_mode,
-            embedding_client=embedding_client,
+            embedding_client=embedding_client, embedding_batch_size=embedding_batch_size,
             hasher=SemanticLSH(seed, dimensions, lsh_bits, lsh_margin) if seeding == 'lsh' else None,
         )
     return embedded, paraphrases
@@ -206,6 +208,7 @@ def embed(
         api_key_embed_file: Path | None,
         no_cache: bool,
         embedding_model: str,
+        embedding_batch_size: int,
         dimensions: int,
         lsh_bits: int,
         lsh_margin: float,
@@ -276,7 +279,7 @@ def embed(
                 embedded, paraphrases = load_candidates(
                     client, text, spans, sentences,
                     paraphrase_model=paraphrase_model,
-                    embedding_model=embedding_model,
+                    embedding_model=embedding_model, embedding_batch_size=embedding_batch_size,
                     candidates=candidates,
                     max_candidate_sets=1 if scoring == 'semstamp' else max_candidate_sets,
                     n_jobs=n_jobs,
@@ -302,7 +305,7 @@ def embed(
                             batch=batch, n_jobs=n_jobs, thinking_effort=thinking_effort,
                             progress=show_progress,
                             many_mode=many_mode,
-                            embedding_client=embedding_client,
+                            embedding_client=embedding_client, embedding_batch_size=embedding_batch_size,
                         )
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
@@ -392,6 +395,7 @@ def detect(
         api_key_embed_file: Path | None,
         no_cache: bool,
         embedding_model: str,
+        embedding_batch_size: int,
         dimensions: int,
         lsh_bits: int,
         lsh_margin: float,
@@ -480,7 +484,7 @@ def detect(
                     client._embedding_cache_enabled = not no_cache
                 vectors = embed_vectors(client, sentences, embedding_model, dimensions, batch=batch,
                                         progress=render if show_progress is None else show_progress,
-                                        many_mode=many_mode, n_jobs=n_jobs)
+                                        many_mode=many_mode, n_jobs=n_jobs, embedding_batch_size=embedding_batch_size)
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
 

@@ -269,7 +269,7 @@ def choose_seeded_rewrites(
 
 def add_candidate_set(client, originals, pending, paraphrases, embedded, *, candidates,
                       paraphrase_model, embedding_model, dimensions, batch, n_jobs, thinking_effort,
-                      progress=True, many_mode=False, embedding_client=None,
+                      progress=True, many_mode=False, embedding_client=None, embedding_batch_size=8,
                       generate=generate_paraphrases, embed=embed_vectors):
     """Request and embed new, distinct paraphrases for selected sentences."""
 
@@ -290,7 +290,7 @@ def add_candidate_set(client, originals, pending, paraphrases, embedded, *, cand
     vectors = embed(client if embedding_client is None else embedding_client,
                     [candidate for _, candidate in additions], embedding_model,
                     dimensions, batch=batch, progress=progress,
-                    many_mode=many_mode, n_jobs=n_jobs)
+                    many_mode=many_mode, n_jobs=n_jobs, embedding_batch_size=embedding_batch_size)
     for (index, candidate), vector in zip(additions, vectors, strict=True):
         if vector is not None:
             paraphrases[index].append(candidate)
@@ -300,7 +300,7 @@ def add_candidate_set(client, originals, pending, paraphrases, embedded, *, cand
 def replenish_candidates(
         client, text, spans, paraphrases, embedded, *, candidates, max_candidate_sets,
         paraphrase_model, embedding_model, dimensions, language, batch, n_jobs, thinking_effort,
-        hasher=None, progress=True, many_mode=False, embedding_client=None,
+        hasher=None, progress=True, many_mode=False, embedding_client=None, embedding_batch_size=8,
 ):
     '''Top up only deficient pools, retaining distinct candidates across sets.'''
 
@@ -343,7 +343,7 @@ def replenish_candidates(
                           paraphrase_model=paraphrase_model, embedding_model=embedding_model,
                           dimensions=dimensions, batch=batch, n_jobs=n_jobs,
                           thinking_effort=thinking_effort, progress=progress,
-                          many_mode=many_mode, embedding_client=embedding_client,
+                          many_mode=many_mode, embedding_client=embedding_client, embedding_batch_size=embedding_batch_size,
                           generate=generate_paraphrases, embed=embed_vectors)
 
 

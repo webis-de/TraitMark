@@ -94,9 +94,13 @@ def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
 def embed_vectors(
         client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, batch: bool = False,
         progress: bool = True, many_mode: bool = False, n_jobs: int = 1,
+        embedding_batch_size: int = EMBEDDING_BATCH_SIZE,
         _skip_cache: bool = False,
 ) -> list[Vector | None]:
     """Embed texts and normalize their vectors."""
+
+    if embedding_batch_size < 1:
+        raise ValueError('Embedding batch size must be positive.')
 
     if not _skip_cache and getattr(client, '_embedding_cache_enabled', False) is True:
         endpoint = str(client.base_url).rstrip('/')
@@ -118,7 +122,7 @@ def embed_vectors(
             if missing:
                 # Release the database lock during network requests.
                 vectors = embed_vectors(client, list(missing.values()), model, dimensions, batch=batch,
-                                        progress=progress, many_mode=many_mode, n_jobs=n_jobs, _skip_cache=True)
+                                        progress=progress, many_mode=many_mode, n_jobs=n_jobs, embedding_batch_size=embedding_batch_size, _skip_cache=True)
                 for digest, vector in zip(missing, vectors, strict=True):
                     found[digest] = vector
                     if vector is not None:
@@ -136,7 +140,7 @@ def embed_vectors(
             {'model': model, 'input': inputs, 'dimensions': dimensions, 'encoding_format': 'float'},
             input_count=len(inputs),
         )
-        for index, inputs in enumerate(batched(texts, 8 if n_jobs > 1 and not batch else EMBEDDING_BATCH_SIZE), start=1)
+        for index, inputs in enumerate(batched(texts, embedding_batch_size if not batch else EMBEDDING_BATCH_SIZE), start=1)
     )
 
     def parse_embeddings(body: dict, input_count: int) -> list[Vector | None]:
