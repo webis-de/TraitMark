@@ -1024,10 +1024,14 @@ class DocumentBatchTests(unittest.TestCase):
                                 output_file.write_text('Rewritten ' + processed[-1])
                             return detection_result() if operation == 'detect' else embedding_result()
 
-                        with patch.object(command, 'callback', side_effect=complete):
+                        with patch.object(command, 'callback', side_effect=complete), \
+                                patch('posthoc_watermarking.document_batches.tqdm',
+                                      side_effect=lambda items, **kwargs: items) as progress:
                             result = self.invoke(operation + '-many', source, output, '-j', '1', input=reply)
                         self.assertEqual(result.exit_code, 0, result.output)
                         self.assertEqual(processed, expected)
+                        self.assertEqual(progress.call_args.kwargs['total'], 2)
+                        self.assertEqual(progress.call_args.kwargs['initial'], 2 - len(expected))
                         self.assertEqual(result.output.count('Resume interrupted batch?'), 1)
                         self.assertNotIn('Overwrite', result.output)
 

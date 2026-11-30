@@ -580,7 +580,8 @@ def process_pending(db, command, documents, done, output, directory, options):
                                    document_workers, chunk_size)
         if pending:
             description = 'Scoring' if batch_mode else 'Processing'
-            results = tqdm(results, total=len(pending), desc=description, unit='document', position=0)
+            results = tqdm(results, total=len(documents), initial=len(documents) - len(pending),
+                           desc=description, unit='document', position=0)
         for index, (key, text, report, statistics) in enumerate(results, start=1):
             token = json.dumps(key)
 
