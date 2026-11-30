@@ -1,5 +1,6 @@
 import json
 import csv
+import os
 import sqlite3
 import threading
 import unittest
@@ -30,6 +31,24 @@ def embedding_result():
 
 
 class DocumentBatchTests(unittest.TestCase):
+    def test_collection_summary_uses_resolved_relative_paths(self):
+        source = self.write_jsonl([{'id': 'one', 'text': 'First.'}])
+        output = self.root / 'subdir' / '..' / 'output.jsonl'
+        (self.root / 'subdir').mkdir()
+
+        def rewrite(input_file, output_file, **options):
+            output_file.write_text(input_file.read_text())
+            return embedding_result()
+
+        with patch.object(embed, 'callback', side_effect=rewrite):
+            result = self.invoke('embed-many', source, output, '-j', '1')
+        self.assertEqual(result.exit_code, 0, result.output)
+        resolved = output.resolve()
+        self.assertIn(f'Output: {os.path.relpath(resolved)}', result.output)
+        self.assertIn(f'Detection report: {os.path.relpath(resolved.with_suffix(".csv"))}', result.output)
+        self.assertIn(f'Checkpoint: {os.path.relpath(resolved.with_name(".~output.jsonl.embed-batch.sqlite3"))}',
+                      result.output)
+
     def test_parallel_detection_keeps_workers_busy_behind_slow_first_document(self):
         release = threading.Event()
         third_started = threading.Event()

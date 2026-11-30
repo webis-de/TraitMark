@@ -729,7 +729,8 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
                 db.execute('PRAGMA journal_mode=WAL').fetchone()
                 db.execute('PRAGMA synchronous=FULL')
             done = restore_exports(db, documents, output, directory, operation)
-            click.echo(f'{len(done)}/{len(documents)} documents already completed. Checkpoint: {state}', err=True)
+            click.echo(f'{len(done)}/{len(documents)} documents already completed. '
+                       f'Checkpoint: {os.path.relpath(state)}', err=True)
             try:
                 process_pending(db, command, documents, done, output, directory, options)
                 if db.in_transaction:
@@ -741,7 +742,7 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
             summarize_collection(db, operation, options)
             if report_output is not None:
                 export_embedding_detection(db, documents, report_output, options)
-                click.echo(f'Detection report: {report_output}', err=True)
+                click.echo(f'Detection report: {os.path.relpath(report_output)}', err=True)
         if operation == 'detect' and not directory:
             # The checkpoint can rebuild a partial CSV. Sync the completed file
             # and its directory entry before discarding that recovery data.
@@ -753,7 +754,7 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
             finally:
                 os.close(directory_fd)
         remove_checkpoint(state)
-    click.echo(f'Completed {len(documents)} documents. Output: {output}', err=True)
+    click.echo(f'Completed {len(documents)} documents. Output: {os.path.relpath(output)}', err=True)
 
 
 def register_many_commands(group: click.Group, embed: click.Command, detect: click.Command) -> None:
