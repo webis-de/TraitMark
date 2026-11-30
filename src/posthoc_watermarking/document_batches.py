@@ -421,6 +421,8 @@ def process_document(command, key, text, input_file, rewritten, options, prepare
     if prepared is not None:
         kwargs['prepared'] = prepared
     if command.name == 'detect':
+        if not options.get('batch', False):
+            kwargs.update(show_progress=True, many_mode=True)
         statistics = command.callback(**kwargs, output_file=None, render=False)
         return text, '', statistics
 
@@ -498,6 +500,8 @@ def scored_documents(command, remaining, input_file, rewritten, options, prepare
         chunk.append((key, *result))
         if len(chunk) == chunk_size:
             submit()
+            while queued and queued[0][1] is not None and queued[0][1].ready():
+                yield from resolve()
             if len(queued) >= max(1, 2 * workers):
                 yield from resolve()
     if chunk:
@@ -540,7 +544,7 @@ def process_pending(db, command, documents, done, output, directory, options):
         remaining = ((index, document) for index, document in enumerate(documents, start=1)
                      if json.dumps(document[0]) not in done)
         chunk_size = 1
-        if pool is not None and not options.get('align') and options.get('fourier_resamples', 1) <= 1:
+        if batch_mode and pool is not None and not options.get('align') and options.get('fourier_resamples', 1) <= 1:
             # Amortize IPC for cheaper scores while leaving enough chunks to balance the workers.
             chunk_size = max(1, min(16, len(pending) // (4 * document_workers)))
         results = scored_documents(command, remaining, input_file, rewritten, options, prepared, pool,

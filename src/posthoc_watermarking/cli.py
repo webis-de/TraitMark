@@ -377,7 +377,7 @@ def embed(
               default=len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1),
               help='Worker processes for detect-many or threads for single-document alignment calibration.')
 @run_options
-@partial(checkpointed, prepared=None, render=True, defer_scoring=False)
+@partial(checkpointed, prepared=None, render=True, defer_scoring=False, show_progress=None, many_mode=False)
 def detect(
         input_file: Path,
         scoring: str,
@@ -412,6 +412,8 @@ def detect(
         prepared: PreparedDetection | list[Vector | None] | None,
         render: bool,
         defer_scoring: bool,
+        show_progress: bool | None,
+        many_mode: bool,
 ) -> dict | partial[dict] | None:
     '''Measure watermark alignment in INPUT_FILE.'''
 
@@ -476,7 +478,9 @@ def detect(
             with api_client(api_key, endpoint_embed or endpoint) as client:
                 if isinstance(client, OpenAI):
                     client._embedding_cache_enabled = not no_cache
-                vectors = embed_vectors(client, sentences, embedding_model, dimensions, batch=batch, progress=render)
+                vectors = embed_vectors(client, sentences, embedding_model, dimensions, batch=batch,
+                                        progress=render if show_progress is None else show_progress,
+                                        many_mode=many_mode)
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
 
