@@ -154,7 +154,7 @@ def load_candidates(
     if embedding_client is None:
         embedding_client = client
     vectors = embed_vectors(embedding_client, texts, embedding_model, dimensions, batch=batch, progress=progress,
-                            many_mode=many_mode)
+                            many_mode=many_mode, n_jobs=n_jobs)
     rng = random.Random(seed)
     key_vectors = ((0.,) * dimensions if seeding != 'positional' else random_key_vector(rng, dimensions)
                    for _ in sentences)
@@ -189,7 +189,7 @@ def load_candidates(
 @click.option('-b', '--beams', type=click.IntRange(min=1), default=16, show_default=True,
               help='Candidate sequences retained during contrastive or semantic-seeded embedding.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
-              help='Maximum simultaneous immediate paraphrasing requests.')
+              help='Maximum simultaneous immediate paraphrasing or embedding requests.')
 @run_options
 @partial(checkpointed, prepared=None, show_progress=True, many_mode=False)
 def embed(
@@ -375,7 +375,7 @@ def embed(
               help='Random Fourier comparison keys; 1 uses the normal approximation.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), show_default=True,
               default=len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1),
-              help='Worker processes for detect-many or threads for single-document alignment calibration.')
+              help='Worker processes for detection and maximum simultaneous embedding requests.')
 @run_options
 @partial(checkpointed, prepared=None, render=True, defer_scoring=False, show_progress=None, many_mode=False)
 def detect(
@@ -480,7 +480,7 @@ def detect(
                     client._embedding_cache_enabled = not no_cache
                 vectors = embed_vectors(client, sentences, embedding_model, dimensions, batch=batch,
                                         progress=render if show_progress is None else show_progress,
-                                        many_mode=many_mode)
+                                        many_mode=many_mode, n_jobs=n_jobs)
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
 

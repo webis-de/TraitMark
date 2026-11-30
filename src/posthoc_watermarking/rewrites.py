@@ -290,7 +290,7 @@ def add_candidate_set(client, originals, pending, paraphrases, embedded, *, cand
     vectors = embed(client if embedding_client is None else embedding_client,
                     [candidate for _, candidate in additions], embedding_model,
                     dimensions, batch=batch, progress=progress,
-                    many_mode=many_mode)
+                    many_mode=many_mode, n_jobs=n_jobs)
     for (index, candidate), vector in zip(additions, vectors, strict=True):
         if vector is not None:
             paraphrases[index].append(candidate)
