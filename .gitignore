@@ -160,3 +160,6 @@ embedding-cache.sqlite*
 *.sqlite
 *.sqlite3-journal
 .~*
+
+# Data
+data/
