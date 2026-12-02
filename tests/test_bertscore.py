@@ -32,6 +32,42 @@ class Scorer:
 
 
 class BertScoreTests(unittest.TestCase):
+    def test_many_skips_unalignable_candidates(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            ref, good, bad = (root / name for name in ('ref.jsonl', 'good.jsonl', 'bad.jsonl'))
+            ref.write_text('{"id":"one","text":"original one"}\n')
+            good.write_text('{"id":"one","text":"rewritten one"}\n')
+            bad.write_text('{"id":"one","text":"First. Second."}\n')
+            with patch('posthoc_watermarking.bertscore.load_scorer', return_value=Scorer()):
+                result = CliRunner().invoke(main, ['bertscore-many', str(ref), str(good), str(bad)])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn('Skipped 1 document–candidate pairs', result.stderr)
+            row = next(csv.DictReader(result.stdout.splitlines()))
+            self.assertEqual(row['candidates'], '1')
+            self.assertAlmostEqual(float(row['f1']), .7)
+
+    def test_many_aggregates_matched_candidates(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            ref, first, second = (root / name for name in ('ref.jsonl', 'first.jsonl', 'second.jsonl'))
+            ref.write_text('{"id":"one","text":"original one"}\n{"id":"two","text":"original two"}\n')
+            first.write_text('{"id":"one","text":"rewritten one"}\n{"id":"two","text":"rewritten two"}\n')
+            second.write_text('{"id":"one","text":"rewritten two"}\n')
+            with patch('posthoc_watermarking.bertscore.load_scorer', return_value=Scorer()):
+                result = CliRunner().invoke(main, ['bertscore-many', str(ref), str(first), str(second)])
+            self.assertEqual(result.exit_code, 0, result.output)
+            rows = list(csv.DictReader(result.stdout.splitlines()))
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]['id'], 'one')
+            self.assertAlmostEqual(float(rows[0]['f1']), .65)
+            self.assertAlmostEqual(float(rows[0]['f1_stddev']), 2 ** .5 * .05)
+            self.assertEqual(rows[0]['candidates'], '2')
+            self.assertEqual(rows[1]['id'], 'two')
+            self.assertEqual(rows[1]['candidates'], '1')
+            self.assertAlmostEqual(float(rows[1]['f1']), .6)
+            self.assertEqual(rows[1]['f1_stddev'], '')
+
     def test_many_matches_ids_and_writes_csv(self):
         """Check that many matches ids and writes csv."""
 
@@ -43,7 +79,7 @@ class BertScoreTests(unittest.TestCase):
             candidate.write_text(''.join(json.dumps({'id': key, 'text': text}) + '\n' for key, text in
                                          [('one', 'rewritten one'), ('two', 'rewritten two')]))
             with patch('posthoc_watermarking.bertscore.load_scorer', return_value=Scorer()):
-                result = CliRunner().invoke(main, ['bertscore-many', str(reference), str(candidate), str(output)])
+                result = CliRunner().invoke(main, ['bertscore-many', str(reference), str(candidate), '-o', str(output)])
             self.assertEqual(result.exit_code, 0, result.output)
             with output.open() as stream:
                 rows = list(csv.DictReader(stream))
@@ -60,7 +96,7 @@ class BertScoreTests(unittest.TestCase):
             ref.write_text('{"id": 1, "text": "a"}\n')
             candidate.write_text('{"id": "1", "text": "b"}\n')
             with patch('posthoc_watermarking.bertscore.load_scorer') as loader:
-                result = CliRunner().invoke(main, ['bertscore-many', str(ref), str(candidate), str(root / 'out.csv')])
+                result = CliRunner().invoke(main, ['bertscore-many', str(ref), str(candidate), '-o', str(root / 'out.csv')])
             self.assertIn('no matching document IDs', result.output)
             loader.assert_not_called()
 
@@ -73,7 +109,7 @@ class BertScoreTests(unittest.TestCase):
             ref.write_text('{"id":"one","text":"original one"}\n{"id":"missing","text":""}\n')
             candidate.write_text('{"id":"extra","text":""}\n{"id":"one","text":"rewritten one"}\n')
             with patch('posthoc_watermarking.bertscore.load_scorer', return_value=Scorer()):
-                result = CliRunner().invoke(main, ['bertscore-many', str(ref), str(candidate), str(output)])
+                result = CliRunner().invoke(main, ['bertscore-many', str(ref), str(candidate), '-o', str(output)])
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertIn('Matched 1 documents. Skipped 1 reference and 1 candidate', result.output)
             with output.open() as stream:
@@ -103,7 +139,7 @@ class BertScoreTests(unittest.TestCase):
             ref.write_text('{"id":"one","text":"original one"}\n')
             candidate.write_text('{"id":"one","text":"rewritten one"}\n')
             with patch('posthoc_watermarking.bertscore.load_scorer', return_value=Scorer()):
-                result = CliRunner().invoke(main, ['bertscore-many', str(ref), str(candidate), '/dev/null'])
+                result = CliRunner().invoke(main, ['bertscore-many', str(ref), str(candidate), '-o', '/dev/null'])
             self.assertEqual(result.exit_code, 0, result.output)
 
     def test_sentence_average_and_batch_size(self):

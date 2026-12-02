@@ -13,9 +13,10 @@
 # limitations under the License.
 
 import csv
+from collections import Counter
 from itertools import batched
 from pathlib import Path
-from statistics import fmean
+from statistics import fmean, stdev
 
 import click
 import pysbd
@@ -87,43 +88,75 @@ def bertscore(reference, candidate, model, device, batch_size):
 
 @click.command('bertscore-many', context_settings={'help_option_names': ['-h', '--help']})
 @click.argument('reference', type=click.Path(exists=True, path_type=Path))
-@click.argument('candidate', type=click.Path(exists=True, path_type=Path))
-@click.argument('output', type=click.Path(dir_okay=False, path_type=Path))
+@click.argument('candidate', nargs=-1, required=True, type=click.Path(exists=True, path_type=Path))
+@click.option('-o', '--output', type=click.Path(dir_okay=False, path_type=Path))
 @click.option('-y', '--yes', is_flag=True, help='Overwrite the output without asking.')
 @score_options
 def bertscore_many(reference, candidate, output, yes, model, device, batch_size):
-    """Score matching documents from two JSONL files or directories to CSV."""
+    """Score reference IDs present in at least one CANDIDATE collection.
 
-    reference, candidate, output = reference.resolve(), candidate.resolve(), output.resolve()
-    if output in (reference, candidate) or any(path.is_dir() and output.is_relative_to(path)
-                                               for path in (reference, candidate)):
+    Multiple candidates produce mean and sample standard deviation per metric.
+    """
+
+    reference = reference.resolve()
+    candidates_paths = [path.resolve() for path in candidate]
+    output = output.resolve() if output is not None else None
+    inputs = [reference, *candidates_paths]
+    if output is not None and (output in inputs or any(path.is_dir() and output.is_relative_to(path)
+                                                        for path in inputs)):
         raise click.ClickException('Output must be separate from the input collections.')
     references = read_documents(reference)
-    candidates = read_documents(candidate)
     ref_by_id = {(type(key), key): text for key, text in references}
-    candidate_by_id = {(type(key), key): text for key, text in candidates}
-    matched = ref_by_id.keys() & candidate_by_id.keys()
+    collections = [read_documents(path) for path in candidates_paths]
+    candidate_maps = [{(type(key), key): text for key, text in collection} for collection in collections]
+    matched = set(ref_by_id).intersection(set().union(*candidate_maps))
     if not matched:
         raise click.ClickException('Input collections have no matching document IDs.')
+    skipped = sum(len(mapping.keys() - ref_by_id.keys()) for mapping in candidate_maps)
     click.echo(f'Matched {len(matched)} documents. Skipped {len(references) - len(matched)} reference '
-               f'and {len(candidates) - len(matched)} candidate documents.', err=True)
+               f'and {skipped} candidate documents.', err=True)
     documents = []
-    for key, text in references:
+    invalid_pairs = Counter()
+    for key, text in tqdm(references, desc='Aligning sentences', unit='document'):
         if (type(key), key) not in matched:
             continue
-        try:
-            pairs = sentence_pairs(text, candidate_by_id[(type(key), key)])
-        except click.ClickException as exc:
-            raise click.ClickException(f'Document {key}: {exc.format_message()}') from exc
-        documents.append((key, pairs))
-    if output.is_file():
+        pairs = []
+        for path, mapping in zip(candidates_paths, candidate_maps, strict=True):
+            if (type(key), key) not in mapping:
+                continue
+            try:
+                pairs.append(sentence_pairs(text, mapping[(type(key), key)]))
+            except click.ClickException:
+                invalid_pairs[path] += 1
+        if pairs:
+            documents.append((key, pairs))
+    if invalid_pairs:
+        click.echo(f'Skipped {sum(invalid_pairs.values())} document–candidate pairs with unalignable sentences; '
+                   f'{len(matched) - len(documents)} documents have no scorable candidates.', err=True)
+        for path, count in invalid_pairs.items():
+            click.echo(f'  {path.name}: {count} skipped', err=True)
+    if not documents:
+        raise click.ClickException('No matching documents have alignable sentences.')
+    if output is not None and output.is_file():
         confirm_overwrite(f'Overwrite {output}?', yes)
 
     scorer = load_scorer(model, device, batch_size)
-    with click.open_file(output.absolute(), 'w', atomic=not output.exists() or output.is_file()) as stream:
+    with click.open_file(output if output is not None else '-', 'w',
+                         atomic=output is not None and (not output.exists() or output.is_file())) as stream:
         writer = csv.writer(stream, lineterminator='\n')
-        writer.writerow(('id', 'sentences', 'precision', 'recall', 'f1'))
+        if len(candidate_maps) == 1:
+            writer.writerow(('id', 'sentences', 'precision', 'recall', 'f1'))
+        else:
+            writer.writerow(('id', 'sentences', 'candidates', 'precision', 'precision_stddev',
+                             'recall', 'recall_stddev', 'f1', 'f1_stddev'))
         with tqdm(total=len(documents), desc='BERTScore', unit='document') as progress:
-            for key, pairs in documents:
-                writer.writerow((key, len(pairs), *compare(scorer, pairs, batch_size)))
+            for key, pair_groups in documents:
+                scores = [compare(scorer, pairs, batch_size) for pairs in pair_groups]
+                if len(candidate_maps) == 1:
+                    writer.writerow((key, len(pair_groups[0]), *scores[0]))
+                else:
+                    columns = zip(*scores, strict=True)
+                    statistics = [value for column in columns
+                                  for value in (fmean(column), stdev(column) if len(column) > 1 else '')]
+                    writer.writerow((key, len(pair_groups[0]), len(scores), *statistics))
                 progress.update(1)
