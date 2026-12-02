@@ -32,6 +32,21 @@ class Scorer:
 
 
 class BertScoreTests(unittest.TestCase):
+    def test_whole_text_scores_different_sentence_counts(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            ref, candidate = root / 'ref.jsonl', root / 'candidate.jsonl'
+            ref.write_text('{"id":"one","text":"First. Second."}\n')
+            candidate.write_text('{"id":"one","text":"Changed."}\n')
+            with patch('posthoc_watermarking.bertscore.load_scorer', return_value=Scorer()), \
+                    patch('posthoc_watermarking.bertscore.compare', return_value=(.1, .2, .3)) as compare:
+                result = CliRunner().invoke(main, ['bertscore-many', str(ref), str(candidate), '--whole-text'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            compare.assert_called_once_with(unittest.mock.ANY, [('First. Second.', 'Changed.')], 8)
+            row = next(csv.DictReader(result.stdout.splitlines()))
+            self.assertEqual(row['text_pairs'], '1')
+            self.assertEqual(float(row['f1']), .3)
+
     def test_many_skips_unalignable_candidates(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
