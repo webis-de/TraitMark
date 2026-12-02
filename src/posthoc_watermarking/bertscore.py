@@ -33,6 +33,8 @@ def score_options(command):
                            help='Hugging Face model used for BERTScore.')(command)
     command = click.option('--batch-size', type=click.IntRange(min=1), default=8, show_default=True,
                            help='Number of sentence pairs scored at once.')(command)
+    command = click.option('--whole-text', is_flag=True,
+                           help='Score each full text pair instead of aligning sentences; model length limits apply.')(command)
     return command
 
 
@@ -75,14 +77,17 @@ def compare(scorer, pairs, batch_size):
 @click.argument('reference', type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.argument('candidate', type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @score_options
-def bertscore(reference, candidate, model, device, batch_size):
+def bertscore(reference, candidate, model, device, batch_size, whole_text):
     """Score CANDIDATE against REFERENCE, both text files."""
 
     ref_text, candidate_text = reference.read_text(), candidate.read_text()
-    pairs = sentence_pairs(ref_text, candidate_text)
+    if whole_text and (not ref_text.strip() or not candidate_text.strip()):
+        raise click.ClickException('Both input texts must be nonempty.')
+    pairs = [(ref_text, candidate_text)] if whole_text else sentence_pairs(ref_text, candidate_text)
     scorer = load_scorer(model, device, batch_size)
     precision, recall, f1 = compare(scorer, pairs, batch_size)
-    click.echo(f'Sentences: {len(pairs)}\nMean precision: {precision:.6f}\n'
+    unit = 'Text pairs' if whole_text else 'Sentences'
+    click.echo(f'{unit}: {len(pairs)}\nMean precision: {precision:.6f}\n'
                f'Mean recall: {recall:.6f}\nMean F1: {f1:.6f}')
 
 
@@ -92,7 +97,7 @@ def bertscore(reference, candidate, model, device, batch_size):
 @click.option('-o', '--output', type=click.Path(dir_okay=False, path_type=Path))
 @click.option('-y', '--yes', is_flag=True, help='Overwrite the output without asking.')
 @score_options
-def bertscore_many(reference, candidate, output, yes, model, device, batch_size):
+def bertscore_many(reference, candidate, output, yes, model, device, batch_size, whole_text):
     """Score reference IDs present in at least one CANDIDATE collection.
 
     Multiple candidates produce mean and sample standard deviation per metric.
@@ -117,7 +122,7 @@ def bertscore_many(reference, candidate, output, yes, model, device, batch_size)
                f'and {skipped} candidate documents.', err=True)
     documents = []
     invalid_pairs = Counter()
-    for key, text in tqdm(references, desc='Aligning sentences', unit='document'):
+    for key, text in tqdm(references, desc='Preparing texts' if whole_text else 'Aligning sentences', unit='document'):
         if (type(key), key) not in matched:
             continue
         pairs = []
@@ -125,18 +130,25 @@ def bertscore_many(reference, candidate, output, yes, model, device, batch_size)
             if (type(key), key) not in mapping:
                 continue
             try:
-                pairs.append(sentence_pairs(text, mapping[(type(key), key)]))
+                candidate_text = mapping[(type(key), key)]
+                if whole_text:
+                    if not text.strip() or not candidate_text.strip():
+                        raise click.ClickException('Both input texts must be nonempty.')
+                    pairs.append([(text, candidate_text)])
+                else:
+                    pairs.append(sentence_pairs(text, candidate_text))
             except click.ClickException:
                 invalid_pairs[path] += 1
         if pairs:
             documents.append((key, pairs))
     if invalid_pairs:
-        click.echo(f'Skipped {sum(invalid_pairs.values())} document–candidate pairs with unalignable sentences; '
+        reason = 'empty texts' if whole_text else 'unalignable sentences'
+        click.echo(f'Skipped {sum(invalid_pairs.values())} document–candidate pairs with {reason}; '
                    f'{len(matched) - len(documents)} documents have no scorable candidates.', err=True)
         for path, count in invalid_pairs.items():
             click.echo(f'  {path.name}: {count} skipped', err=True)
     if not documents:
-        raise click.ClickException('No matching documents have alignable sentences.')
+        raise click.ClickException('No matching documents have scorable text pairs.')
     if output is not None and output.is_file():
         confirm_overwrite(f'Overwrite {output}?', yes)
 
@@ -144,10 +156,11 @@ def bertscore_many(reference, candidate, output, yes, model, device, batch_size)
     with click.open_file(output if output is not None else '-', 'w',
                          atomic=output is not None and (not output.exists() or output.is_file())) as stream:
         writer = csv.writer(stream, lineterminator='\n')
+        unit = 'text_pairs' if whole_text else 'sentences'
         if len(candidate_maps) == 1:
-            writer.writerow(('id', 'sentences', 'precision', 'recall', 'f1'))
+            writer.writerow(('id', unit, 'precision', 'recall', 'f1'))
         else:
-            writer.writerow(('id', 'sentences', 'candidates', 'precision', 'precision_stddev',
+            writer.writerow(('id', unit, 'candidates', 'precision', 'precision_stddev',
                              'recall', 'recall_stddev', 'f1', 'f1_stddev'))
         with tqdm(total=len(documents), desc='BERTScore', unit='document') as progress:
             for key, pair_groups in documents:
