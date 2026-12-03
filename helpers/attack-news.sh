@@ -6,29 +6,20 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 source_dir="$root/data/batch-openai"
 output_dir="$source_dir/attacked"
 
-# The upstream reproductions use separate source locations and need distinct
-# output names so detect-attacked.sh selects their original detectors.
-names=(
+# Only configurations with existing attacks are included in each list.
+paraphrase_configs=(
     news-contrastive-fourier news-contrastive-lsh news-contrastive-positional
     news-ordinary-fourier news-ordinary-lsh news-ordinary-positional
-    news-semfield-16beams news-semstamp news-postmark-original news-semstamp-original
+    news-semfield-16beams news-semstamp-16beams news-postmark-original news-semstamp-original
 )
-sources=(
-    "$source_dir/news-contrastive-fourier.jsonl"
-    "$source_dir/news-contrastive-lsh.jsonl"
-    "$source_dir/news-contrastive-positional.jsonl"
-    "$source_dir/news-ordinary-fourier.jsonl"
-    "$source_dir/news-ordinary-lsh.jsonl"
-    "$source_dir/news-ordinary-positional.jsonl"
-    "$source_dir/news-semfield-16beams.jsonl"
-    "$source_dir/news-semstamp.jsonl"
-    "$root/repro/postmark/news-postmark.jsonl"
-    "$root/repro/semstamp/news-semstamp.jsonl"
+synonym_configs=(
+    news-contrastive-fourier news-contrastive-positional news-semfield-16beams
+    news-semstamp-16beams news-semstamp-original
 )
-
-for source in "${sources[@]}"; do
-    [[ -f "$source" ]] || { echo "Missing input: $source" >&2; exit 1; }
-done
+merge_configs=(
+    news-contrastive-fourier news-contrastive-positional news-postmark-original
+    news-semfield-16beams news-semstamp-16beams
+)
 
 mkdir -p "$output_dir/full-paraphrase" "$output_dir/synonyms-content" "$output_dir/synonyms-all" "$output_dir/sentence-merges"
 cd "$root"
@@ -44,19 +35,35 @@ attack_missing() {
         echo "Skipping existing output: $output" >&2
         return
     fi
+    if [[ ! -f "$source" ]]; then
+        echo "Skipping missing input: $source" >&2
+        return
+    fi
     uv run --extra attack watermark-attack attack-many "$method" "$source" "$output" "$@"
 }
 
-for i in "${!names[@]}"; do
-    name=${names[$i]}
-    source=${sources[$i]}
-    echo "Attacking $source" >&2
+source_for() {
+    case "$1" in
+        news-postmark-original) printf '%s\n' "$root/repro/postmark/news-postmark.jsonl" ;;
+        news-semstamp-original) printf '%s\n' "$root/repro/semstamp/news-semstamp.jsonl" ;;
+        *) printf '%s\n' "$source_dir/$1.jsonl" ;;
+    esac
+}
+
+for name in "${paraphrase_configs[@]}"; do
+    source=$(source_for "$name")
     attack_missing full-paraphrase "$source" "$output_dir/full-paraphrase/$name.jsonl" ${api_options[@]+"${api_options[@]}"}
+done
+for name in "${synonym_configs[@]}"; do
+    source=$(source_for "$name")
     for spec in 5:.05 10:.1 25:.25 50:.5; do
         attack_missing synonyms "$source" "$output_dir/synonyms-content/$name-${spec%%:*}.jsonl" --rate "${spec#*:}"
         attack_missing synonyms "$source" "$output_dir/synonyms-all/$name-${spec%%:*}.jsonl" \
             --rate "${spec#*:}" --replace all
     done
+done
+for name in "${merge_configs[@]}"; do
+    source=$(source_for "$name")
     for spec in 2:.02 5:.05 10:.1 20:.2; do
         attack_missing sentence-merges "$source" "$output_dir/sentence-merges/$name-${spec%%:*}.jsonl" --rate "${spec#*:}"
     done
