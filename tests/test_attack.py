@@ -8,6 +8,43 @@ from tests import temporary_working_directory
 
 
 class AttackTests(unittest.TestCase):
+    def test_synonym_rate_targets_category_and_caps_at_usable_synonyms(self):
+        import re
+        from types import SimpleNamespace
+        from posthoc_watermarking.attack import SynonymAttack
+
+        attack = SynonymAttack.__new__(SynonymAttack)
+        attack.tokenizer = SimpleNamespace(span_tokenize=lambda text: (m.span() for m in re.finditer(r'\w+', text)))
+        attack.nltk = SimpleNamespace(pos_tag=lambda tokens: [(token, 'NN') for token in tokens])
+        attack.synonyms = lambda word, tag: {'one': ['first'], 'two': ['second']}.get(word, [])
+        attack.seed, attack.replace = 42, 'content-words'
+        attack.category_words = attack.replaced_words = 0
+        text = 'one two three four five six seven eight nine ten'
+        attack.rate = .1
+        self.assertEqual(sum(a != b for a, b in zip(text.split(), attack.text(text).split())), 1)
+        attack.rate = .5
+        self.assertEqual(sum(a != b for a, b in zip(text.split(), attack.text(text).split())), 2)
+        self.assertEqual((attack.replaced_words, attack.category_words), (3, 20))
+
+    def test_synonym_batch_reports_effective_rate(self):
+        import re
+        from pathlib import Path
+        from types import SimpleNamespace
+        from posthoc_watermarking.attack import SynonymAttack
+
+        attack = SynonymAttack.__new__(SynonymAttack)
+        attack.tokenizer = SimpleNamespace(span_tokenize=lambda text: (m.span() for m in re.finditer(r'\w+', text)))
+        attack.nltk = SimpleNamespace(pos_tag=lambda tokens: [(token, 'NN') for token in tokens])
+        attack.synonyms = lambda word, tag: ['first'] if word == 'one' else []
+        attack.seed, attack.replace, attack.rate = 42, 'all', .5
+        attack.category_words = attack.replaced_words = 0
+        with temporary_working_directory(), patch('posthoc_watermarking.attack.SynonymAttack', return_value=attack):
+            Path('in.jsonl').write_text('{"id": 1, "text": "one two"}\n{"id": 2, "text": "three four"}\n')
+            result = CliRunner().invoke(main, ['attack-many', 'synonyms', 'in.jsonl', 'out.jsonl',
+                                               '--rate', '.5', '--replace', 'all'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn('nominal 50%, effective 25.00% (1/4 words)', result.output)
+
     def test_multiple_attack_rates_produce_separate_outputs(self):
         from pathlib import Path
 
@@ -259,7 +296,7 @@ class AttackTests(unittest.TestCase):
                 attack.return_value.text.return_value = 'rewritten'
                 result = runner.invoke(main, ['attack-many', 'bigram', 'input', 'output'])
                 self.assertEqual(result.exit_code, 0, result.output)
-                result = runner.invoke(main, ['attack', 'bigram', 'input', '-o', '/dev/null'])
+                result = runner.invoke(main, ['attack', 'bigram', 'input', '/dev/null'])
                 self.assertEqual(result.exit_code, 0, result.output)
 
     def test_semstamp_prompt_is_preserved_and_resume_accepts_metadata(self):
@@ -290,7 +327,9 @@ class AttackTests(unittest.TestCase):
         with temporary_working_directory():
             with open('text.txt', 'w') as f:
                 f.write('Text.')
-            self.assertNotEqual(runner.invoke(main, ['attack', 'bigram', 'text.txt', '-o', 'text.txt']).exit_code, 0)
+            result = runner.invoke(main, ['attack', 'bigram', 'text.txt', 'text.txt'])
+            self.assertNotEqual(result.exit_code, 0)
+            self.assertIn('Output must be separate', result.output)
 
     def test_full_paraphrase_local_backend(self):
         """Check that full paraphrase can select a local model backend."""
@@ -302,7 +341,7 @@ class AttackTests(unittest.TestCase):
             with patch('posthoc_watermarking.attack.LocalFullParaphraseAttack') as attack:
                 attack.return_value.text.return_value = 'Local rewrite.'
                 result = runner.invoke(main, [
-                    'attack', 'full-paraphrase', 'input.txt', '-o', 'output.txt',
+                    'attack', 'full-paraphrase', 'input.txt', 'output.txt',
                     '--backend', 'local', '--paraphrase-model', 'some-model',
                 ])
             self.assertEqual(result.exit_code, 0, result.output)
