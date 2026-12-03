@@ -21,7 +21,6 @@ synonym_configs=(
 merge_configs=(
     news-contrastive-fourier news-contrastive-positional
     news-semfield-16beams news-semstamp-16beams
-    news-postmark-original
 )
 
 mkdir -p "$output_dir/full-paraphrase" "$output_dir/synonyms-content" "$output_dir/synonyms-all" "$output_dir/sentence-merges"
