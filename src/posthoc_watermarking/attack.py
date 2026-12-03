@@ -340,6 +340,8 @@ class SynonymAttack:
         self.rate = rate
         self.seed = seed
         self.replace = replace
+        self.category_words = 0
+        self.replaced_words = 0
         resources = {
             'wordnet': 'corpora/wordnet',
             'averaged_perceptron_tagger_eng': 'taggers/averaged_perceptron_tagger_eng',
@@ -417,12 +419,13 @@ class SynonymAttack:
         return replacement
 
     def text(self, text: str) -> str:
-        """Replace the requested percentage of eligible words in one document."""
+        """Replace the requested percentage of words in the selected category, when possible."""
 
         spans = list(self.tokenizer.span_tokenize(text))
         tokens = [text[start:end] for start, end in spans]
         tags = self.nltk.pos_tag(tokens)
         candidates = []
+        category_count = 0
         for (start, end), (word, tag) in zip(spans, tags, strict=True):
             if not word.isalpha():
                 continue
@@ -430,11 +433,16 @@ class SynonymAttack:
                 continue
             if self.replace == 'content-words' and not tag.startswith(('NN', 'VB', 'JJ', 'RB')):
                 continue
-            alternatives = self.synonyms(word, tag)
+            category_count += 1
+            alternatives = [self.match_case(word, self.inflect(word, alternative, tag))
+                            for alternative in self.synonyms(word, tag)]
+            alternatives = [alternative for alternative in alternatives if alternative != word]
             if alternatives:
                 candidates.append((start, end, word, tag, alternatives))
 
-        count = round(self.rate * len(candidates))
+        count = min(round(self.rate * category_count), len(candidates))
+        self.category_words += category_count
+        self.replaced_words += count
         if not count:
             return text
         digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
@@ -442,8 +450,7 @@ class SynonymAttack:
         chosen = rng.sample(candidates, count)
         replacements = []
         for start, end, word, tag, alternatives in chosen:
-            synonym = self.inflect(word, rng.choice(alternatives), tag)
-            replacements.append((start, end, self.match_case(word, synonym)))
+            replacements.append((start, end, rng.choice(alternatives)))
         for start, end, replacement in sorted(replacements, reverse=True):
             text = text[:start] + replacement + text[end:]
         return text
@@ -619,7 +626,7 @@ def register_attack_commands(group: click.Group, many: bool) -> None:
         if name in ('synonyms', 'sentence-merges'):
             lexical_options = (
                 click.option('--rate', type=click.FloatRange(0, 1), multiple=True, default=(.1,), show_default=True,
-                             help='Proportion of eligible words/boundaries to change; repeat for multiple outputs.'),
+                             help='Proportion of selected-category words or eligible boundaries to change; repeat for multiple outputs.'),
                 click.option('--seed', type=int, default=42, show_default=True,
                              help='Seed for reproducible attack selection.'),
             )
@@ -765,6 +772,12 @@ def process(
                     with click.open_file(output.absolute(), 'w',
                                          atomic=not output.exists() or output.is_file()) as stream:
                         stream.write(rewritten)
+
+            if method == 'synonyms':
+                effective = (f'{100 * attack.replaced_words / attack.category_words:.2f}%'
+                             if attack.category_words else 'n/a (no words in selected category)')
+                click.echo(f'Synonym replacement rate ({replace}): nominal {100 * rate:g}%, '
+                           f'effective {effective} ({attack.replaced_words}/{attack.category_words} words).', err=True)
 
     except (OSError, UnicodeError, ValueError, RuntimeError, OpenAIError) as exc:
         raise click.ClickException(describe_api_error(exc)) from exc
