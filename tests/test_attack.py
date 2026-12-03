@@ -8,6 +8,22 @@ from tests import temporary_working_directory
 
 
 class AttackTests(unittest.TestCase):
+    def test_multiple_attack_rates_produce_separate_outputs(self):
+        from pathlib import Path
+
+        runner = CliRunner()
+        with temporary_working_directory():
+            Path('input.txt').write_text('First. Second.')
+            for group in ('attack', 'attack-many'):
+                for method in ('synonyms', 'sentence-merges'):
+                    with self.subTest(group=group, method=method), patch('posthoc_watermarking.attack.process') as process:
+                        result = runner.invoke(main, [group, method, 'input.txt', 'output.txt',
+                                                      '--rate', '0.1', '--rate', '0.25'])
+                        self.assertEqual(result.exit_code, 0, result.output)
+                        self.assertEqual([call.args[1] for call in process.call_args_list],
+                                         [Path('output-10.txt'), Path('output-25.txt')])
+                        self.assertEqual([call.kwargs['rate'] for call in process.call_args_list], [.1, .25])
+
     def test_openai_bigram_uses_context_and_best_bertscore_baseline(self):
         """Check that openai bigram uses context and best bertscore baseline."""
 
