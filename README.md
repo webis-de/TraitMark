@@ -222,6 +222,8 @@ uv run --extra attack watermark-attack attack full-paraphrase input.txt -o attac
 The `synonyms` and `sentence-merges` subcommands apply deterministic lexical attacks; configure their rate with
 `--rate` and selection with `--seed`. Synonym replacement defaults to content words; use `--replace nouns` or
 `--replace all` to change the eligible word category.
+Repeat `--rate` to generate separate outputs; for example, `--rate 0.1 --rate 0.25` writes
+`attacked-10.jsonl` and `attacked-25.jsonl` when the requested output is `attacked.jsonl`.
 
 Use `--api-key FILE` or `OPENAI_API_KEY` for credentials, as with the main CLI. Single-file output requires
 confirmation before overwriting unless `--yes` is supplied. Batch attacks save each result as it completes.

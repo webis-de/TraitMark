@@ -562,7 +562,16 @@ def register_attack_commands(group: click.Group, many: bool) -> None:
             elif _method == 'full-paraphrase':
                 backend = options.pop('backend')
                 _method = 'full-paraphrase-local' if backend == 'local' else 'full-paraphrase'
-            process(input_path, destination, many=many, method=_method, **options)
+            if _method in ('synonyms', 'sentence-merges'):
+                rates = options.pop('rate')
+                if len(set(rates)) != len(rates):
+                    raise click.UsageError('Each --rate must be distinct.')
+                for rate in rates:
+                    target = (destination.with_name(f'{destination.stem}-{rate * 100:g}{destination.suffix}')
+                              if len(rates) > 1 else destination)
+                    process(input_path, target, many=many, method=_method, rate=rate, **options)
+            else:
+                process(input_path, destination, many=many, method=_method, **options)
 
         command = click.command(name, help=help_text)(callback)
         command = click.argument('input_path', type=click.Path(exists=True, path_type=Path))(command)
@@ -571,8 +580,7 @@ def register_attack_commands(group: click.Group, many: bool) -> None:
             command = click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
                                    help='Maximum concurrent API paraphrase requests.')(command)
         else:
-            command = click.option('-o', '--output-file', required=True,
-                                   type=click.Path(dir_okay=False, path_type=Path))(command)
+            command = click.argument('output-file', type=click.Path(dir_okay=False, path_type=Path))(command)
             command = click.option('-y', '--yes', is_flag=True,
                                    help='Overwrite an existing output file without asking.')(command)
 
@@ -610,8 +618,8 @@ def register_attack_commands(group: click.Group, many: bool) -> None:
                                    help='PyTorch device for the local model.')(command)
         if name in ('synonyms', 'sentence-merges'):
             lexical_options = (
-                click.option('--rate', type=click.FloatRange(0, 1), default=.1, show_default=True,
-                             help='Proportion of eligible words/boundaries to change.'),
+                click.option('--rate', type=click.FloatRange(0, 1), multiple=True, default=(.1,), show_default=True,
+                             help='Proportion of eligible words/boundaries to change; repeat for multiple outputs.'),
                 click.option('--seed', type=int, default=42, show_default=True,
                              help='Seed for reproducible attack selection.'),
             )
