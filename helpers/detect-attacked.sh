@@ -34,10 +34,9 @@ fi
 run_detection() {
     local source=$1 output=$2
     shift 2
-    # Upstream wrappers overwrite outputs; protect all sidecars consistently.
     if [[ -e "$output" ]]; then
-        echo "Report already exists: $output" >&2
-        return 1
+        echo "Skipping existing report: $output" >&2
+        return
     fi
     echo "Scoring $source -> $output" >&2
     "${detect[@]}" "$source" "$output" "$@"
@@ -49,12 +48,12 @@ while IFS= read -r -d '' source; do
     report=${source%.jsonl}.csv
     case "$name" in
         *postmark-original*)
-            [[ ! -e "$report" ]] || { echo "Report already exists: $report" >&2; exit 1; }
+            if [[ -e "$report" ]]; then echo "Skipping existing report: $report" >&2; continue; fi
             echo "Scoring $source -> $report (PostMark)" >&2
             (cd "$postmark_dir" && "$postmark_python" "$root/repro/postmark/postmark_batch.py" "$source" "$report" --detect)
             ;;
         *semstamp-original*)
-            [[ ! -e "$report" ]] || { echo "Report already exists: $report" >&2; exit 1; }
+            if [[ -e "$report" ]]; then echo "Skipping existing report: $report" >&2; continue; fi
             echo "Scoring $source -> $report (SemStamp)" >&2
             (cd "$semstamp_dir" && "$semstamp_python" "$root/repro/semstamp/semstamp_batch.py" "$source" "$report" --detect)
             ;;

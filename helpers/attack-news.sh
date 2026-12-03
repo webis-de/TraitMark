@@ -30,7 +30,7 @@ for source in "${sources[@]}"; do
     [[ -f "$source" ]] || { echo "Missing input: $source" >&2; exit 1; }
 done
 
-mkdir -p "$output_dir/full-paraphrase" "$output_dir/synonyms" "$output_dir/sentence-merges"
+mkdir -p "$output_dir/full-paraphrase" "$output_dir/synonyms-content" "$output_dir/synonyms-all" "$output_dir/sentence-merges"
 cd "$root"
 api_options=()
 if [[ -f "$root/openai.key" ]]; then
@@ -51,9 +51,11 @@ for i in "${!names[@]}"; do
     name=${names[$i]}
     source=${sources[$i]}
     echo "Attacking $source" >&2
-    attack_missing full-paraphrase "$source" "$output_dir/full-paraphrase/$name.jsonl" "${api_options[@]}"
+    attack_missing full-paraphrase "$source" "$output_dir/full-paraphrase/$name.jsonl" ${api_options[@]+"${api_options[@]}"}
     for spec in 5:.05 10:.1 25:.25 50:.5; do
-        attack_missing synonyms "$source" "$output_dir/synonyms/$name-${spec%%:*}.jsonl" --rate "${spec#*:}"
+        attack_missing synonyms "$source" "$output_dir/synonyms-content/$name-${spec%%:*}.jsonl" --rate "${spec#*:}"
+        attack_missing synonyms "$source" "$output_dir/synonyms-all/$name-${spec%%:*}.jsonl" \
+            --rate "${spec#*:}" --replace all
     done
     for spec in 2:.02 5:.05 10:.1 20:.2; do
         attack_missing sentence-merges "$source" "$output_dir/sentence-merges/$name-${spec%%:*}.jsonl" --rate "${spec#*:}"
