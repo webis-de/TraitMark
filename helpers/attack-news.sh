@@ -10,15 +10,18 @@ output_dir="$source_dir/attacked"
 paraphrase_configs=(
     news-contrastive-fourier news-contrastive-lsh news-contrastive-positional
     news-ordinary-fourier news-ordinary-lsh news-ordinary-positional
-    news-semfield-16beams news-semstamp-16beams news-postmark-original news-semstamp-original
+    news-semfield-16beams news-semstamp-16beams
+    news-postmark-original news-semstamp-original
 )
 synonym_configs=(
-    news-contrastive-fourier news-contrastive-positional news-semfield-16beams
-    news-semstamp-16beams news-semstamp-original
+    news-contrastive-fourier news-contrastive-positional
+    news-semfield-16beams news-semstamp-16beams
+    news-postmark-original
 )
 merge_configs=(
-    news-contrastive-fourier news-contrastive-positional news-postmark-original
+    news-contrastive-fourier news-contrastive-positional
     news-semfield-16beams news-semstamp-16beams
+    news-postmark-original
 )
 
 mkdir -p "$output_dir/full-paraphrase" "$output_dir/synonyms-content" "$output_dir/synonyms-all" "$output_dir/sentence-merges"
@@ -44,9 +47,9 @@ attack_missing() {
 
 source_for() {
     case "$1" in
-        news-postmark-original) printf '%s\n' "$root/repro/postmark/news-postmark.jsonl" ;;
-        news-semstamp-original) printf '%s\n' "$root/repro/semstamp/news-semstamp.jsonl" ;;
-        *) printf '%s\n' "$source_dir/$1.jsonl" ;;
+    news-postmark-original) printf '%s\n' "$root/repro/postmark/news-postmark.jsonl" ;;
+    news-semstamp-original) printf '%s\n' "$root/repro/semstamp/news-semstamp.jsonl" ;;
+    *) printf '%s\n' "$source_dir/$1.jsonl" ;;
     esac
 }
 
