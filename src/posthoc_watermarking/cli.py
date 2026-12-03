@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import csv
+import json
 import math
 import os
 import random
@@ -22,14 +23,17 @@ from pathlib import Path
 
 import click
 from openai import OpenAI, OpenAIError
+from tqdm import tqdm
 
-from .alignment import DEFAULT_ALIGNMENT_DRIFT, detect_aligned
+from .alignment import DEFAULT_ALIGNMENT_DRIFT, detect_aligned, scoring_workers
 from .batch_tracking import cancel_current_batches
 from .bertscore import bertscore, bertscore_many
+from .collection_batch import segment_document
 from .detection import PreparedDetection, detection_statistics, fourier_sign_flip_hits, random_key_p_value, \
     render_detection
-from .document_batches import checkpointed, confirm_overwrite, register_many_commands, validate_alignment, \
-    validate_fourier_mc, validate_pairing, report_detection_summary
+from .document_batches import atomic_text, checkpointed, confirm_overwrite, read_documents, register_many_commands, \
+    report_detection_summary, validate_alignment, validate_fourier_mc, validate_pairing
+from .embedding_transform import EmbeddingTransform, fit_transform, load_embedding_transform
 from .paraphrasing import generate_paraphrases
 from .provider import DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL, api_client, describe_api_error, embed_vectors, \
     read_api_key
@@ -97,6 +101,10 @@ def text_options(command):
                      help='Maximum texts per immediate embedding request.'),
         click.option('-d', '--dimensions', type=click.IntRange(min=1), default=128, show_default=True,
                      help='Dimension of the embeddings and random key vectors.'),
+        click.option('--embedding-transform',
+                     type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
+                     callback=load_embedding_transform, metavar='FILE',
+                     help='Apply centering or whitening fitted by fit-embedding-transform.'),
         click.option('--lsh-bits', type=click.IntRange(1, 64), default=2, show_default=True,
                      help='Number of semantic hash hyperplanes with --seeding lsh.'),
         click.option('--lsh-margin', type=click.FloatRange(0., 1.), default=.01, show_default=True,
@@ -137,10 +145,87 @@ def main() -> None:
     '''Embed or detect a watermark in a text file.'''
 
 
+@main.command('fit-embedding-transform')
+@click.argument('inputs', nargs=-1, required=True, type=click.Path(exists=True, path_type=Path))
+@click.option('-o', '--output', required=True, type=click.Path(dir_okay=False, path_type=Path))
+@click.option('--mode', type=click.Choice(['center', 'whiten']), default='whiten', show_default=True)
+@click.option('-k', '--api-key', 'api_key_file', type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option('--endpoint', help='API base URL. Defaults to OPENAI_BASE_URL or the OpenAI endpoint.')
+@click.option('-e', '--embedding-model', default=DEFAULT_EMBEDDING_MODEL, show_default=True)
+@click.option('-d', '--dimensions', type=click.IntRange(min=1), default=128, show_default=True)
+@click.option('-l', '--language', default='en', show_default=True)
+@click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
+              help='Maximum parallel sentence splitting workers and embedding requests.')
+@click.option('--embedding-batch-size', type=click.IntRange(min=1), default=8, show_default=True,
+              help='Maximum texts per embedding request.')
+@click.option('--max-sentences', type=click.IntRange(min=2), default=10_000, show_default=True,
+              help='Maximum calibration sentences to sample.')
+@click.option('-y', '--yes', is_flag=True, help='Overwrite the output without asking.')
+def fit_embedding_transform(
+        inputs: tuple[Path, ...],
+        output: Path,
+        mode: str,
+        api_key_file: Path | None,
+        endpoint: str | None,
+        embedding_model: str,
+        dimensions: int,
+        language: str,
+        n_jobs: int,
+        embedding_batch_size: int,
+        max_sentences: int,
+        yes: bool,
+) -> None:
+    """Fit a reusable transform from independent calibration JSONL files or text directories."""
+
+    output = output.resolve()
+    if any(output == path.resolve() or
+           (path.is_dir() and output.suffix.lower() == '.txt' and output.is_relative_to(path.resolve()))
+           for path in (*inputs, api_key_file) if path is not None):
+        raise click.UsageError('Output must be separate from the calibration inputs and API key.')
+    if output.is_file():
+        confirm_overwrite(f'Overwrite {output}?', yes)
+
+    try:
+        click.echo('Reading calibration documents.', err=True)
+        documents = [document for path in inputs for document in read_documents(path)]
+        segment = partial(segment_document, language=language, scoring='ordinary', use_pairs=False)
+        with scoring_workers(n_jobs, len(documents)) as pool:
+            groups = pool.imap(segment, documents) if pool is not None else map(segment, documents)
+            sentences = [
+                sentence
+                for group, _ in tqdm(groups, total=len(documents), desc='Splitting sentences', unit='document')
+                for sentence in group if sentence]
+        if len(sentences) < 2:
+            raise click.ClickException('At least two calibration sentences are required.')
+
+        if len(sentences) > max_sentences:
+            sentences = random.Random(42).sample(sentences, max_sentences)
+        click.echo(f'Embedding {len(sentences)} calibration sentences.', err=True)
+
+        with api_client(read_api_key(api_key_file), endpoint) as client:
+            if isinstance(client, OpenAI):
+                client._embedding_cache_enabled = True
+            vectors = embed_vectors(client, sentences, embedding_model, dimensions,
+                                    n_jobs=n_jobs, embedding_batch_size=embedding_batch_size)
+        click.echo(f'Fitting {mode} transform.', err=True)
+        transform = fit_transform(vectors, mode, embedding_model)
+
+        if len(transform['mean']) != dimensions:
+            raise ValueError(f'The provider did not return {dimensions}-dimensional embeddings.')
+        click.echo('Saving transform.', err=True)
+        atomic_text(output, json.dumps(transform, allow_nan=False) + '\n')
+
+    except (OpenAIError, OSError, ValueError) as exc:
+        raise click.ClickException(describe_api_error(exc)) from exc
+
+    click.echo(f'Saved {mode} transform fitted on {transform["sentences"]} sentences to {os.path.relpath(output)}.')
+
+
 def load_candidates(
         client, text, spans, sentences, *, paraphrase_model, embedding_model, candidates,
         max_candidate_sets, n_jobs, thinking_effort, dimensions, language, seed, batch,
         seeding, lsh_bits, lsh_margin, progress=True, many_mode=False, embedding_client=None, embedding_batch_size=8,
+        embedding_transform=None,
 ):
     """Generate and embed candidates for each sentence."""
 
@@ -158,6 +243,8 @@ def load_candidates(
         embedding_client = client
     vectors = embed_vectors(embedding_client, texts, embedding_model, dimensions, batch=batch, progress=progress,
                             many_mode=many_mode, n_jobs=n_jobs, embedding_batch_size=embedding_batch_size)
+    if embedding_transform is not None:
+        vectors = embedding_transform.apply(vectors)
     rng = random.Random(seed)
     key_vectors = ((0.,) * dimensions if seeding != 'positional' else random_key_vector(rng, dimensions)
                    for _ in sentences)
@@ -174,6 +261,7 @@ def load_candidates(
             many_mode=many_mode,
             embedding_client=embedding_client, embedding_batch_size=embedding_batch_size,
             hasher=SemanticLSH(seed, dimensions, lsh_bits, lsh_margin) if seeding == 'lsh' else None,
+            embedding_transform=embedding_transform,
         )
     return embedded, paraphrases
 
@@ -230,6 +318,7 @@ def embed(
         prepared: tuple[list[Sentence | None], list[list[str]]] | None,
         show_progress: bool,
         many_mode: bool,
+        embedding_transform: EmbeddingTransform | None = None,
 ) -> dict | None:
     '''Watermark INPUT_FILE and report the change in scores.'''
 
@@ -238,6 +327,10 @@ def embed(
         return
 
     validate_pairing(scoring, seeding, pairing)
+    if embedding_transform is not None:
+        embedding_transform.validate(embedding_model, dimensions)
+        if output_file.resolve() == embedding_transform.path:
+            raise click.UsageError('Output must be distinct from the embedding transform file.')
     if scoring in ('ordinary', 'contrastive') and seeding == 'fourier' and dimensions < 2:
         raise click.BadParameter('Fourier seeding requires at least two dimensions.', param_hint='--dimensions')
     text, spans = read_sentences(input_file, language)
@@ -295,6 +388,7 @@ def embed(
                     progress=show_progress,
                     many_mode=many_mode,
                     embedding_client=embedding_client,
+                    embedding_transform=embedding_transform,
                 )
                 if scoring == 'semstamp':
                     if max_candidate_sets > 1:
@@ -307,6 +401,7 @@ def embed(
                             progress=show_progress,
                             many_mode=many_mode,
                             embedding_client=embedding_client, embedding_batch_size=embedding_batch_size,
+                            embedding_transform=embedding_transform,
                         )
         except (OpenAIError, OSError, ValueError) as exc:
             raise click.ClickException(describe_api_error(exc)) from exc
@@ -341,6 +436,8 @@ def embed(
         raise click.ClickException(f'Could not write {output_file}: {exc}') from exc
 
     if scoring == 'semstamp':
+        if embedding_transform is not None:
+            statistics['blind_detection'].update(embedding_transform.metadata())
         return statistics
 
     result = report_embedding(selection, unpaired, scoring, seed, alpha, one_sided=one_sided,
@@ -350,6 +447,8 @@ def embed(
                               overlapping=(seeding == 'positional' and pairing == 'overlapping'
                                            and scoring == 'contrastive'))
     result['boundary_skipped'] = selection.boundary_skipped
+    if embedding_transform is not None:
+        result['blind_detection'].update(embedding_transform.metadata())
     if scoring != 'semfield':
         result['blind_detection'].update(seeding_metadata(
             seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
@@ -422,6 +521,7 @@ def detect(
         defer_scoring: bool,
         show_progress: bool | None,
         many_mode: bool,
+        embedding_transform: EmbeddingTransform | None = None,
 ) -> dict | partial[dict] | None:
     '''Measure watermark alignment in INPUT_FILE.'''
 
@@ -432,6 +532,10 @@ def detect(
         return
 
     validate_pairing(scoring, seeding, pairing)
+    if embedding_transform is not None:
+        embedding_transform.validate(embedding_model, dimensions)
+        if output_file is not None and output_file.resolve() == embedding_transform.path:
+            raise click.UsageError('Output must be distinct from the embedding transform file.')
     validate_alignment(align, scoring, seeding)
     validate_fourier_mc(scoring, seeding, fourier_resamples, fourier_mc_method)
     if scoring in ('ordinary', 'contrastive') and seeding == 'fourier' and dimensions < 2:
@@ -471,6 +575,8 @@ def detect(
         if scoring == 'contrastive' and (seeding != 'positional' or pairing == 'overlapping'):
             statistics['score_unit'] = 'adjacent pair'
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
+        if embedding_transform is not None:
+            statistics.update(embedding_transform.metadata())
         statistics.update(seeding_metadata(
             seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
         ))
@@ -517,6 +623,9 @@ def detect(
                     semstamp_bits=semstamp_bits,
                     semstamp_margin=semstamp_margin,
                     sentence_count=sentence_count)
+    if embedding_transform is not None:
+        vectors = embedding_transform.apply(vectors)
+        settings['transform_metadata'] = embedding_transform.metadata()
     if defer_scoring:
         return partial(score_detection, vectors, **settings)
 
@@ -529,13 +638,14 @@ def detect(
 def score_detection(vectors, *, scoring, pairing, dimensions, language, embedding_model, seed, alpha, one_sided,
                     unpaired, align, alignment_edits, alignment_drift, alignment_resamples, seeding,
                     lsh_bits, lsh_margin, fourier_bandwidth, semstamp_bits, semstamp_margin, sentence_count,
-                    n_jobs=1, fourier_resamples=1, fourier_mc_method='key'):
+                    n_jobs=1, fourier_resamples=1, fourier_mc_method='key', transform_metadata=None):
     """Score prepared detection embeddings without API calls or report writes."""
 
     if align:
         statistics = detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided,
                                     alignment_edits, alignment_resamples, drift=alignment_drift, n_jobs=n_jobs)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
+        statistics.update(transform_metadata or {})
         if pairing == 'overlapping':
             statistics.update(score_unit='adjacent pair')
         return statistics
@@ -545,6 +655,7 @@ def score_detection(vectors, *, scoring, pairing, dimensions, language, embeddin
         statistics = partitions.statistics(vectors, alpha)
         statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language,
                           semstamp_bits=semstamp_bits, semstamp_margin=semstamp_margin)
+        statistics.update(transform_metadata or {})
         return statistics
 
     coordinate_contributions = None
@@ -581,6 +692,7 @@ def score_detection(vectors, *, scoring, pairing, dimensions, language, embeddin
             statistics['p_value'] = random_key_p_value(hits, fourier_resamples)
             statistics['rejected'] = statistics['p_value'] <= alpha
     statistics.update(embedding_model=embedding_model, dimensions=dimensions, language=language)
+    statistics.update(transform_metadata or {})
     if scoring != 'semfield':
         statistics.update(seeding_metadata(
             seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,

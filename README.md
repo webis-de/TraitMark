@@ -157,6 +157,23 @@ input requires unique IDs and one text per record. Watermarked JSONL output uses
 {"id": "document-1", "text": "The text to watermark."}
 ```
 
+## Centering and whitening embeddings
+
+Fit the transform on a separate JSONL corpus or directory of text files. Then pass the same transform to embedding
+and detection. Use the same embedding model and dimensions for all three commands.
+
+```sh
+uv run posthoc-watermarking fit-embedding-transform calibration.jsonl -o transform.json --mode whiten
+uv run posthoc-watermarking embed-many texts.jsonl watermarked.jsonl --embedding-transform transform.json
+uv run posthoc-watermarking detect-many watermarked.jsonl reports.csv --embedding-transform transform.json
+```
+
+Use `--mode center` to subtract only the calibration mean. Whitening also rescales directions using a regularized
+covariance estimate. Both modes normalize the resulting vectors to unit length. The option also works with
+`embed`, `detect`, and `--batch`.
+Use `-j` to control parallel sentence splitting and embedding requests, and `--embedding-batch-size` to set the
+maximum number of sentences in each request.
+
 ## BERTScore
 
 Compare a candidate with its reference using the optional `bertscore` extra:

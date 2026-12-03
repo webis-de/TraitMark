@@ -4,6 +4,7 @@
 import codecs
 import concurrent.futures
 import csv
+import hashlib
 import os
 import queue
 import re
@@ -46,7 +47,8 @@ def checkpoint_for(output: Path) -> Path:
     return output.with_name(f'.~{output.name}.detect-batch.sqlite3')
 
 
-def completed_csv(output: Path, document_ids: Counter, seed: int, model: str, options: list[str]) -> bool:
+def completed_csv(output: Path, document_ids: Counter, seed: int, model: str, options: list[str],
+                  transform_digest: str | None = None) -> bool:
     """Check that a CSV covers the input IDs and matches the requested configuration."""
 
     settings = dict(zip(options[::2], options[1::2], strict=True))
@@ -68,6 +70,8 @@ def completed_csv(output: Path, document_ids: Counter, seed: int, model: str, op
             if (row['scoring'], row['seeding'], row['seed'], row['score_unit'], row['embedding_model']) != (
                     scoring, seeding, str(seed), score_unit, model):
                 return False
+            if (row.get('embedding_transform_sha256') or None) != transform_digest:
+                return False
             row_draws = row.get('fourier_resamples')
             if row_draws:
                 # Early key-calibrated reports recorded the draw count only.
@@ -85,6 +89,8 @@ def completed_csv(output: Path, document_ids: Counter, seed: int, model: str, op
 @click.option('-s', '--seed', type=int, help='Seed to use', default=42, show_default=True)
 @click.option('--endpoint', help='API endpoint. Defaults to OPENAI_BASE_URL or the OpenAI endpoint.')
 @click.option('-e', '--embedding-model', help='Embedding model. Defaults to the detection command default.')
+@click.option('--embedding-transform', type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
+              help='Apply a fitted centering or whitening transform.')
 @click.option('-k', '--api-key', type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
               help='API key file.')
 @click.option('--embedding-batch-size', type=click.IntRange(min=1), default=8, show_default=True,
@@ -93,7 +99,8 @@ def completed_csv(output: Path, document_ids: Counter, seed: int, model: str, op
               help='Workers per detection command; up to four commands run concurrently.')
 @click.option('--batch', is_flag=True, help='Use the OpenAI Batch API for embedding requests.')
 def main(input_file: Path, output_directory: Path, seed: int, endpoint: str | None, embedding_model: str | None,
-         api_key: Path | None, embedding_batch_size: int, n_jobs: int, batch: bool) -> None:
+         embedding_transform: Path | None, api_key: Path | None, embedding_batch_size: int, n_jobs: int,
+         batch: bool) -> None:
     """Run the detection matrix, reusing completed CSVs and resuming checkpoints."""
 
     document_ids = Counter(str(key) for key, _ in read_documents(input_file))
@@ -108,6 +115,10 @@ def main(input_file: Path, output_directory: Path, seed: int, endpoint: str | No
         common.extend(['--endpoint', endpoint])
     if embedding_model:
         common.extend(['--embedding-model', embedding_model])
+    transform_digest = None
+    if embedding_transform is not None:
+        transform_digest = hashlib.sha256(embedding_transform.read_bytes()).hexdigest()
+        common.extend(['--embedding-transform', str(embedding_transform)])
     if api_key:
         common.extend(['--api-key', str(api_key)])
     if batch:
@@ -131,7 +142,8 @@ def main(input_file: Path, output_directory: Path, seed: int, endpoint: str | No
                     break
         if output.is_file() and not checkpoint.exists():
             try:
-                if completed_csv(output, document_ids, seed, embedding_model or DEFAULT_EMBEDDING_MODEL, options):
+                if completed_csv(output, document_ids, seed, embedding_model or DEFAULT_EMBEDDING_MODEL, options,
+                                 transform_digest):
                     tqdm.write(f'Skipped completed {output}')
                     return 0
             except (OSError, UnicodeError, csv.Error) as exc:
