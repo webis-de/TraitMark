@@ -59,7 +59,8 @@ done
 for name in "${synonym_configs[@]}"; do
     source=$(source_for "$name")
     for spec in 5:.05 10:.1 25:.25 50:.5; do
-        attack_missing synonyms "$source" "$output_dir/synonyms-content/$name-${spec%%:*}.jsonl" --rate "${spec#*:}"
+        attack_missing synonyms "$source" "$output_dir/synonyms-content/$name-${spec%%:*}.jsonl" \
+            --rate "${spec#*:}" --replace content-words
         attack_missing synonyms "$source" "$output_dir/synonyms-all/$name-${spec%%:*}.jsonl" \
             --rate "${spec#*:}" --replace all
     done
