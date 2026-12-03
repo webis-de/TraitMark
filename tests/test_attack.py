@@ -45,6 +45,23 @@ class AttackTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn('nominal 50%, effective 25.00% (1/4 words)', result.output)
 
+    def test_synonym_rates_use_selected_word_category(self):
+        import re
+        from types import SimpleNamespace
+        from posthoc_watermarking.attack import SynonymAttack
+
+        for category, expected_total, expected_replacements in [('all', 4, 2), ('content-words', 2, 1)]:
+            with self.subTest(category=category):
+                attack = SynonymAttack.__new__(SynonymAttack)
+                attack.tokenizer = SimpleNamespace(span_tokenize=lambda text: (m.span() for m in re.finditer(r'\w+', text)))
+                attack.nltk = SimpleNamespace(pos_tag=lambda tokens: list(zip(tokens, ['DT', 'NN', 'CC', 'NN'])))
+                attack.synonyms = lambda word, tag: [word + 'alt']
+                attack.seed, attack.replace, attack.rate = 42, category, .5
+                attack.category_words = attack.replaced_words = 0
+                attack.text('the cat and dog')
+                self.assertEqual((attack.category_words, attack.replaced_words),
+                                 (expected_total, expected_replacements))
+
     def test_multiple_attack_rates_produce_separate_outputs(self):
         from pathlib import Path
 
