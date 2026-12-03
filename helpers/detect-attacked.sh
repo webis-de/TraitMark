@@ -8,8 +8,19 @@ input_root="$root/data/batch-openai/attacked"
 : "${SEMSTAMP_DIR:?Set SEMSTAMP_DIR to the SemStamp checkout}"
 postmark_dir=$(cd "$POSTMARK_DIR" && pwd -P)
 semstamp_dir=$(cd "$SEMSTAMP_DIR" && pwd -P)
-postmark_python=${POSTMARK_PYTHON:-python}
-semstamp_python=${SEMSTAMP_PYTHON:-python}
+checkout_python() {
+    local directory=$1 label=$2
+    if [[ -x "$directory/.venv/bin/python" ]]; then
+        printf '%s\n' "$directory/.venv/bin/python"
+    elif [[ -x "$directory/venv/bin/python" ]]; then
+        printf '%s\n' "$directory/venv/bin/python"
+    else
+        echo "No .venv or venv Python found in $directory; set ${label}_PYTHON to its interpreter." >&2
+        return 1
+    fi
+}
+postmark_python=${POSTMARK_PYTHON:-$(checkout_python "$postmark_dir" POSTMARK)}
+semstamp_python=${SEMSTAMP_PYTHON:-$(checkout_python "$semstamp_dir" SEMSTAMP)}
 
 [[ -f "$postmark_dir/postmark/models.py" ]] || { echo 'Missing PostMark code in checkout.' >&2; exit 1; }
 [[ -f "$semstamp_dir/detection_utils.py" ]] || { echo 'Missing SemStamp code in checkout.' >&2; exit 1; }

@@ -5,6 +5,9 @@ Reproduction and baseline experiments with PostMark (Chang et al., 2024) and Sem
 Both wrappers read JSONL records of the form `{"id": "document-1", "text": "..."}` and write JSONL for
 generation or CSV for detection. Use `-` for standard input or output.
 
+`helpers/detect-attacked.sh` uses the Python interpreter in each checkout's `.venv` or `venv` directory.
+Set `POSTMARK_PYTHON` or `SEMSTAMP_PYTHON` to override the corresponding interpreter.
+
 ## PostMark
 
 Set up a separate [PostMark checkout](https://github.com/lilakk/PostMark) with its dependencies, spaCy model,
