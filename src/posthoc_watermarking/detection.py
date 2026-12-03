@@ -97,6 +97,8 @@ def render_detection(statistics: dict) -> str:
         'Null mean score = 0', f'Null SD of the mean = {null_sd}',
         f'Alpha = {statistics['alpha']}',
     ]
+    if transform := statistics.get('embedding_transform'):
+        lines.insert(1, f'Embedding transform = {transform}')
     seeding = statistics.get('seeding', 'lsh' if statistics.get('lsh', False) else 'positional')
     if seeding == 'lsh':
         lines.insert(1, f'Seed synchronization = LSH ({statistics['lsh_bits']} bits, '
@@ -174,5 +176,8 @@ def complete_detection_statistics(values: dict | None, options: dict) -> dict:
 
     for field in ('embedding_model', 'dimensions', 'language'):
         statistics[field] = options.get(field)
+
+    if transform := options.get('embedding_transform'):
+        statistics.update(transform.metadata())
 
     return statistics

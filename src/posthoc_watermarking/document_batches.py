@@ -249,6 +249,9 @@ def checkpoint_signature(operation, source, output, options, documents):
     settings = {key: value for key, value in options.items()
                 if key not in {
                     'api_key_file', 'api_key_embed_file', 'n_jobs', 'embedding_batch_size', 'batch', 'cancel', 'no_cache', 'no_report'}}
+    transform = settings.pop('embedding_transform', None)
+    if transform is not None:
+        settings.update(transform.metadata())
     if settings.get('endpoint_embed') is None:
         settings.pop('endpoint_embed', None)
     if settings.get('scoring') == 'semstamp':
@@ -702,6 +705,12 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
         cancel_current_batches(options['batch'])
         return
 
+    transform = options.get('embedding_transform')
+    if transform is None:
+        options.pop('embedding_transform', None)
+    else:
+        transform.validate(options['embedding_model'], options['dimensions'])
+
     validate_fourier_mc(options.get('scoring'), options.get('seeding'), options.get('fourier_resamples', 1),
                         options.get('fourier_mc_method', 'key'))
 
@@ -726,6 +735,8 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
     if report_output is not None:
         if report_output == output or report_output == source:
             raise click.UsageError('The detection report would overwrite the input or embedding output.')
+        if transform is not None and report_output.resolve() == transform.path:
+            raise click.UsageError('The detection report would overwrite the embedding transform file.')
         if report_output.exists():
             confirm_overwrite(f'Overwrite detection report {report_output}?', yes)
     directory = source.is_dir() and not options.get('batch', False) and (
@@ -733,6 +744,8 @@ def run_collection(command: click.Command, source: Path, output: Path | None, op
     documents, targets = collection_inputs(source, output, options.get('api_key_file'), command.name,
                                            options.get('batch', False),
                                            api_key_embed_file=options.get('api_key_embed_file'))
+    if transform is not None and any(target.resolve() == transform.path for target in targets):
+        raise click.UsageError('Output must be distinct from the embedding transform file.')
 
     operation = command.name
     state = output / f'.~{operation}-batch.sqlite3' if directory else output.with_name(

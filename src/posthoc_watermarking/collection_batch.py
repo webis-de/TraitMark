@@ -93,6 +93,7 @@ def prepare_collection(command, documents, options, *, pool=None):
         raise click.ClickException(describe_api_error(exc)) from exc
 
     results = {}
+    transform = options.get('embedding_transform')
     candidate_iter = iter(candidates or [])
     groups_by_document = zip(documents, groups, strict=True)
     for (key, _), (group, unpaired) in tqdm(groups_by_document,
@@ -103,6 +104,8 @@ def prepare_collection(command, documents, options, *, pool=None):
         alternatives = list(islice(candidate_iter, len(group)))
         count = sum(1 + len(items) for items in alternatives)
         document_vectors = list(islice(vectors, count))
+        if transform is not None:
+            document_vectors = transform.apply(document_vectors)
         rng = random.Random(options['seed'])
         # Only positional scoring uses these key vectors.
         key_vectors = ((0.,) * options['dimensions'] if scoring in ('semstamp', 'semfield') or seeding != 'positional' else
