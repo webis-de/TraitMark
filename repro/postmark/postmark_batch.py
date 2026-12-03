@@ -54,9 +54,9 @@ def main():
         parser.error('input and output paths must differ')
     if not 0 < args.ratio <= 1 or not 0 <= args.threshold <= 1 or args.max_new_tokens < 1:
         parser.error('require 0 < ratio <= 1, 0 <= threshold <= 1 and max-new-tokens >= 1')
-    checkout = Path(__file__).resolve().parent
-    if not (checkout / 'postmark' / 'models.py').is_file() or Path.cwd().resolve() != checkout:
-        parser.error('place this script in the PostMark checkout root and run it from that directory')
+    checkout = Path.cwd().resolve()
+    if not (checkout / 'postmark' / 'models.py').is_file():
+        parser.error('run this script with the PostMark checkout root as the working directory')
     try:
         with ExitStack() as stack:
             source = sys.stdin if args.input == '-' else stack.enter_context(open(args.input, ))

@@ -8,11 +8,11 @@ generation or CSV for detection. Use `-` for standard input or output.
 ## PostMark
 
 Set up a separate [PostMark checkout](https://github.com/lilakk/PostMark) with its dependencies, spaCy model,
-precomputed data files, and API key. Copy `postmark/postmark_batch.py` into the checkout root, then run from there:
+precomputed data files, and API key. Run the wrapper from the PostMark checkout root (replace the path with this repository's path):
 
 ```sh
-python postmark_batch.py input.jsonl watermarked.jsonl
-python postmark_batch.py --detect watermarked.jsonl scores.csv
+python /path/to/posthoc-watermarking/repro/postmark/postmark_batch.py input.jsonl watermarked.jsonl
+python /path/to/posthoc-watermarking/repro/postmark/postmark_batch.py --detect watermarked.jsonl scores.csv
 ```
 
 Detection reports word-presence scores. The default OpenAI embedder and inserter use paid API requests.
@@ -20,11 +20,11 @@ Detection reports word-presence scores. The default OpenAI embedder and inserter
 ## SemStamp
 
 Set up a separate [SemStamp checkout](https://github.com/abehou/SemStamp) with its dependencies and NLTK punkt
-data. Copy `semstamp/semstamp_batch.py` into the checkout root, then run from there with a CUDA GPU:
+data. Run the repository wrapper from the SemStamp checkout root with a CUDA GPU:
 
 ```sh
-python semstamp_batch.py input.jsonl watermarked.jsonl
-python semstamp_batch.py --detect watermarked.jsonl scores.csv
+python /path/to/posthoc-watermarking/repro/semstamp/semstamp_batch.py input.jsonl watermarked.jsonl
+python /path/to/posthoc-watermarking/repro/semstamp/semstamp_batch.py --detect watermarked.jsonl scores.csv
 ```
 
 Add `--mode k-semstamp` to both commands for k-SemStamp. Generation uses the first line of the input as the title in

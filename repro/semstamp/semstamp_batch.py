@@ -46,7 +46,7 @@ def main():
     parser.add_argument('--detect', action='store_true', help='Write detection z-scores as CSV')
     parser.add_argument('--mode', choices=('semstamp', 'k-semstamp'), default='semstamp')
     parser.add_argument('--centers', type=Path,
-                        default=Path(__file__).resolve().parent / 'centroids/c4-cluster_8_centers.pt')
+                        default=Path.cwd() / 'centroids/c4-cluster_8_centers.pt')
     parser.add_argument('--max-new-tokens', type=int, default=205)
     parser.add_argument('--min-new-tokens', type=int, default=195)
     parser.add_argument('--generation-attempts', type=int, default=3,
@@ -68,6 +68,8 @@ def main():
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
+    # The script may live outside the checkout; resolve upstream imports from cwd.
+    sys.path.insert(0, str(Path.cwd().resolve()))
     import torch
     from tqdm import tqdm
 

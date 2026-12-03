@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Score attacked JSONL files, writing CSV reports beside each input.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+input_root="$root/data/batch-openai/attacked"
+: "${POSTMARK_DIR:?Set POSTMARK_DIR to the PostMark checkout}"
+: "${SEMSTAMP_DIR:?Set SEMSTAMP_DIR to the SemStamp checkout}"
+postmark_dir=$(cd "$POSTMARK_DIR" && pwd -P)
+semstamp_dir=$(cd "$SEMSTAMP_DIR" && pwd -P)
+postmark_python=${POSTMARK_PYTHON:-python}
+semstamp_python=${SEMSTAMP_PYTHON:-python}
+
+[[ -f "$postmark_dir/postmark/models.py" ]] || { echo 'Missing PostMark code in checkout.' >&2; exit 1; }
+[[ -f "$semstamp_dir/detection_utils.py" ]] || { echo 'Missing SemStamp code in checkout.' >&2; exit 1; }
+[[ -d "$input_root" ]] || { echo "Missing input directory: $input_root" >&2; exit 1; }
+
+detect=(uv run posthoc-watermarking detect-many)
+if [[ -f "$root/openai.key" ]]; then
+    detect+=(--api-key "$root/openai.key")
+fi
+
+run_detection() {
+    local source=$1 output=$2
+    shift 2
+    # Upstream wrappers overwrite outputs; protect all sidecars consistently.
+    if [[ -e "$output" ]]; then
+        echo "Report already exists: $output" >&2
+        return 1
+    fi
+    echo "Scoring $source -> $output" >&2
+    "${detect[@]}" "$source" "$output" "$@"
+}
+
+cd "$root"
+while IFS= read -r -d '' source; do
+    name=${source##*/}
+    report=${source%.jsonl}.csv
+    case "$name" in
+        *postmark-original*)
+            [[ ! -e "$report" ]] || { echo "Report already exists: $report" >&2; exit 1; }
+            echo "Scoring $source -> $report (PostMark)" >&2
+            (cd "$postmark_dir" && "$postmark_python" "$root/repro/postmark/postmark_batch.py" "$source" "$report" --detect)
+            ;;
+        *semstamp-original*)
+            [[ ! -e "$report" ]] || { echo "Report already exists: $report" >&2; exit 1; }
+            echo "Scoring $source -> $report (SemStamp)" >&2
+            (cd "$semstamp_dir" && "$semstamp_python" "$root/repro/semstamp/semstamp_batch.py" "$source" "$report" --detect)
+            ;;
+        *semstamp*) run_detection "$source" "$report" --scoring semstamp ;;
+        *semfield*) run_detection "$source" "$report" --scoring semfield ;;
+        *contrastive-fourier*) run_detection "$source" "$report" --scoring contrastive --seeding fourier ;;
+        *ordinary-fourier*) run_detection "$source" "$report" --scoring ordinary --seeding fourier ;;
+        *contrastive-lsh*) run_detection "$source" "$report" --scoring contrastive --seeding lsh ;;
+        *ordinary-lsh*) run_detection "$source" "$report" --scoring ordinary --seeding lsh ;;
+        *contrastive-positional*)
+            run_detection "$source" "$report" --scoring contrastive --seeding positional
+            run_detection "$source" "${source%.jsonl}-aligned.csv" --scoring contrastive --seeding positional --align
+            ;;
+        *ordinary-positional*)
+            run_detection "$source" "$report" --scoring ordinary --seeding positional
+            run_detection "$source" "${source%.jsonl}-aligned.csv" --scoring ordinary --seeding positional --align
+            ;;
+        *) echo "Unknown watermark configuration: $source" >&2; exit 1 ;;
+    esac
+done < <(find "$input_root" -type f -name '*.jsonl' -print0)
