@@ -72,6 +72,37 @@ def connect(path, *, create):
         yield db
 
 
+# Stored instead of a key file path for keys given directly, which must never be written to disk.
+DIRECT_KEY_PREFIX = 'direct-key:'
+
+
+def key_reference(key_file) -> str | None:
+    """Describe the credentials of a batch for the tracking store, without storing a secret."""
+
+    from .provider import ApiKey
+
+    if isinstance(key_file, ApiKey):
+        return DIRECT_KEY_PREFIX + key_file.fingerprint()
+    return str(key_file.resolve()) if key_file else None
+
+
+def resolve_key_reference(reference: str | None):
+    """Recover the key file, or the matching directly given key of the current run, from a stored reference."""
+
+    if not reference or not reference.startswith(DIRECT_KEY_PREFIX):
+        return Path(reference) if reference else None
+
+    from .provider import ApiKey
+
+    context = click.get_current_context(silent=True)
+    params = context.params if context is not None else {}
+    for key in (params.get('api_key_file'), params.get('api_key_embed_file')):
+        if isinstance(key, ApiKey) and DIRECT_KEY_PREFIX + key.fingerprint() == reference:
+            return key
+    raise click.ClickException('These batches were submitted with an API key given in code. '
+                               'Pass the same key to cancel them.')
+
+
 def remember_batch(batch_id, request_hash, *, embedding):
     """Record a submitted batch and the provider that owns it."""
 
@@ -85,7 +116,7 @@ def remember_batch(batch_id, request_hash, *, embedding):
                 key_file = options.get('api_key_embed_file') or key_file
                 endpoint = options.get('endpoint_embed') or endpoint
             db.execute('INSERT OR REPLACE INTO api_batches VALUES (?, ?, ?, ?)',
-                       (batch_id, request_hash, str(key_file.resolve()) if key_file else None,
+                       (batch_id, request_hash, key_reference(key_file),
                         endpoint or os.environ.get('OPENAI_BASE_URL')))
             db.commit()
 
@@ -212,7 +243,7 @@ def cancel_batches(path):
         # Group batches by the credentials and endpoint that submitted them.
         routes = defaultdict(list)
         for batch_id, key_file, url in db.execute('SELECT id, api_key_file, endpoint FROM api_batches'):
-            routes[Path(key_file) if key_file else None, url].append(batch_id)
+            routes[resolve_key_reference(key_file), url].append(batch_id)
         if not routes:
             click.echo('No submitted batches found for this command.')
             return False

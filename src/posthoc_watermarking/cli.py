@@ -117,7 +117,8 @@ def validate_single_output(output: Path | None, protected: tuple[Path | None, ..
 
     if output is None or not output.exists():
         return
-    if any(output.samefile(path) for path in protected if path is not None):
+    # Keys given directly through the Python API are not files.
+    if any(output.samefile(path) for path in protected if isinstance(path, Path)):
         raise click.BadParameter('Choose an output file distinct from the input and API key files.',
                                  param_hint=param_hint)
 
@@ -241,7 +242,7 @@ def main() -> None:
 @click.argument('output_file', type=OutputFile)
 @embed_options
 @run_options
-def embed(cancel: bool, yes: bool, **options) -> None:
+def embed(cancel: bool, yes: bool, **options) -> dict | None:
     """Watermark INPUT_FILE and report the change in scores."""
 
     if cancel:
@@ -260,12 +261,11 @@ def embed(cancel: bool, yes: bool, **options) -> None:
     embed_counted = partial(embed_text, report_counts=True)
     if options['batch']:
         from .checkpoints import run_with_batch_checkpoint
-        run_with_batch_checkpoint('embed', embed_counted, options | {'yes': yes})
-        return
+        return run_with_batch_checkpoint('embed', embed_counted, options | {'yes': yes})
     if output.is_file():
         from .documents import confirm_overwrite
         confirm_overwrite(f'Overwrite {output}?', yes)
-    embed_counted(**options)
+    return embed_counted(**options)
 
 
 @main.command()
@@ -274,7 +274,7 @@ def embed(cancel: bool, yes: bool, **options) -> None:
 @click.argument('output_file', required=False, type=OutputFile)
 @detect_options
 @run_options
-def detect(cancel: bool, yes: bool, **options) -> None:
+def detect(cancel: bool, yes: bool, **options) -> dict | None:
     """Measure watermark alignment in INPUT_FILE."""
 
     output = options['output_file']
@@ -288,7 +288,7 @@ def detect(cancel: bool, yes: bool, **options) -> None:
                         options['fourier_mc_method'])
     validate_fourier_dimensions(options['scoring'], options['seeding'], options['dimensions'])
     if output is not None and any(output.resolve() == path.resolve() for path in (
-            options['input_file'], options['api_key_file'], options['api_key_embed_file']) if path is not None):
+            options['input_file'], options['api_key_file'], options['api_key_embed_file']) if isinstance(path, Path)):
         raise click.BadParameter('Choose an output file distinct from the input and API key files.',
                                  param_hint='output_file')
 
@@ -296,16 +296,15 @@ def detect(cancel: bool, yes: bool, **options) -> None:
 
     if options['batch']:
         from .checkpoints import run_with_batch_checkpoint
-        run_with_batch_checkpoint('detect', detect_text, options | {'yes': yes})
-        return
+        return run_with_batch_checkpoint('detect', detect_text, options | {'yes': yes})
     if output is not None and output.is_file():
         from .documents import confirm_overwrite
         confirm_overwrite(f'Overwrite {output}?', yes)
-    detect_text(**options)
+    return detect_text(**options)
 
 
 def run_many(operation: str, input_path: Path, output: Path | None, options: dict, *, cancel: bool, yes: bool,
-             no_report: bool = False) -> None:
+             no_report: bool = False) -> dict | None:
     """Validate and run ``embed-many`` or ``detect-many``."""
 
     import sqlite3
@@ -327,7 +326,7 @@ def run_many(operation: str, input_path: Path, output: Path | None, options: dic
     from .collection import run_collection
 
     try:
-        run_collection(operation, input_path, output, options, yes=yes, no_report=no_report)
+        return run_collection(operation, input_path, output, options, yes=yes, no_report=no_report)
     except (OSError, UnicodeError, sqlite3.Error) as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -339,10 +338,10 @@ def run_many(operation: str, input_path: Path, output: Path | None, options: dic
 @watermark_options
 @embed_options
 @run_options
-def embed_many(input_path: Path, output: Path, no_report: bool, cancel: bool, yes: bool, **options) -> None:
+def embed_many(input_path: Path, output: Path, no_report: bool, cancel: bool, yes: bool, **options) -> dict | None:
     """Embed a directory of .txt files or JSONL file."""
 
-    run_many('embed', input_path, output, options, cancel=cancel, yes=yes, no_report=no_report)
+    return run_many('embed', input_path, output, options, cancel=cancel, yes=yes, no_report=no_report)
 
 
 @main.command('detect-many')
@@ -351,10 +350,10 @@ def embed_many(input_path: Path, output: Path, no_report: bool, cancel: bool, ye
 @watermark_options
 @detect_options
 @run_options
-def detect_many(input_path: Path, output: Path | None, cancel: bool, yes: bool, **options) -> None:
+def detect_many(input_path: Path, output: Path | None, cancel: bool, yes: bool, **options) -> dict | None:
     """Detect a directory of .txt files or JSONL file. Print results when OUTPUT is omitted."""
 
-    run_many('detect', input_path, output, options, cancel=cancel, yes=yes)
+    return run_many('detect', input_path, output, options, cancel=cancel, yes=yes)
 
 
 @main.command()
@@ -382,14 +381,14 @@ def summary(input_file: Path) -> None:
 @click.option('--max-sentences', type=click.IntRange(min=2), default=10_000, show_default=True,
               help='Maximum calibration sentences to sample.')
 @click.option('-y', '--yes', is_flag=True, help='Overwrite the output without asking.')
-def fit_embedding_transform(inputs: tuple[Path, ...], output: Path, yes: bool, **options) -> None:
+def fit_embedding_transform(inputs: tuple[Path, ...], output: Path, yes: bool, **options) -> dict:
     """Fit a reusable transform from independent calibration JSONL files or text directories."""
 
     output = output.resolve()
     # The output must not replace an input, the key file, or add a .txt file to an input directory.
     if any(output == path.resolve() or
            (path.is_dir() and output.suffix.lower() == '.txt' and output.is_relative_to(path.resolve()))
-           for path in (*inputs, options['api_key_file']) if path is not None):
+           for path in (*inputs, options['api_key_file']) if isinstance(path, Path)):
         raise click.UsageError('Output must be separate from the calibration inputs and API key.')
 
     from .documents import confirm_overwrite
@@ -400,6 +399,7 @@ def fit_embedding_transform(inputs: tuple[Path, ...], output: Path, yes: bool, *
     transform = fit(inputs, output, **options)
     click.echo(f'Saved {options["mode"]} transform fitted on {transform["sentences"]} sentences '
                f'to {os.path.relpath(output)}.')
+    return transform
 
 
 # --------------------------------------------------------------------------------------------------

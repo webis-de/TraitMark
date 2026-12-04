@@ -75,7 +75,7 @@ def collection_inputs(source, output, api_key_file, operation='embed', batch=Fal
 
     targets = [output / key for key, _ in documents] if directory else [output]
     inputs = {source / key for key, _ in documents} if source.is_dir() else {source}
-    inputs.update(path.resolve() for path in (api_key_file, api_key_embed_file) if path is not None)
+    inputs.update(path.resolve() for path in (api_key_file, api_key_embed_file) if isinstance(path, Path))
     for target in targets:
         if directory:
             check_target(target, output)
@@ -421,10 +421,27 @@ def process_pending(db, operation, documents, done, output, directory, options):
 
 
 def saved_statistics(db) -> list[dict]:
+    """All statistics committed to a checkpoint."""
+
     return [json.loads(saved) for (saved,) in db.execute('SELECT statistics FROM results')]
 
 
-def run_without_output(operation: str, source: Path, options: dict) -> None:
+def statistics_by_id(db, documents) -> dict[DocumentId, dict]:
+    """Map each document ID to its statistics, in input order."""
+
+    saved = {token: json.loads(statistics) for token, statistics in db.execute('SELECT id, statistics FROM results')}
+    return {key: saved[json.dumps(key)] for key, _ in documents if json.dumps(key) in saved}
+
+
+def checkpoint_path(operation: str, output: Path, directory: bool) -> Path:
+    """Locate the checkpoint of a collection run: inside an output directory, or next to an output file."""
+
+    if directory:
+        return output / f'.~{operation}-batch.sqlite3'
+    return output.with_name(f'.~{output.name}.{operation}-batch.sqlite3')
+
+
+def run_without_output(operation: str, source: Path, options: dict) -> dict[DocumentId, dict]:
     """Process a collection and only print the results (``detect-many`` without OUTPUT)."""
 
     documents = read_documents(source.resolve())
@@ -435,7 +452,9 @@ def run_without_output(operation: str, source: Path, options: dict) -> None:
                    'statistics TEXT)')
         process_pending(db, operation, documents, set(), None, source.is_dir(), options)
         report_collection_summary(saved_statistics(db), operation, options)
+        results = statistics_by_id(db, documents)
     click.echo(f'Completed {len(documents)} documents.', err=True)
+    return results
 
 
 def fsync_file_and_directory(path: Path) -> None:
@@ -468,16 +487,15 @@ def detection_report_path(operation: str, source: Path, output: Path, options: d
 
 
 def run_collection(operation: str, source: Path, output: Path | None, options: dict, *,
-                   yes: bool = False, no_report: bool = False) -> None:
-    """Run or resume ``embed-many`` or ``detect-many``.
+                   yes: bool = False, no_report: bool = False) -> dict[DocumentId, dict]:
+    """Run or resume ``embed-many`` or ``detect-many`` and return the statistics of each document.
 
     ``options`` holds the per-document settings of :func:`watermarking.embed_text` or
     :func:`watermarking.detect_text`. They are validated by the CLI.
     """
 
     if output is None:
-        run_without_output(operation, source, options)
-        return
+        return run_without_output(operation, source, options)
 
     source, output = source.resolve(), output.resolve()
     report_output = detection_report_path(operation, source, output, options, no_report, yes)
@@ -489,8 +507,7 @@ def run_collection(operation: str, source: Path, output: Path | None, options: d
     if transform is not None and any(target.resolve() == transform.path for target in targets):
         raise click.UsageError('Output must be distinct from the embedding transform file.')
 
-    state = (output / f'.~{operation}-batch.sqlite3' if directory
-             else output.with_name(f'.~{output.name}.{operation}-batch.sqlite3'))
+    state = checkpoint_path(operation, output, directory)
     signature = checkpoint_signature(operation, source, output, options, documents)
     with lock_checkpoint(state):
         with closing(sqlite3.connect(state, timeout=0)) as db:
@@ -514,6 +531,7 @@ def run_collection(operation: str, source: Path, output: Path | None, options: d
                 raise
 
             report_collection_summary(saved_statistics(db), operation, options)
+            results = statistics_by_id(db, documents)
             if report_output is not None:
                 export_embedding_detection(db, documents, report_output, options)
                 click.echo(f'Detection report: {os.path.relpath(report_output)}', err=True)
@@ -524,3 +542,4 @@ def run_collection(operation: str, source: Path, output: Path | None, options: d
             fsync_file_and_directory(output)
         remove_checkpoint(state)
     click.echo(f'Completed {len(documents)} documents. Output: {os.path.relpath(output)}', err=True)
+    return results

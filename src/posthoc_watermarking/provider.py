@@ -68,11 +68,30 @@ def describe_api_error(exc: Exception) -> str:
     return message
 
 
-def read_api_key(api_key_file: Path | None) -> str | None:
-    """Read the optional API key file."""
+class ApiKey(str):
+    """An API key given directly (through the Python API) instead of in a key file.
+
+    It is accepted wherever a key file is, and its repr hides the secret.
+    """
+
+    def __repr__(self) -> str:
+        return 'ApiKey(***)'
+
+    def fingerprint(self) -> str:
+        """A short, non-secret identifier for matching the key later."""
+
+        return hashlib.sha256(self.strip().encode()).hexdigest()[:16]
+
+
+def read_api_key(api_key_file: Path | ApiKey | None) -> str | None:
+    """Return the API key from a key file or a directly given :class:`ApiKey`."""
 
     if api_key_file is None:
         return None
+    if isinstance(api_key_file, ApiKey):
+        if not api_key_file.strip():
+            raise click.BadParameter('The API key is empty.', param_hint='--api-key')
+        return str.strip(api_key_file)
     try:
         api_key = api_key_file.read_text().removeprefix('\ufeff').strip()
     except (OSError, UnicodeError) as exc:
