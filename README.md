@@ -65,13 +65,15 @@ import posthoc_watermarking
 api = posthoc_watermarking.ApiConfig(api_key='sk-...')
 result = posthoc_watermarking.embed('First sentence. Second sentence. Third sentence. Fourth sentence.', api=api)
 print(result.text)  # The watermarked text
+
 detection = posthoc_watermarking.detect(result.text, api=api)
 print(detection['rejected'], detection['p_value'])
 ```
 
-Settings shared by embedding and detection go into a `WatermarkConfig`. Pass the same one to both. API connection
-settings go into an `ApiConfig`. Give the key directly with `api_key` or in a file with `api_key_file`. Without either,
-`OPENAI_API_KEY` is used. Keys given directly are never printed or saved:
+`ApiConfig` uses the OpenAI API by default. Set `endpoint='...'` for a custom OpenAI-compatible API endpoint. Settings
+shared by embedding and detection go into a `WatermarkConfig`. Pass the same one to both. Give the key directly with
+`api_key` or in a file with `api_key_file`. Without either, `OPENAI_API_KEY` is used. Keys given directly are never
+printed or saved:
 
 ```python
 config = posthoc_watermarking.WatermarkConfig(scoring='contrastive', seeding='fourier', seed=1234)
