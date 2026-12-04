@@ -153,13 +153,17 @@ class InferenceServerLifecycleTests(unittest.TestCase):
         options = dict(embedding_model='e', paraphrase_model='p', host='127.0.0.1', port=8000, embedding_port=8001,
                        paraphrase_port=8002, embedding_gpu_memory_utilization=.4,
                        paraphrase_gpu_memory_utilization=.4, embedding_arg=(), paraphrase_arg=('--x',),
-                       startup_timeout=5, tensor_parallel_size=2, vllm_arg=('--max-model-len', '4096'))
+                       startup_timeout=5, tensor_parallel_size=2, vllm_arg=('--max-model-len', '4096'),
+                       embedding_device='cpu', paraphrase_device='2,3')
         with patch.object(inference_server, 'ProxyServer'), \
                 patch.object(inference_server.subprocess, 'Popen', return_value=process) as popen, \
                 patch.object(inference_server, 'wait_for_servers'), \
                 self.assertRaisesRegex(click.ClickException, 'server exited unexpectedly'):
             inference_server.serve(**options)
         self.assertEqual(popen.call_args.args[0][-1], '--x')
+        self.assertEqual(popen.call_args_list[0].kwargs['env']['CUDA_VISIBLE_DEVICES'], '')
+        self.assertIn('--device', popen.call_args_list[0].args[0])
+        self.assertEqual(popen.call_args_list[1].kwargs['env']['CUDA_VISIBLE_DEVICES'], '2,3')
         for call in popen.call_args_list:
             command = call.args[0]
             self.assertEqual(command[command.index('--tensor-parallel-size') + 1], '2')
