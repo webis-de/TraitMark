@@ -456,6 +456,20 @@ class SynonymAttack:
         return text
 
 
+class RemoveFirstSentenceAttack:
+    """Remove the first sentence while preserving the remaining text."""
+
+    def __init__(self) -> None:
+        self.segmenter = pysbd.Segmenter(language='en', char_span=True)
+
+    def text(self, text: str) -> str:
+        spans = [span for span in self.segmenter.segment(text) if span.sent.strip()]
+        if not spans:
+            return text
+        first = spans[0]
+        return text[:first.start] + text[first.end:]
+
+
 class SentenceMergeAttack:
     """Merge a deterministic sample of sentence boundaries with semicolons."""
 
@@ -555,6 +569,7 @@ def register_attack_commands(group: click.Group, many: bool) -> None:
         'full-paraphrase': 'Paraphrase each complete document with a local or OpenAI model.',
         'synonyms': 'Replace a proportion of words with WordNet synonyms.',
         'sentence-merges': 'Merge sentence boundaries with semicolons.',
+        'remove-first-sentence': 'Remove the first sentence of each document.',
     }
 
     for name, help_text in methods.items():
@@ -740,6 +755,8 @@ def process(
                 attack = BigramAttack(beams, threshold, device)
             elif method == 'synonyms':
                 attack = SynonymAttack(rate, seed, replace)
+            elif method == 'remove-first-sentence':
+                attack = RemoveFirstSentenceAttack()
             else:
                 attack = SentenceMergeAttack(rate, seed)
 

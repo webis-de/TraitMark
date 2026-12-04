@@ -26,10 +26,10 @@ from .detection import detection_statistics, random_key_p_value
 from .numba_kernels import band_scores, comparison_hits, parallel_comparison_hits, warm_alignment
 from .scoring import contrast_null_variance, difference, grouped_scores, random_key_vector, score_vectors
 
-
-FIXED_PATH_WEIGHT = .8
-EDIT_SEARCH_WEIGHT = .2
-DEFAULT_ALIGNMENT_DRIFT = 2
+FIXED_PATH_WEIGHT = .05
+EDIT_SEARCH_WEIGHT = .95
+DEFAULT_ALIGNMENT_EDITS = 8
+DEFAULT_ALIGNMENT_DRIFT = 5
 
 
 def best_path(scores, length, edits, gap_cost, sign, *, drift, trace=False):
@@ -215,7 +215,7 @@ def detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided
     if scoring == 'contrastive' and not overlapping:
         paired_length = length - length % 2
         fixed_observations, fixed_sd = score_vectors(vectors[:paired_length], key_vectors[:paired_length],
-                                                    scoring, dimensions)
+                                                     scoring, dimensions)
     else:
         fixed_observations, fixed_sd = grouped_scores(vectors, key_vectors[:length], range(length), scoring, dimensions)
     fixed_statistics = detection_statistics(fixed_observations, fixed_sd, scoring, seed, alpha, one_sided=one_sided)

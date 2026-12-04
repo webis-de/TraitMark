@@ -22,8 +22,11 @@ merge_configs=(
     news-contrastive-fourier news-contrastive-positional
     news-semfield-16beams news-semstamp-16beams
 )
+remove_first_sentence_configs=(
+    news-contrastive-fourier news-contrastive-positional news-ordinary-positional
+)
 
-mkdir -p "$output_dir/full-paraphrase" "$output_dir/synonyms-content" "$output_dir/synonyms-all" "$output_dir/sentence-merges"
+mkdir -p "$output_dir/full-paraphrase" "$output_dir/synonyms-content" "$output_dir/synonyms-all" "$output_dir/sentence-merges" "$output_dir/remove-first-sentence"
 cd "$root"
 api_options=()
 if [[ -f "$root/openai.key" ]]; then
@@ -70,4 +73,8 @@ for name in "${merge_configs[@]}"; do
     for spec in 2:.02 5:.05 10:.1 20:.2; do
         attack_missing sentence-merges "$source" "$output_dir/sentence-merges/$name-${spec%%:*}.jsonl" --rate "${spec#*:}"
     done
+done
+for name in "${remove_first_sentence_configs[@]}"; do
+    source=$(source_for "$name")
+    attack_missing remove-first-sentence "$source" "$output_dir/remove-first-sentence/$name.jsonl"
 done

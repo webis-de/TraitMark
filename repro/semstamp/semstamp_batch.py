@@ -14,7 +14,7 @@ from pathlib import Path
 import sys
 
 
-def read_records(stream):
+def read_records(stream, allow_empty=False):
     """Read and validate input JSONL records."""
 
     seen = set()
@@ -28,8 +28,10 @@ def read_records(stream):
         except ValueError as exc:
             raise ValueError(f"line {number}: invalid JSON: {exc}") from exc
         if (not isinstance(record, dict) or type(record.get('id')) not in (str, int)
-                or not isinstance(record.get('text'), str) or not record['text'].strip()):
-            raise ValueError(f"line {number}: expected a nonempty text and a string or integer id")
+                or not isinstance(record.get('text'), str)
+                or (not allow_empty and not record['text'].strip())):
+            raise ValueError(f"line {number}: expected a {'text' if allow_empty else 'nonempty text'} "
+                             "and a string or integer id")
         key = (type(record['id']), record['id'])
         if key in seen:
             raise ValueError(f"line {number}: duplicate id {record['id']!r}")
@@ -64,7 +66,7 @@ def main():
     try:
         with ExitStack() as stack:
             source = sys.stdin if args.input == '-' else stack.enter_context(open(args.input, ))
-            records = list(read_records(source))
+            records = list(read_records(source, allow_empty=args.detect))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
@@ -134,7 +136,7 @@ def create_detector(mode, embedder, centers):
                 raise ValueError(f"invalid prompt for id {record['id']!r}")
             sentences.insert(0, prompt)
         if len(sentences) < 2:
-            raise ValueError(f"at least two sentences are required for id {record['id']!r}")
+            return [record['id'], None, 0]
         if mode == 'semstamp':
             score = detect_lsh(sentences, embedder, lmbd=0.25, lsh_dim=3)
         else:

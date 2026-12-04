@@ -25,7 +25,7 @@ import click
 from openai import OpenAI, OpenAIError
 from tqdm import tqdm
 
-from .alignment import DEFAULT_ALIGNMENT_DRIFT, detect_aligned, scoring_workers
+from .alignment import DEFAULT_ALIGNMENT_DRIFT, DEFAULT_ALIGNMENT_EDITS, detect_aligned, scoring_workers
 from .batch_tracking import cancel_current_batches
 from .bertscore import bertscore, bertscore_many
 from .collection_batch import segment_document
@@ -468,7 +468,7 @@ def embed(
 @text_options
 @click.argument('output_file', required=False, type=click.Path(dir_okay=False, writable=True, path_type=Path))
 @click.option('--align', is_flag=True, help='Combine fixed and edit-search alignment with random-key calibration.')
-@click.option('--alignment-edits', type=click.IntRange(min=1), default=2, show_default=True,
+@click.option('--alignment-edits', type=click.IntRange(min=1), default=DEFAULT_ALIGNMENT_EDITS, show_default=True,
               help='Maximum total insertions and deletions with --align.')
 @click.option('--alignment-drift', type=click.IntRange(min=1), default=DEFAULT_ALIGNMENT_DRIFT, show_default=True,
               help='Maximum offset in either direction between sentence and key positions with --align.')
