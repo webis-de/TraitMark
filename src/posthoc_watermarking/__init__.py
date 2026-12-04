@@ -11,3 +11,20 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+"""Embed and detect post-hoc text watermarks.
+
+Example::
+
+    import posthoc_watermarking as pw
+
+    watermarked = pw.embed(text)
+    statistics = pw.detect(watermarked.text)
+    print(statistics['rejected'], statistics['p_value'])
+"""
+
+from .api import (ApiConfig, Embedding, WatermarkConfig, WatermarkError, detect, detect_many, embed, embed_many,
+                  fit_embedding_transform)
+
+__all__ = ['ApiConfig', 'Embedding', 'WatermarkConfig', 'WatermarkError', 'detect', 'detect_many', 'embed',
+           'embed_many', 'fit_embedding_transform']

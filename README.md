@@ -55,6 +55,48 @@ Two options decide how the watermark works. The defaults suit most uses.
 By default, embedding pushes the scores in whichever direction is easier for the document, and detection tests both
 directions. Pass `--one-sided` to both `embed` and `detect` to always use the positive direction.
 
+## Python API
+
+The watermarking functionality is also exposed as a Python API:
+
+```python
+import posthoc_watermarking
+
+api = posthoc_watermarking.ApiConfig(api_key='sk-...')
+result = posthoc_watermarking.embed('First sentence. Second sentence. Third sentence. Fourth sentence.', api=api)
+print(result.text)  # The watermarked text
+detection = posthoc_watermarking.detect(result.text, api=api)
+print(detection['rejected'], detection['p_value'])
+```
+
+Settings shared by embedding and detection go into a `WatermarkConfig`. Pass the same one to both. API connection
+settings go into an `ApiConfig`. Give the key directly with `api_key` or in a file with `api_key_file`. Without either,
+`OPENAI_API_KEY` is used. Keys given directly are never printed or saved:
+
+```python
+config = posthoc_watermarking.WatermarkConfig(scoring='contrastive', seeding='fourier', seed=1234)
+api = posthoc_watermarking.ApiConfig(endpoint='http://localhost:8000/v1', api_key_file='openai.key')
+
+result = posthoc_watermarking.embed(text, config, api=api, paraphrase_model='Qwen/Qwen3-8B', thinking_effort='none')
+detection = posthoc_watermarking.detect(result.text, config, api=api)
+```
+
+**NOTE:** The default watermark key seed is `42`, which should definitely be changed with a custom `WatermarkConfig`.
+
+The API calls map to the CLI endpoints as follows:
+
+| Function                                   | Command                   | Returns                                    |
+|--------------------------------------------|---------------------------|--------------------------------------------|
+| `embed(text, config)`                      | `embed`                   | `Embedding` with `.text` and `.statistics` |
+| `detect(text, config)`                     | `detect`                  | statistics `dict`                          |
+| `embed_many(source, output, config)`       | `embed-many`              | statistics by document ID                  |
+| `detect_many(source, output=None, config)` | `detect-many`             | statistics by document ID                  |
+| `fit_embedding_transform(inputs, output)`  | `fit-embedding-transform` | the transform `dict`                       |
+
+Each function takes the options of its command as keyword arguments, with the same names and defaults (for example
+`candidates`, `beams` or `align`). The API functions are quiet by default. Pass `verbose=True` to see reports, summaries
+and progress bars.
+
 ## Processing collections
 
 `embed-many` and `detect-many` take a directory of `.txt` files or a JSONL file with one document per line:
