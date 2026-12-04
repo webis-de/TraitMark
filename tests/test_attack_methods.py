@@ -164,10 +164,14 @@ class InferenceServerLifecycleTests(unittest.TestCase):
         self.assertEqual(popen.call_args_list[0].kwargs['env']['CUDA_VISIBLE_DEVICES'], '')
         self.assertIn('--device', popen.call_args_list[0].args[0])
         self.assertEqual(popen.call_args_list[1].kwargs['env']['CUDA_VISIBLE_DEVICES'], '2,3')
+        embed_cmd, paraphrase_cmd = (call.args[0] for call in popen.call_args_list)
+        self.assertNotIn('--max-num-seqs', embed_cmd)
+        self.assertEqual(paraphrase_cmd[paraphrase_cmd.index('--max-num-seqs') + 1], '32')
+        self.assertEqual(paraphrase_cmd[paraphrase_cmd.index('--max-model-len') + 1], '16384')
         for call in popen.call_args_list:
             command = call.args[0]
             self.assertEqual(command[command.index('--tensor-parallel-size') + 1], '2')
-            self.assertEqual(command[command.index('--max-model-len') + 1], '4096')
+            self.assertEqual(command[len(command) - 1 - command[::-1].index('--max-model-len') + 1], '4096')
 
 
 if __name__ == '__main__':

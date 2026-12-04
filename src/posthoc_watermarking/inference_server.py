@@ -175,7 +175,8 @@ def serve(*, embedding_model: str, paraphrase_model: str, host: str, port: int, 
           paraphrase_port: int, embedding_gpu_memory_utilization: float, paraphrase_gpu_memory_utilization: float,
           embedding_arg: tuple[str, ...], paraphrase_arg: tuple[str, ...], startup_timeout: int,
           vllm_arg: tuple[str, ...] = (), tensor_parallel_size: int = 1,
-          embedding_device: str | None = None, paraphrase_device: str | None = None) -> None:
+          embedding_device: str | None = None, paraphrase_device: str | None = None,
+          paraphrase_max_num_seqs: int = 32, paraphrase_max_model_len: int = 16384) -> None:
     """Start one vLLM server per model and expose both through a single proxy endpoint.
 
     Runs until interrupted or until a backend exits, and stops both backends on exit.
@@ -206,7 +207,9 @@ def serve(*, embedding_model: str, paraphrase_model: str, host: str, port: int, 
                     env['CUDA_VISIBLE_DEVICES'] = '' if device.lower() == 'cpu' else device
                 cmd = ['vllm', 'serve', model, '--host', BACKEND_HOST, '--port', str(backend_port),
                        '--gpu-memory-utilization', str(memory), '--tensor-parallel-size', str(tensor_parallel_size),
-                       *(['--device', 'cpu'] if device and device.lower() == 'cpu' else []), *vllm_arg, *extra]
+                       *(['--device', 'cpu'] if device and device.lower() == 'cpu' else []),
+                       *(['--max-num-seqs', str(paraphrase_max_num_seqs), '--max-model-len',
+                          str(paraphrase_max_model_len)] if name == 'Paraphrase' else []), *vllm_arg, *extra]
                 click.echo(f'Starting {name.lower()} model {model}.', err=True)
                 process = subprocess.Popen(cmd, env=env)
                 stack.callback(stop_process, process)

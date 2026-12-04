@@ -553,13 +553,18 @@ for _name in ATTACKS:
 @click.option('--embedding-port', type=click.IntRange(1, 65535), default=8001, show_default=True)
 @click.option('--paraphrase-port', type=click.IntRange(1, 65535), default=8002, show_default=True)
 @click.option('--embedding-device', help='CUDA device IDs (comma-separated), or cpu; defaults to inherited visibility.')
-@click.option('--paraphrase-device', help='CUDA device IDs (comma-separated), or cpu; defaults to inherited visibility.')
+@click.option('--paraphrase-device',
+              help='CUDA device IDs (comma-separated), or cpu; defaults to inherited visibility.')
 @click.option('--embedding-gpu-memory-utilization', type=click.FloatRange(min=0, max=1, min_open=True),
               default=0.1, show_default=True)
 @click.option('--paraphrase-gpu-memory-utilization', type=click.FloatRange(min=0, max=1, min_open=True),
               default=0.8, show_default=True)
 @click.option('--embedding-arg', multiple=True, help='Additional vLLM argument for the embedding server. Repeatable.')
 @click.option('--paraphrase-arg', multiple=True, help='Additional vLLM argument for the paraphrase server. Repeatable.')
+@click.option('--paraphrase-max-model-len', type=click.IntRange(min=1), default=16384, show_default=True,
+              help='Maximum prompt plus output length for the paraphrase server.')
+@click.option('--paraphrase-max-num-seqs', type=click.IntRange(min=1), default=32, show_default=True,
+              help='Maximum concurrent sequences for the paraphrase server.')
 @click.option('-a', '--vllm-arg', multiple=True,
               help='Additional argument for both vLLM servers. Repeat for each token.')
 @click.option('-p', '--tensor-parallel-size', type=click.IntRange(min=1), default=1, show_default=True,
