@@ -132,7 +132,7 @@ class ValidationTests(unittest.TestCase):
             Path('input.txt').write_text('First. Second.')
             self.assert_fails(['attack', 'synonyms', 'input.txt', 'out.txt', '--rate', '.1', '--rate', '.1'],
                               'Each --rate must be distinct')
-            self.assert_fails(['serve', '--embedding-model', 'e', '--paraphrase-model', 'p', '--port', '8001'],
+            self.assert_fails(['serve', 'p', 'e', '--port', '8001'],
                               'ports must be distinct')
 
     def test_non_finite_floats_are_rejected(self):

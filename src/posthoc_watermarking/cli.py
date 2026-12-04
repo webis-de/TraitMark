@@ -546,8 +546,8 @@ for _name in ATTACKS:
 # --------------------------------------------------------------------------------------------------
 
 @main.command()
-@click.option('-e', '--embedding-model', required=True, help='Hugging Face embedding model or local path.')
-@click.option('-p', '--paraphrase-model', required=True, help='Hugging Face generative model or local path.')
+@click.argument('paraphrase_model')
+@click.argument('embedding_model')
 @click.option('--host', default='127.0.0.1', show_default=True, help='Address for the shared endpoint.')
 @click.option('--port', type=click.IntRange(1, 65535), default=8000, show_default=True)
 @click.option('--embedding-port', type=click.IntRange(1, 65535), default=8001, show_default=True)
@@ -558,8 +558,9 @@ for _name in ATTACKS:
               default=0.4, show_default=True)
 @click.option('--embedding-arg', multiple=True, help='Additional vLLM argument for the embedding server. Repeatable.')
 @click.option('--paraphrase-arg', multiple=True, help='Additional vLLM argument for the paraphrase server. Repeatable.')
-@click.option('--vllm-arg', multiple=True, help='Additional argument for both vLLM servers. Repeat for each token.')
-@click.option('-t', '--tensor-parallel-size', type=click.IntRange(min=1), default=1, show_default=True,
+@click.option('-a', '--vllm-arg', multiple=True,
+              help='Additional argument for both vLLM servers. Repeat for each token.')
+@click.option('-p', '--tensor-parallel-size', type=click.IntRange(min=1), default=1, show_default=True,
               help='Number of GPUs used for tensor parallelism by each vLLM server.')
 @click.option('--startup-timeout', type=click.IntRange(min=1), default=900, show_default=True)
 def serve(**options) -> None:
