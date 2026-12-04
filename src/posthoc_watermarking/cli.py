@@ -552,10 +552,12 @@ for _name in ATTACKS:
 @click.option('--port', type=click.IntRange(1, 65535), default=8000, show_default=True)
 @click.option('--embedding-port', type=click.IntRange(1, 65535), default=8001, show_default=True)
 @click.option('--paraphrase-port', type=click.IntRange(1, 65535), default=8002, show_default=True)
+@click.option('--embedding-device', help='CUDA device IDs (comma-separated), or cpu; defaults to inherited visibility.')
+@click.option('--paraphrase-device', help='CUDA device IDs (comma-separated), or cpu; defaults to inherited visibility.')
 @click.option('--embedding-gpu-memory-utilization', type=click.FloatRange(min=0, max=1, min_open=True),
-              default=0.4, show_default=True)
+              default=0.1, show_default=True)
 @click.option('--paraphrase-gpu-memory-utilization', type=click.FloatRange(min=0, max=1, min_open=True),
-              default=0.4, show_default=True)
+              default=0.8, show_default=True)
 @click.option('--embedding-arg', multiple=True, help='Additional vLLM argument for the embedding server. Repeatable.')
 @click.option('--paraphrase-arg', multiple=True, help='Additional vLLM argument for the paraphrase server. Repeatable.')
 @click.option('-a', '--vllm-arg', multiple=True,

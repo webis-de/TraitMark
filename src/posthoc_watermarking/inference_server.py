@@ -20,6 +20,7 @@ routes embedding requests to the embedding backend and everything else to the pa
 
 import http.client
 import json
+import os
 import signal
 import subprocess
 import time
@@ -173,7 +174,8 @@ def wait_for_servers(servers, timeout):
 def serve(*, embedding_model: str, paraphrase_model: str, host: str, port: int, embedding_port: int,
           paraphrase_port: int, embedding_gpu_memory_utilization: float, paraphrase_gpu_memory_utilization: float,
           embedding_arg: tuple[str, ...], paraphrase_arg: tuple[str, ...], startup_timeout: int,
-          vllm_arg: tuple[str, ...] = (), tensor_parallel_size: int = 1) -> None:
+          vllm_arg: tuple[str, ...] = (), tensor_parallel_size: int = 1,
+          embedding_device: str | None = None, paraphrase_device: str | None = None) -> None:
     """Start one vLLM server per model and expose both through a single proxy endpoint.
 
     Runs until interrupted or until a backend exits, and stops both backends on exit.
@@ -198,11 +200,15 @@ def serve(*, embedding_model: str, paraphrase_model: str, host: str, port: int, 
             stack.callback(proxy.server_close)
             servers = {}
             for name, (model, backend_port, memory, extra) in commands.items():
+                device = embedding_device if name == 'Embedding' else paraphrase_device
+                env = os.environ.copy()
+                if device is not None:
+                    env['CUDA_VISIBLE_DEVICES'] = '' if device.lower() == 'cpu' else device
                 cmd = ['vllm', 'serve', model, '--host', BACKEND_HOST, '--port', str(backend_port),
                        '--gpu-memory-utilization', str(memory), '--tensor-parallel-size', str(tensor_parallel_size),
-                       *vllm_arg, *extra]
+                       *(['--device', 'cpu'] if device and device.lower() == 'cpu' else []), *vllm_arg, *extra]
                 click.echo(f'Starting {name.lower()} model {model}.', err=True)
-                process = subprocess.Popen(cmd)
+                process = subprocess.Popen(cmd, env=env)
                 stack.callback(stop_process, process)
                 servers[name] = (process, backend_port)
                 # Start backends one at a time, so that each sizes its GPU memory share after the previous one
