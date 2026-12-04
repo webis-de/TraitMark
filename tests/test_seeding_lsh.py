@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pysbd
 from click.testing import CliRunner
 
+from posthoc_watermarking import watermarking
 from posthoc_watermarking import cli as c
 from posthoc_watermarking import rewrites
 from posthoc_watermarking import scoring as scoring_module
@@ -145,7 +146,7 @@ class SemanticLSHTests(unittest.TestCase):
         embedded = [scoring_module.Sentence(opposite, [key_vector, opposite], (0., 0.)),
                     scoring_module.Sentence(key_vector, [key_vector], (0., 0.))]
         with redirect_stdout(io.StringIO()):
-            rendered, selection = c.choose_seeded_rewrites(
+            rendered, selection = watermarking.choose_seeded_rewrites(
                 text, spans, embedded, paraphrases, 'ordinary', 'en', SemanticLSH(42, 2, margin=0.), 'lsh', True,
             )
         self.assertEqual(rendered, 'Good. Next.')
@@ -153,7 +154,7 @@ class SemanticLSHTests(unittest.TestCase):
         expected, _ = SemanticLSH(42, 2).score([opposite, key_vector], 'ordinary')
         self.assertEqual(selection.rewritten_scores, expected)
         with redirect_stdout(io.StringIO()):
-            rendered, selection = c.choose_seeded_rewrites(
+            rendered, selection = watermarking.choose_seeded_rewrites(
                 text, spans, embedded, paraphrases, 'ordinary', 'en', SemanticLSH(42, 2, margin=1.), 'lsh', True,
             )
         self.assertEqual(rendered, text)
@@ -183,11 +184,11 @@ class LSHCommandTests(unittest.TestCase):
                             args += ['--one-sided']
                         embed_args = (['embed-many', str(source), str(output)] if many
                                       else ['embed', str(source), str(output)])
-                        with patch.object(c, 'api_client', side_effect=lambda *a: nullcontext(None)), \
-                             patch.object(c, 'generate_paraphrases', return_value=[
+                        with patch.object(watermarking, 'api_client', side_effect=lambda *a: nullcontext(None)), \
+                             patch.object(watermarking, 'generate_paraphrases', return_value=[
                                  [f'{word} option.', f'{word} alternative.'] for word in ('First', 'Second', 'Third')]), \
-                             patch.object(c, 'embed_vectors', side_effect=embeddings), \
-                             patch.object(c, 'report_embedding', wraps=c.report_embedding) as report:
+                             patch.object(watermarking, 'embed_vectors', side_effect=embeddings), \
+                             patch.object(watermarking, 'report_embedding', wraps=watermarking.report_embedding) as report:
                             embedded = CliRunner().invoke(c.main, embed_args + args + ['-c', '2'])
                             self.assertEqual(embedded.exit_code, 0, embedded.output)
                             self.assertIn('dependent LSH scores', embedded.output)
@@ -230,7 +231,7 @@ class LSHCommandTests(unittest.TestCase):
             source.write_text('Text.')
             for option, value in (('--lsh-bits', '0'), ('--lsh-bits', '65'), ('--lsh-margin', 'nan'),
                                    ('--lsh-margin', 'inf'), ('--lsh-margin', '-1')):
-                with self.subTest(option=option, value=value), patch.object(c, 'api_client') as api:
+                with self.subTest(option=option, value=value), patch.object(watermarking, 'api_client') as api:
                     args = ['detect', str(source), '--seeding', 'lsh', option, value]
                     result = CliRunner().invoke(c.main, args)
                     self.assertEqual(result.exit_code, 2, result.output)
@@ -252,12 +253,12 @@ class LSHCommandTests(unittest.TestCase):
                 stats = detection_statistics([.1], .5, scoring, seed, alpha)
                 stats.update(seeding_metadata('lsh', lsh_bits=lsh_bits, lsh_margin=lsh_margin))
                 return stats
-            with patch.object(c.detect, 'callback', side_effect=detect):
+            with patch.object(watermarking, 'detect_text', side_effect=detect):
                 result = CliRunner().invoke(c.main, args)
             self.assertNotEqual(result.exit_code, 0)
             saved = output.read_bytes()
             for changed in (['--lsh-bits', '5'], ['--lsh-margin', '.1']):
-                with patch.object(c.detect, 'callback') as callback:
+                with patch.object(watermarking, 'detect_text') as callback:
                     result = CliRunner().invoke(c.main, args + changed, input='n\n')
                     callback.assert_not_called()
                     self.assertIn('Input or settings changed', result.output)
@@ -266,7 +267,7 @@ class LSHCommandTests(unittest.TestCase):
                 """Provide complete for the test."""
 
                 return detection_statistics([.1], .5, scoring, seed, alpha)
-            with patch.object(c.detect, 'callback', side_effect=complete) as callback:
+            with patch.object(watermarking, 'detect_text', side_effect=complete) as callback:
                 result = CliRunner().invoke(c.main, args + ['-y'])
             self.assertEqual(result.exit_code, 0, result.output)
             callback.assert_called_once()

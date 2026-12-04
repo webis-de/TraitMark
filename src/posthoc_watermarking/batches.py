@@ -12,6 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Submit, resume and collect OpenAI Batch API jobs.
+
+Requests are written to JSONL files that respect the Batch API size limits, and each file is identified by a hash of
+its contents. An interrupted command that rebuilds the same requests therefore reconnects to the batch it submitted
+before instead of paying for it again (see :mod:`.batch_tracking`).
+
+Requests the provider refuses on content-policy grounds, and requests that fail transiently inside a batch, can be
+handed to a ``recover`` callback that retries them as immediate requests.
+"""
+
 import json
 import hashlib
 from collections import Counter
@@ -28,11 +38,19 @@ from tqdm import tqdm
 
 from .batch_tracking import find_batch, remember_batch
 
+# Batch API limits per input file.
 MAX_BATCH_INPUTS = 50_000
 MAX_BATCH_BYTES = 200_000_000
 POLL_SECONDS = 10
 TERMINAL_STATUSES = {'completed', 'failed', 'expired', 'cancelled'}
+# Terminal statuses after which an identical request file is submitted again instead of reconnected to.
+RESUBMIT_STATUSES = {'failed', 'expired', 'cancelled'}
+HASH_CHUNK_BYTES = 1024 * 1024
+# Total attempts per request (including the first) before content is given up on.
 MAX_CONTENT_ATTEMPTS = 3
+# HTTP statuses with which providers report content rejections.
+CONTENT_REJECTION_STATUSES = (400, 403, 422)
+# Providers disagree on how they report refused content, so match known codes and message phrases.
 CONTENT_REJECTION_CODES = {
     'content_filter', 'content_policy_violation', 'content_policy', 'content_rejected',
     'moderation_blocked', 'responsibleaipolicyviolation', 'safety_violation', 'safety_system',
@@ -47,12 +65,19 @@ type Endpoint = Literal['/v1/responses', '/v1/embeddings']
 
 @dataclass(frozen=True)
 class BatchRequest:
+    """One API request, identified by a custom ID that is unique within a run.
+
+    ``input_count`` is the number of inputs the request carries (e.g. texts in an embedding request).
+    """
+
     custom_id: str
     body: dict
     input_count: int = 1
 
 
 class ContentRejected(ValueError):
+    """The provider refused to process the content."""
+
     def __init__(self):
         """Initialize a content-rejection error."""
 
@@ -64,10 +89,14 @@ class RetryableBatchError(ValueError):
 
 
 def is_content_rejection(details: APIStatusError | dict | None) -> bool:
-    """Check whether a provider response indicates content rejection."""
+    """Check whether a provider response indicates content rejection.
+
+    Accepts an API error or a (possibly nested) error/response dictionary. Nested ``error`` and
+    ``incomplete_details`` entries are searched recursively.
+    """
 
     if isinstance(details, APIStatusError):
-        return details.status_code in (400, 403, 422) and (
+        return details.status_code in CONTENT_REJECTION_STATUSES and (
                 is_content_rejection(details.body)
                 or is_content_rejection({'code': details.code, 'type': details.type, 'message': str(details)})
         )
@@ -93,6 +122,32 @@ def submit_batch(
     return batch
 
 
+def request_file_hash(requests: BinaryIO, endpoint: Endpoint) -> str:
+    """Hash a request file together with its endpoint to recognize a resubmission of the same batch."""
+
+    requests.seek(0)
+    digest = hashlib.sha256(endpoint.encode())
+    for chunk in iter(lambda: requests.read(HASH_CHUNK_BYTES), b''):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def submit_or_reconnect(client: OpenAI, requests: BinaryIO, endpoint: Endpoint, stage: str, size: int) -> Batch:
+    """Reconnect to a batch previously submitted for the same request file, or submit a new one."""
+
+    request_hash = request_file_hash(requests, endpoint)
+    previous = find_batch(request_hash)
+    batch = client.batches.retrieve(previous) if previous else None
+    if batch is not None and batch.status == 'cancelling':
+        raise ValueError(f'Batch {batch.id} is still cancelling. Try again after it finishes.')
+    if batch is None or batch.status in RESUBMIT_STATUSES:
+        batch = submit_batch(client, requests, endpoint, stage, size)
+        remember_batch(batch.id, request_hash, embedding=endpoint == '/v1/embeddings')
+    else:
+        click.echo(f'Reconnected to {stage.lower()} batch {batch.id} ({batch.status}).', err=True)
+    return batch
+
+
 def wait_for_batches(client: OpenAI, batches: list[Batch], stage: str, total: int) -> list[Batch]:
     """Poll API batches until they finish."""
 
@@ -111,6 +166,7 @@ def wait_for_batches(client: OpenAI, batches: list[Batch], stage: str, total: in
             if all(status in TERMINAL_STATUSES for status in statuses):
                 return batches
             sleep(POLL_SECONDS)
+            # Only refresh batches that can still change.
             batches = [
                 batch if batch.status in TERMINAL_STATUSES else client.batches.retrieve(batch.id)
                 for batch in batches
@@ -145,6 +201,61 @@ def read_batch_records(client: OpenAI, files: Iterable[str | None]) -> Iterator[
                     yield json.loads(line)
 
 
+def batch_line(request: BatchRequest, endpoint: Endpoint) -> bytes:
+    """Encode a request as one line of a Batch API input file."""
+
+    return (json.dumps({
+        'custom_id': request.custom_id,
+        'method': 'POST',
+        'url': endpoint,
+        'body': request.body,
+    }, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
+
+
+def batch_rejected_content(batch: Batch) -> bool:
+    """Check whether a batch failed as a whole only because of content rejections."""
+
+    errors = batch.errors.data if batch.errors and batch.errors.data else []
+    return batch.status == 'failed' and bool(errors) and all(
+        is_content_rejection({'code': error.code, 'message': error.message}) for error in errors
+    )
+
+
+def result_files(batch: Batch, stage: str, recoverable: bool) -> tuple[str | None, ...]:
+    """Select the result files to read for a finished batch.
+
+    With recovery, a completed batch's error file is read as well so that its failed requests can be retried.
+    Otherwise, any failure in the batch is an error.
+    """
+
+    if not recoverable or batch.status != 'completed' or not (batch.output_file_id or batch.error_file_id):
+        return (output_file_id(batch, stage),)
+    return batch.output_file_id, batch.error_file_id
+
+
+def unsuccessful_record_error(record: dict, batch: Batch, recoverable: bool) -> ValueError:
+    """Return the recoverable error for an unsuccessful batch record, or raise if it cannot be recovered."""
+
+    custom_id = record['custom_id']
+    response = record.get('response') or {}
+    body = response.get('body')
+    status = response.get('status_code')
+    if (recoverable and status in (None, *CONTENT_REJECTION_STATUSES)
+            and (is_content_rejection(record.get('error')) or is_content_rejection(body))):
+        return ContentRejected()
+
+    message = f'Batch {batch.id} returned an unsuccessful response for {custom_id}'
+    if status is not None:
+        message += f' (status {status})'
+    error = record.get('error') or (body.get('error') if isinstance(body, dict) else None)
+    if isinstance(error, dict) and error.get('code'):
+        message += f': {error["code"]}'
+    # A status of zero indicates that no HTTP response was recorded. Like server errors, it is transient.
+    if recoverable and isinstance(status, int) and (status == 0 or 500 <= status < 600):
+        return RetryableBatchError(message)
+    raise ValueError(message)
+
+
 def run_batches[T](
         client: OpenAI,
         endpoint: Endpoint,
@@ -154,12 +265,18 @@ def run_batches[T](
         *,
         recover: Callable[[BatchRequest, ValueError], T] | None = None,
 ) -> list[T]:
-    """Submit, resume and collect batches of API requests."""
+    """Submit, resume and collect batches of API requests.
+
+    ``parse_result`` turns a successful response body into a result, given the request's input count. Without
+    ``recover``, any failed request is an error. With it, content rejections, transient failures and unparsable
+    responses are collected and passed to ``recover`` together with their request once all batches have finished.
+    Results are returned in request order.
+    """
 
     expected: dict[str, BatchRequest] = {}
     batches = []
-    batch_ids = {}
-    pending = []
+    batch_ids = {}  # Batch ID -> custom IDs of the requests in that batch.
+    pending = []  # Custom IDs of the requests in the file being written.
     failures: dict[str, ValueError] = {}
     input_count = 0
 
@@ -167,21 +284,9 @@ def run_batches[T](
         """Submit or reconnect to one batch request file."""
 
         try:
-            file.seek(0)
-            digest = hashlib.sha256(endpoint.encode())
-            for chunk in iter(lambda: file.read(1024 * 1024), b''):
-                digest.update(chunk)
-            request_hash = digest.hexdigest()
-            previous = find_batch(request_hash)
-            batch = client.batches.retrieve(previous) if previous else None
-            if batch is not None and batch.status == 'cancelling':
-                raise ValueError(f'Batch {batch.id} is still cancelling. Try again after it finishes.')
-            if batch is None or batch.status in {'failed', 'expired', 'cancelled'}:
-                batch = submit_batch(client, file, endpoint, stage, len(pending))
-                remember_batch(batch.id, request_hash, embedding=endpoint == '/v1/embeddings')
-            else:
-                click.echo(f'Reconnected to {stage.lower()} batch {batch.id} ({batch.status}).', err=True)
+            batch = submit_or_reconnect(client, file, endpoint, stage, len(pending))
         except APIStatusError as exc:
+            # The provider may refuse a whole upload because of its content. Retry its requests individually.
             if recover is None or not is_content_rejection(exc):
                 raise
             failures.update((key, ContentRejected()) for key in pending)
@@ -189,14 +294,10 @@ def run_batches[T](
             batches.append(batch)
             batch_ids[batch.id] = pending.copy()
 
+    # Split the requests into as few files as the Batch API limits allow.
     with TemporaryFile() as file:
         for request in requests:
-            line = (json.dumps({
-                'custom_id': request.custom_id,
-                'method': 'POST',
-                'url': endpoint,
-                'body': request.body,
-            }, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
+            line = batch_line(request, endpoint)
             if len(line) > MAX_BATCH_BYTES or request.input_count > MAX_BATCH_INPUTS:
                 raise ValueError(f'Request {request.custom_id} exceeds the Batch API file limits.')
             # Each request has at least one input, so this also caps the number of requests.
@@ -216,43 +317,21 @@ def run_batches[T](
     results = {}
     completed = wait_for_batches(client, batches, stage, len(expected) - len(failures)) if batches else []
     for batch in completed:
-        errors = batch.errors.data if batch.errors and batch.errors.data else []
-        if recover is not None and batch.status == 'failed' and errors and all(
-                is_content_rejection({'code': error.code, 'message': error.message}) for error in errors
-        ):
+        if recover is not None and batch_rejected_content(batch):
             failures.update((key, ContentRejected()) for key in batch_ids[batch.id])
             continue
 
-        if recover is None or batch.status != 'completed' or not (batch.output_file_id or batch.error_file_id):
-            files = (output_file_id(batch, stage),)
-        else:
-            files = (batch.output_file_id, batch.error_file_id)
-        records = tqdm(read_batch_records(client, files),
+        records = tqdm(read_batch_records(client, result_files(batch, stage, recover is not None)),
                        total=len(batch_ids[batch.id]), desc=f'Reading {stage.lower()} results', unit='request')
-
         for record in records:
             custom_id = record['custom_id']
             if custom_id not in expected or custom_id in results or custom_id in failures:
                 raise ValueError(f'Batch {batch.id} returned an unexpected or duplicate ID {custom_id}.')
             response = record.get('response') or {}
             body = response.get('body')
-            status = response.get('status_code')
-            if status != 200 or not isinstance(body, dict):
-                if (recover is not None and status in (None, 400, 403, 422)
-                        and (is_content_rejection(record.get('error')) or is_content_rejection(body))):
-                    failures[custom_id] = ContentRejected()
-                    continue
-                message = f'Batch {batch.id} returned an unsuccessful response for {custom_id}'
-                if status is not None:
-                    message += f' (status {status})'
-                error = record.get('error') or (body.get('error') if isinstance(body, dict) else None)
-                if isinstance(error, dict) and error.get('code'):
-                    message += f': {error["code"]}'
-                # A status of zero indicates that no HTTP response was recorded.
-                if recover is not None and isinstance(status, int) and (status == 0 or 500 <= status < 600):
-                    failures[custom_id] = RetryableBatchError(message)
-                    continue
-                raise ValueError(message)
+            if response.get('status_code') != 200 or not isinstance(body, dict):
+                failures[custom_id] = unsuccessful_record_error(record, batch, recover is not None)
+                continue
 
             try:
                 results[custom_id] = parse_result(body, expected[custom_id].input_count)

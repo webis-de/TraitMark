@@ -25,6 +25,9 @@ import numpy as np
 
 from .scoring import Vector
 
+# Weight of the isotropic component in the whitening covariance (see fit_transform).
+WHITENING_SHRINKAGE = .1
+
 
 @dataclass(frozen=True, eq=False)
 class EmbeddingTransform:
@@ -50,7 +53,11 @@ class EmbeddingTransform:
         return {'embedding_transform': self.mode, 'embedding_transform_sha256': self.digest}
 
     def apply(self, vectors: Sequence[Vector | None]) -> list[Vector | None]:
-        """Transform and normalize available vectors, preserving their positions."""
+        """Transform and normalize available vectors, preserving their positions.
+
+        Unavailable (``None``) vectors stay ``None``, as do vectors that the transform maps to zero or non-finite
+        values.
+        """
 
         indexes = [i for i, vector in enumerate(vectors) if vector is not None]
         result: list[Vector | None] = [None] * len(vectors)
@@ -77,10 +84,9 @@ def load_embedding_transform(
         mode, model = data['mode'], data['model']
         mean = np.asarray(data['mean'], dtype=np.float64)
         matrix = np.asarray(data['matrix'], dtype=np.float64) if mode == 'whiten' else None
-        if (mode not in ('center', 'whiten') or not isinstance(model, str)
-                or mean.ndim != 1 or not mean.size or not np.isfinite(mean).all()
-                or (matrix is not None and
-                    (matrix.shape != (mean.size, mean.size) or not np.isfinite(matrix).all()))):
+        valid_mean = mean.ndim == 1 and mean.size and np.isfinite(mean).all()
+        valid_matrix = matrix is None or (matrix.shape == (mean.size, mean.size) and np.isfinite(matrix).all())
+        if mode not in ('center', 'whiten') or not isinstance(model, str) or not valid_mean or not valid_matrix:
             raise ValueError('invalid mode, model, or transform coefficients')
     except (OSError, KeyError, TypeError, ValueError, OverflowError) as exc:
         raise click.BadParameter(f'Could not load {path}: {exc}', param=param) from exc
@@ -88,7 +94,10 @@ def load_embedding_transform(
 
 
 def fit_transform(vectors: Sequence[Vector | None], mode: str, model: str) -> dict:
-    """Estimate a mean and optionally an inverse square root of the covariance."""
+    """Estimate a mean and optionally an inverse square root of the covariance.
+
+    Returns the JSON-serializable transform that :func:`load_embedding_transform` reads.
+    """
 
     available = [vector for vector in vectors if vector is not None]
     if len(available) < 2:
@@ -106,6 +115,8 @@ def fit_transform(vectors: Sequence[Vector | None], mode: str, model: str) -> di
         covariance = centered.T @ centered / len(centered)
         eigenvalues, directions = np.linalg.eigh(covariance)
         # Shrink toward isotropy so that low-variance directions stay bounded.
-        scales = np.sqrt(.9 * np.maximum(eigenvalues, 0.) + .1 * eigenvalues.mean())
+        shrunk = (1 - WHITENING_SHRINKAGE) * np.maximum(eigenvalues, 0.) + WHITENING_SHRINKAGE * eigenvalues.mean()
+        scales = np.sqrt(shrunk)
+        # V diag(1 / scales) V^T is the inverse square root of the shrunk covariance.
         result['matrix'] = ((directions / scales) @ directions.T).tolist()
     return result

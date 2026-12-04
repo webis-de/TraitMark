@@ -51,7 +51,7 @@ attack_missing() {
         echo "Skipping missing input: $source" >&2
         return
     fi
-    uv run --extra attack watermark-attack attack-many "$method" "$source" "$output" "$@"
+    uv run --extra attack posthoc-watermarking attack-many "$method" "$source" "$output" "$@"
 }
 
 source_for() {

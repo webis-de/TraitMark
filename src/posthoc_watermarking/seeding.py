@@ -12,6 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Content-dependent key vectors that let detection resynchronize after edits.
+
+Positional keys (key ``i`` for sentence ``i``) break when sentences are inserted or deleted.
+The seeders here derive each sentence's key from the *previous* sentence's embedding instead:
+
+* :class:`SemanticLSH` hashes the previous embedding into one of ``2^bits`` public hyperplane
+  partitions and derives a secret key per partition.
+* :class:`FourierSeeding` maps the previous embedding through secret random Fourier features,
+  so similar sentences get similar (smooth) keys.
+
+Because keys depend on the chosen text, candidate selection is a sequential beam search.
+"""
+
 import hashlib
 import hmac
 import math
@@ -25,7 +38,10 @@ from heapq import nlargest
 import numpy as np
 
 from .numba_kernels import fourier_comparison_hits, fourier_indexes, fourier_projected_hits
-from .scoring import Vector, difference, grouped_scores, random_key_vector, unit
+from .scoring import Vector, grouped_scores, random_key_vector, unit
+
+# Upper bound on random values drawn per Monte Carlo block (8 MiB of float64 per worker).
+_MAX_BLOCK_VALUES = 1 << 20
 
 
 class Seeder(ABC):
@@ -73,14 +89,16 @@ def hyperplanes(dimensions: int, bits: int) -> tuple:
 
 @dataclass
 class _Beam:
-    indexes: tuple
-    vectors: tuple
-    anchor: int | None
-    next_anchor: int | None
-    key_vector: tuple | None
-    total: float
-    coefficients: dict
-    squared_norm: float
+    """Partial candidate sequence in the LSH beam search."""
+
+    indexes: tuple                  # Chosen candidate index per sentence (-1 = original).
+    vectors: tuple                  # Chosen embedding per sentence.
+    anchor: int | None              # Partition whose key scored the last sentence (None = start key).
+    next_anchor: int | None         # Partition of the last sentence, which seeds the next key.
+    key_vector: tuple | None        # Key that scored the last sentence.
+    total: float                    # Unsigned score sum so far.
+    coefficients: dict              # Summed key coefficient vector per anchor (see grouped_scores).
+    squared_norm: float             # Sum of squared coefficient norms, i.e. d times the null variance.
 
 
 class SemanticLSH(Seeder):
@@ -162,8 +180,10 @@ class SemanticLSH(Seeder):
         for original, alternatives in zip(originals, candidates, strict=True):
             anchor = self.signature(chosen[-1]) if chosen else None
             key_vector = self.key_vector(anchor)
+            # A contrastive pair scores delta . (k_i - k_{i-1}); only the right sentence is still open.
             objective = key_vector if scoring == 'ordinary' or not chosen else tuple(
                 a - b for a, b in zip(key_vector, previous_key_vector, strict=True))
+            # Embeddings near a hyperplane may hash differently after small edits, so avoid them.
             stable = [(i, vector) for i, vector in enumerate(alternatives) if self.stable(vector)]
             if self.stable(original):
                 stable.append((-1, original))
@@ -177,6 +197,65 @@ class SemanticLSH(Seeder):
             chosen.append(vector)
             previous_key_vector = key_vector
         return indexes, chosen, fallback
+
+    def _stable_pool(self, original, alternatives):
+        '''Return ``(index, vector, signature)`` options away from partition boundaries.
+
+        The original is an option with index ``-1``. If no option is stable, the original is
+        used anyway, and the second return value reports this margin fallback.
+        '''
+
+        pool = [(i, vector, self.signature(vector)) for i, vector in enumerate(alternatives)
+                if self.stable(vector)]
+        if self.stable(original):
+            pool.append((-1, original, self.signature(original)))
+        if not pool:
+            return [(-1, original, self.signature(original))], True
+        return pool, False
+
+    def _extend(self, path: _Beam, index: int, vector, next_anchor, key_vector, scoring: str) -> _Beam:
+        '''Append one candidate to a beam, updating its score sum and grouped null variance.'''
+
+        anchor = path.next_anchor
+        total = path.total
+        updates = []
+        if scoring == 'ordinary':
+            total += math.sumprod(vector, key_vector)
+            updates = [(anchor, vector)]
+        elif path.vectors and path.anchor != anchor:
+            # Equal anchors share a key, so the contrast vector and the pair's coefficients cancel.
+            delta = tuple(a - b for a, b in zip(vector, path.vectors[-1], strict=True))
+            total += math.sumprod(delta, tuple(a - b for a, b in
+                                               zip(key_vector, path.key_vector, strict=True)))
+            updates = [(path.anchor, tuple(-value for value in delta)), (anchor, delta)]
+        coefficients = path.coefficients.copy()
+        squared_norm = path.squared_norm
+
+        # Update the squared norm incrementally: only the touched anchors' coefficients change.
+        for key, delta in updates:
+            old = coefficients.get(key, (0.,) * self.dimensions)
+            new = tuple(a + b for a, b in zip(old, delta, strict=True))
+            squared_norm += math.sumprod(new, new) - math.sumprod(old, old)
+            coefficients[key] = new
+        return _Beam((*path.indexes, index), (*path.vectors, vector), anchor,
+                     next_anchor, key_vector, total, coefficients, max(0., squared_norm))
+
+    def _rank(self, path: _Beam, scoring: str, sign: int) -> float:
+        '''Rank a candidate path by its current watermark strength (signed z-score).'''
+
+        if not path.squared_norm:
+            # A contrastive path with one sentence has no pair yet. Prefer first sentences
+            # that already lean towards the start key instead of ranking all of them equally.
+            if scoring == 'contrastive' and len(path.indexes) == 1:
+                return sign * math.sumprod(path.vectors[-1], path.key_vector)
+            return -math.inf
+        return sign * path.total / math.sqrt(path.squared_norm / self.dimensions)
+
+    def _strength(self, choice, scoring: str, sign: int) -> float:
+        '''Measure the watermark strength of a complete selection with the detector's scoring.'''
+
+        scores, sd = self.score(choice[1], scoring)
+        return sign * sum(scores) / (sd * math.sqrt(len(scores))) if scores and sd else -math.inf
 
     def select(self, originals, candidates, scoring: str, sign: int, beams: int = 16):
         '''Search candidate sequences using key vectors derived from local hashes.
@@ -193,62 +272,22 @@ class SemanticLSH(Seeder):
             return greedy
 
         paths = [_Beam((), (), None, None, None, 0., {}, 0.)]
-
-        def rank(path):
-            """Rank a candidate path by its current watermark strength."""
-
-            if not path.squared_norm:
-                if scoring == 'contrastive' and len(path.indexes) == 1:
-                    return sign * math.sumprod(path.vectors[-1], path.key_vector)
-                return -math.inf
-            return sign * path.total / math.sqrt(path.squared_norm / self.dimensions)
-
         fallback_count = 0
         for original, alternatives in zip(originals, candidates, strict=True):
-            pool = [(i, vector, self.signature(vector)) for i, vector in enumerate(alternatives)
-                    if self.stable(vector)]
-            if self.stable(original):
-                pool.append((-1, original, self.signature(original)))
-            if not pool:
-                pool = [(-1, original, self.signature(original))]
+            pool, fell_back = self._stable_pool(original, alternatives)
+            if fell_back:
                 fallback_count += 1
 
             expanded = []
             for path in paths:
-                anchor = path.next_anchor
-                key_vector = self.key_vector(anchor)
-
+                # The key for this sentence is seeded by the previous sentence's partition.
+                key_vector = self.key_vector(path.next_anchor)
                 for index, vector, next_anchor in pool:
-                    total = path.total
-                    updates = []
-                    if scoring == 'ordinary':
-                        total += math.sumprod(vector, key_vector)
-                        updates = [(anchor, vector)]
-                    elif path.vectors and path.anchor != anchor:
-                        delta = tuple(a - b for a, b in zip(vector, path.vectors[-1], strict=True))
-                        total += math.sumprod(delta, tuple(a - b for a, b in
-                                                           zip(key_vector, path.key_vector, strict=True)))
-                        updates = [(path.anchor, tuple(-value for value in delta)), (anchor, delta)]
-                    coefficients = path.coefficients.copy()
-                    squared_norm = path.squared_norm
-
-                    for key, delta in updates:
-                        old = coefficients.get(key, (0.,) * self.dimensions)
-                        new = tuple(a + b for a, b in zip(old, delta, strict=True))
-                        squared_norm += math.sumprod(new, new) - math.sumprod(old, old)
-                        coefficients[key] = new
-                    expanded.append(_Beam((*path.indexes, index), (*path.vectors, vector), anchor,
-                                          next_anchor, key_vector, total, coefficients, max(0., squared_norm)))
-            paths = nlargest(beams, expanded, key=rank)
-
-        def strength(choice):
-            """Measure the watermark strength of a candidate selection."""
-
-            scores, sd = self.score(choice[1], scoring)
-            return sign * sum(scores) / (sd * math.sqrt(len(scores))) if scores and sd else -math.inf
+                    expanded.append(self._extend(path, index, vector, next_anchor, key_vector, scoring))
+            paths = nlargest(beams, expanded, key=lambda beam: self._rank(beam, scoring, sign))
 
         choices = [greedy, *[(list(path.indexes), list(path.vectors), fallback_count) for path in paths]]
-        return max(choices, key=strength)
+        return max(choices, key=lambda choice: self._strength(choice, scoring, sign))
 
 
 class FourierSeeding(Seeder):
@@ -272,7 +311,11 @@ class FourierSeeding(Seeder):
         self.phases = tuple(rng.uniform(0., 2 * math.pi) for _ in range(dimensions))
 
     def key_vector(self, embedding):
-        """Map one normalized sentence embedding to a deterministic unit key vector."""
+        """Map one normalized sentence embedding to a deterministic unit key vector.
+
+        Random Fourier features ``sqrt(2 / d) cos(w_i . x + b_i)`` approximate a Gaussian kernel
+        with the configured bandwidth, so nearby embeddings map to nearby keys.
+        """
 
         if embedding is None:
             return None
@@ -300,22 +343,27 @@ class FourierSeeding(Seeder):
         return grouped_scores(vectors, keys, anchors, scoring, self.dimensions, coordinate_contributions)
 
     def comparison_hits(self, vectors, scoring, observed, resamples, one_sided=False):
-        """Count random Fourier sequences at least as extreme as the observed score."""
+        """Count random Fourier sequences at least as extreme as the observed score.
+
+        Each resample draws fresh frequencies, phases, and start key, i.e. a random secret.
+        """
 
         present = np.asarray([vector is not None for vector in vectors], dtype=np.bool_)
         dense = np.asarray([vector if vector is not None else (0.,) * self.dimensions for vector in vectors],
                            dtype=np.float64)
         rng = np.random.default_rng()
+        # Every sentence but the last seeds the key of its successor.
         contexts = dense[:-1]
-        # Each Gaussian frequency's projections have this joint covariance.
-        # Sampling them jointly avoids generating unused frequency dimensions.
+        # Keys only depend on a frequency w ~ N(0, I / bandwidth^2) through its projections onto
+        # the contexts X, which are jointly N(0, X X^T / bandwidth^2). With fewer contexts than
+        # dimensions, sampling those projections directly (via an eigendecomposition of the Gram
+        # matrix) is cheaper than drawing full frequency vectors.
         use_projections = len(contexts) < self.dimensions
         if use_projections:
             eigenvalues, eigenvectors = np.linalg.eigh(contexts @ contexts.T)
             factor = eigenvectors * np.sqrt(np.maximum(eigenvalues, 0.)) / self.bandwidth
         width = len(contexts) if use_projections else self.dimensions
-        # Bound the normal samples to approximately 8 MiB per worker.
-        block_size = max(1, (1 << 20) // max(1, self.dimensions * width))
+        block_size = max(1, _MAX_BLOCK_VALUES // max(1, self.dimensions * width))
         threshold = observed if one_sided else abs(observed)
         hits = 0
         for offset in range(0, resamples, block_size):
@@ -341,7 +389,13 @@ class FourierSeeding(Seeder):
 
 
 class FourierSearch:
-    """Keep projected keys and beam prefixes across boundary retries."""
+    """Keep projected keys and beam prefixes across boundary retries.
+
+    Candidates live in fixed *slots* so that beam rows and derived keys stay valid when a
+    candidate is discarded: a discard only clears its ``enabled`` flag. Row ``i`` holds the
+    candidates of sentence ``i`` in slots ``0 .. n_i - 1`` and, if ``originals`` is given, the
+    original at slot ``n_i``. The original is only enabled once all its rewrites are discarded.
+    """
 
     def __init__(self, seeder: FourierSeeding, candidates: Sequence[Sequence[Vector]], scoring: str, beams: int,
                  originals: Sequence[Vector] | None = None):
@@ -366,9 +420,12 @@ class FourierSearch:
             self.initial[i, :self.original_slots[i]] = True
             if pool:
                 self.vectors[i, :len(pool)] = pool
+                # keys[i, slot] is the key that candidate (i, slot) derives for sentence i + 1.
                 if i + 1 < length:
                     self.keys[i, :len(pool)] = [project(tuple(vector)) for vector in pool]
 
+        # Beam rows per sentence (see numba_kernels.fourier_indexes). States hold rank, score
+        # sum, squared coefficient norm, and the squared norm of the trailing coefficient.
         self.states = np.empty((length, beams, 4))
         self.choices = np.empty((length, beams), dtype=np.int64)
         self.parents = np.empty_like(self.choices)
@@ -390,7 +447,10 @@ class FourierSearch:
         self.start = min(self.start, position)
 
     def select(self, sign: int) -> tuple[list[int], list[Vector], int]:
-        """Find the best path, reusing beam rows before the first pruned sentence."""
+        """Find the best path, reusing beam rows before the first pruned sentence.
+
+        Returns stable slot indexes; use :meth:`reported_indexes` to translate them.
+        """
 
         indexes = fourier_indexes(self.vectors, self.keys, self.start_key, self.enabled, self.states,
                                   self.choices, self.parents, self.counts, self.start, self.contrastive, sign).tolist()

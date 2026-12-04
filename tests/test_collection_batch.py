@@ -9,8 +9,9 @@ from unittest.mock import patch
 from click.testing import CliRunner
 from openai import OpenAI
 
+from posthoc_watermarking import watermarking
 from posthoc_watermarking import cli, collection_batch
-from posthoc_watermarking import document_batches
+from posthoc_watermarking import collection
 from posthoc_watermarking import provider
 from tests import temporary_working_directory
 
@@ -34,7 +35,7 @@ class CollectionBatchTests(unittest.TestCase):
         source = self.root / 'input.txt'
         source.write_text(text)
         self.source.write_text(json.dumps({'id': 'one', 'text': text}) + '\n')
-        with patch.object(cli, 'api_client') as immediate, patch.object(collection_batch, 'api_client') as batch_client:
+        with patch.object(watermarking, 'api_client') as immediate, patch.object(collection_batch, 'api_client') as batch_client:
             for many in (False, True):
                 for batch in (False, True):
                     with self.subTest(many=many, batch=batch):
@@ -120,7 +121,7 @@ class CollectionBatchTests(unittest.TestCase):
         with patch.object(collection_batch, 'api_client', side_effect=lambda key, url: nullcontext(url)), \
                 patch.object(collection_batch, 'generate_paraphrases', side_effect=paraphrases) as para, \
                 patch.object(collection_batch, 'embed_vectors', side_effect=embeddings) as embed, \
-                patch.object(document_batches, 'tqdm', side_effect=lambda items, **kwargs: items) as progress:
+                patch.object(collection, 'tqdm', side_effect=lambda items, **kwargs: items) as progress:
             result = self.runner.invoke(cli.main, ['embed-many', str(self.source), str(output),
                                                   '--batch', '--scoring', 'ordinary', '-d', '2', *routing])
             self.assertEqual(result.exit_code, 0, result.output)
@@ -209,7 +210,7 @@ class CollectionBatchTests(unittest.TestCase):
 
             calls.append(list(texts))
             return [(1., 0.)] * len(texts)
-        original = document_batches.process_document
+        original = collection.process_document
         def interrupt(command, key, *args, **kwargs):
             """Provide interrupt for the test."""
 
@@ -221,7 +222,7 @@ class CollectionBatchTests(unittest.TestCase):
                 patch.object(collection_batch, 'generate_paraphrases',
                              side_effect=lambda client, sentences, *args, **kw: [[s] for s in sentences]), \
                 patch.object(collection_batch, 'embed_vectors', side_effect=embeddings):
-            with patch.object(document_batches, 'process_document', side_effect=interrupt):
+            with patch.object(collection, 'process_document', side_effect=interrupt):
                 self.assertNotEqual(self.runner.invoke(cli.main, args).exit_code, 0)
             result = self.runner.invoke(cli.main, args + ['-y'])
         self.assertEqual(result.exit_code, 0, result.output)
@@ -239,8 +240,8 @@ class CollectionBatchTests(unittest.TestCase):
             self.assertFalse(options['batch'])
             from posthoc_watermarking.scoring import Sentence
             return [Sentence((1., 0.), [(1., 0.)], (1., 0.)) for _ in sentences], [[s] for s in sentences]
-        with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
-                patch.object(cli, 'load_candidates', side_effect=candidates) as load:
+        with patch.object(watermarking, 'api_client', return_value=nullcontext(None)), \
+                patch.object(watermarking, 'load_candidates', side_effect=candidates) as load:
             result = self.runner.invoke(cli.main, ['embed', str(source), str(output), '--scoring', 'ordinary', '-d', '2'])
         self.assertEqual(result.exit_code, 0, result.output)
         load.assert_called_once()

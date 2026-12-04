@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pysbd
 from click.testing import CliRunner
 
+from posthoc_watermarking import watermarking
 from posthoc_watermarking import cli as c
 from posthoc_watermarking import rewrites
 from posthoc_watermarking import scoring
@@ -22,9 +23,9 @@ class BeamSearchTests(unittest.TestCase):
         """Provide sentences for the test."""
 
         rng = random.Random(seed)
-        return [scoring.Sentence(c.random_key_vector(rng, dimensions),
-                           [c.random_key_vector(rng, dimensions) for _ in range(2)],
-                           c.random_key_vector(rng, dimensions)) for _ in range(count)]
+        return [scoring.Sentence(watermarking.random_key_vector(rng, dimensions),
+                           [watermarking.random_key_vector(rng, dimensions) for _ in range(2)],
+                           watermarking.random_key_vector(rng, dimensions)) for _ in range(count)]
 
     def z_score(self, selection):
         """Provide z score for the test."""
@@ -91,7 +92,7 @@ class BeamSearchTests(unittest.TestCase):
         sentences = self.sentences(count=2)
         candidates = [['First option.', 'First other.'], ['Second option.', 'Second other.']]
         for two_sided in (False, True):
-            results = [c.choose_rewrites(text, spans, sentences, candidates, 'ordinary', 3, 'en',
+            results = [watermarking.choose_rewrites(text, spans, sentences, candidates, 'ordinary', 3, 'en',
                                          one_sided=not two_sided, beams=width) for width in (1, 16)]
             self.assertEqual(results[0], results[1])
 
@@ -116,10 +117,10 @@ class BeamSearchTests(unittest.TestCase):
                     args = ['-d', '8', '--seeding', 'positional'] + ([] if two_sided else ['--one-sided'])
                     embed_args = (['embed-many', str(source), str(output)] if many
                                   else ['embed', str(source), str(output)])
-                    with patch.object(c, 'api_client', side_effect=lambda *a: nullcontext(None)), \
-                         patch.object(c, 'generate_paraphrases', return_value=pools), \
-                         patch.object(c, 'embed_vectors', side_effect=embeddings), \
-                         patch.object(c, 'choose_rewrites', wraps=c.choose_rewrites) as choose:
+                    with patch.object(watermarking, 'api_client', side_effect=lambda *a: nullcontext(None)), \
+                         patch.object(watermarking, 'generate_paraphrases', return_value=pools), \
+                         patch.object(watermarking, 'embed_vectors', side_effect=embeddings), \
+                         patch.object(watermarking, 'choose_rewrites', wraps=watermarking.choose_rewrites) as choose:
                         result = CliRunner().invoke(c.main, embed_args + args + ['--beams', '8', '-c', '2'])
                         self.assertEqual(result.exit_code, 0, result.output)
                         self.assertTrue(all(call.kwargs['beams'] == 8 for call in choose.call_args_list))
@@ -152,11 +153,11 @@ class BeamSearchTests(unittest.TestCase):
                     return {'blind_detection': detection_statistics([.1], .5, 'contrastive', 42, .01),
                             'paired_comparison': None, 'original_mean': None, 'rewritten_mean': None,
                             'unpaired_sentence_copied': False}
-                with patch.object(c.embed, 'callback', side_effect=callback):
+                with patch.object(watermarking, 'embed_text', side_effect=callback):
                     result = CliRunner().invoke(c.main, args)
                 self.assertNotEqual(result.exit_code, 0)
                 saved = output.read_bytes()
-                with patch.object(c.embed, 'callback') as callback:
+                with patch.object(watermarking, 'embed_text') as callback:
                     result = CliRunner().invoke(c.main, args + [option, '2'], input='n\n')
                 callback.assert_not_called()
                 self.assertIn('Input or settings changed', result.output)
@@ -178,7 +179,7 @@ class BeamSearchTests(unittest.TestCase):
             source = Path(temporary) / 'input.txt'
             source.write_text('Sentence.')
             for value in ('0', '-1'):
-                with patch.object(c, 'api_client') as api:
+                with patch.object(watermarking, 'api_client') as api:
                     result = CliRunner().invoke(c.main, ['embed', str(source), str(source.with_name('out.txt')), '--beams', value])
                 self.assertEqual(result.exit_code, 2, result.output)
                 api.assert_not_called()

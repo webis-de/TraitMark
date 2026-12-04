@@ -16,6 +16,7 @@ try:
 except ImportError:
     import httpx
 
+from posthoc_watermarking import watermarking
 from posthoc_watermarking import cli as c
 from posthoc_watermarking import provider
 from posthoc_watermarking import rewrites
@@ -50,10 +51,10 @@ class CliTests(unittest.TestCase):
             return [(1., 0.) if 'cat' in text else (0., 1.) if 'dog' in text else (-1., 0.)
                     for text in texts]
 
-        with patch.object(c, 'api_client', return_value=nullcontext(None)), \
-                patch.object(c, 'generate_paraphrases',
+        with patch.object(watermarking, 'api_client', return_value=nullcontext(None)), \
+                patch.object(watermarking, 'generate_paraphrases',
                              side_effect=lambda client, texts, *a, **kw: [[x] for x in texts]), \
-                patch.object(c, 'embed_vectors', side_effect=embeddings):
+                patch.object(watermarking, 'embed_vectors', side_effect=embeddings):
             embedded = self.invoke('embed', '--seeding', 'positional', '--pairing', 'overlapping', '-c', '1')
             self.assertEqual(embedded.exit_code, 0, embedded.output)
             detected = self.runner.invoke(
@@ -96,17 +97,17 @@ class CliTests(unittest.TestCase):
         self.source.unlink()
         with self.assertRaisesRegex(click.ClickException, 'Could not read'):
             rewrites.read_sentences(self.source, 'en')
-        self.assertIsNone(c.read_api_key(None))
+        self.assertIsNone(watermarking.read_api_key(None))
         key = self.root / 'test.key'
         key.write_bytes(b'\xef\xbb\xbf test-key \n')
-        self.assertEqual(c.read_api_key(key), 'test-key')
+        self.assertEqual(watermarking.read_api_key(key), 'test-key')
         for data in (b'', b' \n', b'\xff'):
             key.write_bytes(data)
             with self.subTest(data=data), self.assertRaises(click.BadParameter):
-                c.read_api_key(key)
+                watermarking.read_api_key(key)
         key.unlink()
         with self.assertRaises(click.BadParameter):
-            c.read_api_key(key)
+            watermarking.read_api_key(key)
 
     def test_authentication_headers_and_key_precedence(self):
         """Check that authentication headers and key precedence."""
@@ -121,7 +122,7 @@ class CliTests(unittest.TestCase):
 
         factory = lambda **options: DefaultHttpxClient(transport=httpx.MockTransport(transport), **options)
         with patch.dict(os.environ, {}, clear=True), patch.object(provider, 'DefaultHttpxClient', side_effect=factory):
-            with c.api_client(None, 'http://example.test/v1') as client:
+            with watermarking.api_client(None, 'http://example.test/v1') as client:
                 client.models.list()
         self.assertEqual(seen, [('http://example.test/v1/models', None)])
         for environment, supplied, expected in (({}, 'file-key', 'file-key'),
@@ -129,10 +130,10 @@ class CliTests(unittest.TestCase):
                                                 ({'OPENAI_API_KEY': 'env-key'}, 'file-key', 'file-key')):
             with self.subTest(environment=environment, supplied=supplied), \
                     patch.dict(os.environ, environment, clear=True):
-                with c.api_client(supplied, 'http://example.test/v1') as client:
+                with watermarking.api_client(supplied, 'http://example.test/v1') as client:
                     self.assertEqual(client.auth_headers['Authorization'], 'Bearer ' + expected)
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(OpenAIError):
-            c.api_client(None, None)
+            watermarking.api_client(None, None)
 
     def test_embedding_requests_chunk_reorder_and_normalize(self):
         """Check that embedding requests chunk reorder and normalize."""
@@ -146,11 +147,11 @@ class CliTests(unittest.TestCase):
                 {'index': i, 'embedding': [3, 4]} for i in reversed(range(len(body['input'])))]})
 
         client.embeddings.create.side_effect = create
-        result = c.embed_vectors(client, ['text'] * 33, 'model', 2, batch=False)
+        result = watermarking.embed_vectors(client, ['text'] * 33, 'model', 2, batch=False)
         self.assertEqual(result, [(.6, .8)] * 33)
         self.assertEqual([len(call.kwargs['input']) for call in client.embeddings.create.call_args_list], [32, 1])
         self.assertEqual(client.embeddings.create.call_args.kwargs['encoding_format'], 'float')
-        self.assertEqual(c.embed_vectors(client, [], 'model', 2, batch=False), [])
+        self.assertEqual(watermarking.embed_vectors(client, [], 'model', 2, batch=False), [])
 
     def test_embedding_response_and_provider_errors(self):
         """Check that embedding response and provider errors."""
@@ -161,10 +162,10 @@ class CliTests(unittest.TestCase):
             client = MagicMock()
             client.embeddings.create.return_value = NS(model_dump=lambda: body)
             with self.subTest(body=body), self.assertRaisesRegex(ValueError, 'Embedding request embeddings-1'):
-                c.embed_vectors(client, ['text'], 'model', 2, batch=False)
+                watermarking.embed_vectors(client, ['text'], 'model', 2, batch=False)
         client.embeddings.create.side_effect = OpenAIError('unavailable')
         with self.assertRaisesRegex(ValueError, 'unavailable'):
-            c.embed_vectors(client, ['text'], 'model', 2, batch=False)
+            watermarking.embed_vectors(client, ['text'], 'model', 2, batch=False)
 
     def test_embedding_provider_batch_parses_and_flattens(self):
         """Check that embedding provider batch parses and flattens."""
@@ -179,7 +180,7 @@ class CliTests(unittest.TestCase):
                                     {'index': 0, 'embedding': [3, 0]}]}, 2)]
 
         with patch.object(provider, 'run_batches', side_effect=run):
-            self.assertEqual(c.embed_vectors(None, ['a', 'b'], 'model', 2, batch=True), [(1, 0), (0, 1)])
+            self.assertEqual(watermarking.embed_vectors(None, ['a', 'b'], 'model', 2, batch=True), [(1, 0), (0, 1)])
 
     def test_embedding_content_rejection_leaves_a_placeholder_in_input_order(self):
         """Check that embedding content rejection leaves a placeholder in input order."""
@@ -196,7 +197,7 @@ class CliTests(unittest.TestCase):
             return NS(model_dump=lambda: {'data': [{'index': 0, 'embedding': [1, 0]}]})
 
         client.embeddings.create.side_effect = create
-        result = c.embed_vectors(client, ['first', 'filtered', 'last'], 'model', 2, batch=False)
+        result = watermarking.embed_vectors(client, ['first', 'filtered', 'last'], 'model', 2, batch=False)
         self.assertEqual(result, [(1, 0), None, (1, 0)])
         calls = [list(call.kwargs['input']) for call in client.embeddings.create.call_args_list]
         self.assertEqual(calls, [['first', 'filtered', 'last'], ['first'], ['filtered'], ['filtered'], ['last']])
@@ -215,9 +216,9 @@ class CliTests(unittest.TestCase):
 
             return [table[text] for text in texts]
 
-        with patch.object(c, 'api_client', return_value=nullcontext(None)), \
-                patch.object(c, 'generate_paraphrases', return_value=[[text] for text in candidates]), \
-                patch.object(c, 'embed_vectors', side_effect=embeddings):
+        with patch.object(watermarking, 'api_client', return_value=nullcontext(None)), \
+                patch.object(watermarking, 'generate_paraphrases', return_value=[[text] for text in candidates]), \
+                patch.object(watermarking, 'embed_vectors', side_effect=embeddings):
             embedded = self.invoke('embed', '-m', 'contrastive', '--seeding', 'positional', '--one-sided', '-c', '1')
             detected = self.runner.invoke(c.main,
                                           ['detect', str(self.output), '-m', 'contrastive', '--seeding', 'positional',
@@ -237,7 +238,7 @@ class CliTests(unittest.TestCase):
 
         for option, value in (('--alpha', '0'), ('--alpha', '1'), ('--alpha', 'nan'),
                               ('--dimensions', '0'), ('--n-jobs', '0'), ('--candidates', '0')):
-            with self.subTest(option=option), patch.object(c, 'api_client') as client:
+            with self.subTest(option=option), patch.object(watermarking, 'api_client') as client:
                 result = self.invoke('embed', option, value)
                 self.assertEqual(result.exit_code, 2, result.output)
                 client.assert_not_called()
@@ -249,7 +250,7 @@ class CliTests(unittest.TestCase):
         """Check that single unpaired sentence needs no api."""
 
         self.source.write_text('Only one sentence.')
-        with patch.object(c, 'api_client') as client:
+        with patch.object(watermarking, 'api_client') as client:
             embedded = self.invoke('embed', '--seeding', 'positional')
             detected = self.invoke('detect', '--seeding', 'positional')
         self.assertEqual(embedded.exit_code, 0, embedded.output)
@@ -263,9 +264,9 @@ class CliTests(unittest.TestCase):
         """Check that detection methods unpaired and api errors."""
 
         for scoring, count in (('ordinary', 3), ('contrastive', 2)):
-            with self.subTest(scoring=scoring), patch.object(c, 'api_client',
+            with self.subTest(scoring=scoring), patch.object(watermarking, 'api_client',
                                                              return_value=nullcontext(None)) as factory, \
-                    patch.object(c, 'embed_vectors',
+                    patch.object(watermarking, 'embed_vectors',
                                  side_effect=lambda client, texts, *args, **kw: [(1, 0)] * len(texts)) as vectors:
                 result = self.invoke('detect', '--scoring', scoring, '--seeding', 'positional', '--endpoint',
                                      'http://example.test/v1')
@@ -276,7 +277,7 @@ class CliTests(unittest.TestCase):
                     self.assertIn('excluded from detection', result.output)
                     self.assertIn('zero null variance', result.output)
         for command in ('embed', 'detect'):
-            with patch.object(c, 'api_client', side_effect=OpenAIError('provider down')):
+            with patch.object(watermarking, 'api_client', side_effect=OpenAIError('provider down')):
                 result = self.invoke(command)
             self.assertEqual(result.exit_code, 1)
             self.assertIn('provider down', result.output)
@@ -293,13 +294,13 @@ class CliTests(unittest.TestCase):
                 self.assertIn('distinct from the input', result.output)
         self.output.write_text('existing')
         with patch.object(Path, 'samefile', side_effect=OSError('check failed')), \
-                patch.object(c, 'api_client') as client:
+                patch.object(watermarking, 'api_client') as client:
             result = self.invoke('embed')
         self.assertNotEqual(result.exit_code, 0)
         self.assertEqual(self.output.read_text(), 'existing')
         client.assert_not_called()
         self.source.write_text('Only one sentence.')
-        with patch.object(c.click, 'open_file', side_effect=OSError('disk full')):
+        with patch.object(watermarking.click, 'open_file', side_effect=OSError('disk full')):
             result = self.invoke('embed', '-y', '--seeding', 'positional')
         self.assertEqual(result.exit_code, 1)
         self.assertIn('Could not write', result.output)
@@ -310,7 +311,7 @@ class CliTests(unittest.TestCase):
 
         self.output.write_text('keep')
         for reply in ('n\n', '\n', None):
-            with self.subTest(reply=reply), patch.object(c, 'api_client') as client:
+            with self.subTest(reply=reply), patch.object(watermarking, 'api_client') as client:
                 result = self.invoke('embed', input=reply)
                 self.assertNotEqual(result.exit_code, 0)
                 self.assertIn('Overwrite', result.output)
@@ -359,9 +360,9 @@ class CliTests(unittest.TestCase):
         client.responses.create.side_effect = create
         # Two vectors for the fallback sentence, eleven for the successful sentence.
         vectors = [(0, 1), (0, 1), (0, 1), (1, 0), *[(-1, 0)] * 9]
-        with patch.object(c, 'api_client', return_value=nullcontext(client)), \
-                patch.object(c, 'embed_vectors', return_value=vectors) as embeddings, \
-                patch.object(c, 'random_key_vector', return_value=(1, 0)):
+        with patch.object(watermarking, 'api_client', return_value=nullcontext(client)), \
+                patch.object(watermarking, 'embed_vectors', return_value=vectors) as embeddings, \
+                patch.object(watermarking, 'random_key_vector', return_value=(1, 0)):
             result = self.invoke('embed', '--scoring', 'ordinary', '-c', '10', '-j', '1')
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(self.output.read_text(), 'The cat sleeps. The dog naps.')
@@ -378,15 +379,15 @@ class CliTests(unittest.TestCase):
             help_result = self.runner.invoke(c.main, [command, '--help'])
             self.assertEqual(help_result.exit_code, 0)
             self.assertIn('--thinking-effort', help_result.output)
-        with patch.object(c, 'api_client', return_value=nullcontext(None)), \
-                patch.object(c, 'generate_paraphrases',
+        with patch.object(watermarking, 'api_client', return_value=nullcontext(None)), \
+                patch.object(watermarking, 'generate_paraphrases',
                              side_effect=lambda client, texts, *args, **kw: [[text] for text in texts]) as generate, \
-                patch.object(c, 'embed_vectors',
+                patch.object(watermarking, 'embed_vectors',
                              side_effect=lambda client, texts, *args, **kw: [(1., 0.)] * len(texts)):
             result = self.invoke('embed', '-c', '1', '--thinking-effort', 'none')
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(generate.call_args.kwargs['thinking_effort'], 'none')
-        with patch.object(c, 'api_client') as client:
+        with patch.object(watermarking, 'api_client') as client:
             result = self.invoke('embed', '--thinking-effort', 'invalid')
         self.assertEqual(result.exit_code, 2)
         client.assert_not_called()

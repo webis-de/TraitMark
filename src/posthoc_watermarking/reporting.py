@@ -12,6 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Print and collect the statistics of an embedding run.
+
+Two analyses are reported: a paired comparison of the scores before and after rewriting, which shows how much the
+rewrite strengthened the watermark, and blind detection of the rewritten text against the theoretical null
+distribution, which is what a detector without the original would see. Both include power estimates (the number of
+sentences needed to reach a target power), unless the scores are dependent (overlapping pairs, LSH or Fourier
+seeding, or a shared key), in which case the independence assumptions of the tests do not hold.
+"""
+
 import math
 from collections.abc import Callable
 from statistics import fmean, stdev
@@ -23,6 +32,10 @@ from statsmodels.stats.power import TTestPower, normal_sample_size_one_tail
 from .detection import detection_statistics, render_detection
 from .seeding import seeding_metadata
 from .scoring import Selection
+
+POWER_TARGETS = (0.80, 0.90, 0.95, 0.99)
+# Beyond 2^53, consecutive integers are no longer distinguishable as floats.
+MAX_EXACT_OBSERVATIONS = 2 ** 53
 
 
 def report_row(
@@ -41,7 +54,10 @@ def report_row(
 
 
 def required_observations(analysis: TTestPower, effect: float, alpha: float, target: float) -> int | None:
-    """Estimate the observations needed to reach target power."""
+    """Estimate the smallest number of observations that reaches the target power.
+
+    Returns ``None`` if the target is out of reach.
+    """
 
     def power_at(observations: int) -> float:
         """Calculate power for a given observation count."""
@@ -53,9 +69,10 @@ def required_observations(analysis: TTestPower, effect: float, alpha: float, tar
         df = observations - 1
         return ncf.sf(f.isf(alpha, 1, df), 1, df, effect * effect * observations)
 
-    # Statsmodels evaluates sample sizes as floats. Search within the exact integer range.
+    # Statsmodels evaluates sample sizes as floats. Search within the exact integer range:
+    # double the upper bound until it reaches the target, then bisect.
     lower, upper = 1, 2
-    while power_at(upper) < target and upper < 2 ** 53:
+    while power_at(upper) < target and upper < MAX_EXACT_OBSERVATIONS:
         lower, upper = upper, upper * 2
 
     if not power_at(upper) >= target:
@@ -80,7 +97,7 @@ def report_power_table(required_count: Callable[[float], int | None], sentences_
         header += f' {'Required pairs':>16}'
     click.echo(header)
 
-    for target in (0.80, 0.90, 0.95, 0.99):
+    for target in POWER_TARGETS:
         observations = required_count(target)
         sentences = observations * sentences_per_observation if observations is not None else 'n/a'
         row = f'{target:<14.0%} {sentences:>18}'
@@ -109,6 +126,7 @@ def report_paired_power(deltas: list[float], mean_delta: float, sentences_per_ob
         click.echo('A zero mean difference has no finite sample size for these power targets.')
         return
 
+    # Power depends only on the effect's magnitude for a two-sided test.
     magnitude = abs(effect)
     analysis = TTestPower()
     report_power_table(
@@ -157,14 +175,20 @@ def report_detection(scores: list[float], null_sd: float, scoring: str, seed: in
     return statistics
 
 
-def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> dict:
-    """Calculate and report a paired score test."""
+def untested_paired_statistics(deltas: list[float], mean_delta: float | None) -> dict:
+    """Return paired comparison statistics without test results."""
 
-    statistics = {
-        'count': len(deltas), 'mean_delta': mean_delta if deltas else None,
+    return {
+        'count': len(deltas), 'mean_delta': mean_delta,
         'delta_sd': stdev(deltas) if len(deltas) > 1 else None,
         'd_z': None, 't_statistic': None, 'p_value': None, 'rejected': None,
     }
+
+
+def report_paired_test(deltas: list[float], mean_delta: float, alpha: float) -> dict:
+    """Calculate and report a paired score test."""
+
+    statistics = untested_paired_statistics(deltas, mean_delta if deltas else None)
     if len(deltas) < 2:
         click.echo('Paired t-test requires at least two score differences.')
         return statistics
@@ -194,9 +218,13 @@ def report_paired_comparison(selection: Selection, sentences_per_observation: in
         for old, new in zip(selection.original_scores, selection.rewritten_scores, strict=True)
     ]
     mean_delta = fmean(deltas)
-    dependence = ('LSH' if seeding == 'lsh' else 'Fourier') if seeding != 'positional' else 'overlapping pair'
+    # Name the reason why scores are dependent, if they are.
     if shared_key:
         dependence = 'shared-key'
+    elif seeding != 'positional':
+        dependence = 'LSH' if seeding == 'lsh' else 'Fourier'
+    else:
+        dependence = 'overlapping pair'
     dependent = seeding != 'positional' or overlapping or shared_key
     paired_description = (f'descriptive, dependent {dependence} scores' if dependent
                           else f'two-sided paired t-test, alpha = {alpha}')
@@ -212,13 +240,25 @@ def report_paired_comparison(selection: Selection, sentences_per_observation: in
     )
     if dependent:
         click.echo(f'Paired t-test and power estimates are unavailable for dependent {dependence} scores.')
-        return {
-            'count': len(deltas), 'mean_delta': mean_delta,
-            'delta_sd': stdev(deltas) if len(deltas) > 1 else None,
-            'd_z': None, 't_statistic': None, 'p_value': None, 'rejected': None,
-        }
+        return untested_paired_statistics(deltas, mean_delta)
     statistics = report_paired_test(deltas, mean_delta, alpha)
     report_paired_power(deltas, mean_delta, sentences_per_observation, alpha)
+    return statistics
+
+
+def report_dependent_detection(selection: Selection, scoring: str, seed: int, alpha: float, one_sided: bool,
+                               seeding_details: dict | None) -> dict:
+    """Display blind detection statistics for dependent scores, without power estimates."""
+
+    statistics = detection_statistics(
+        selection.rewritten_scores, selection.rewrite_null_sd, scoring, seed, alpha, one_sided=one_sided,
+    )
+    if seeding_details is not None:
+        statistics.update(seeding_details)
+    if scoring == 'contrastive':
+        statistics.update(score_unit='adjacent pair')
+    click.echo(render_detection(statistics), nl=False)
+    click.echo('Blind power estimates are unavailable for dependent scores.')
     return statistics
 
 
@@ -243,29 +283,27 @@ def report_embedding(
         'paired_comparison': None, 'original_mean': None, 'rewritten_mean': None,
         'unpaired_sentence_copied': unpaired,
     }
+    # SemField scores every sentence against one shared key, so its scores are dependent regardless of seeding.
     shared_key = scoring == 'semfield'
+    dependent = seeding != 'positional' or overlapping or shared_key
+    single_sentence_scores = scoring in ('ordinary', 'semfield')
+    seeding_details = None if shared_key else seeding_metadata(
+        seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
+    )
+
     if selection.original_scores:
         statistics.update(original_mean=fmean(selection.original_scores),
                           rewritten_mean=fmean(selection.rewritten_scores))
-        sentences_per_observation = 1 if scoring in ('ordinary', 'semfield') else 2
+        sentences_per_observation = 1 if single_sentence_scores else 2
 
         statistics['paired_comparison'] = report_paired_comparison(selection, sentences_per_observation, alpha,
                                                                    seeding, overlapping, shared_key)
 
         alternative = 'one-sided' if one_sided else 'two-sided'
         click.echo(f'\nBlind detection (rewrite vs. theoretical null, {alternative} one-sample z-test)')
-        if seeding != 'positional' or overlapping or shared_key:
-            statistics['blind_detection'] = detection_statistics(
-                selection.rewritten_scores, selection.rewrite_null_sd, scoring, seed, alpha, one_sided=one_sided,
-            )
-            if not shared_key:
-                statistics['blind_detection'].update(seeding_metadata(
-                    seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
-                ))
-            if scoring == 'contrastive':
-                statistics['blind_detection'].update(score_unit='adjacent pair')
-            click.echo(render_detection(statistics['blind_detection']), nl=False)
-            click.echo('Blind power estimates are unavailable for dependent scores.')
+        if dependent:
+            statistics['blind_detection'] = report_dependent_detection(selection, scoring, seed, alpha, one_sided,
+                                                                       seeding_details)
         else:
             statistics['blind_detection'] = report_detection(
                 selection.rewritten_scores, selection.rewrite_null_sd, scoring, seed, alpha, one_sided=one_sided,
@@ -279,16 +317,17 @@ def report_embedding(
         click.echo('No sentences to score.' if shared_key else 'No complete sentence pairs to score.')
 
     if skipped:
-        unit_label = 'sentence' if scoring in ('ordinary', 'semfield') else \
-            'adjacent pair' if seeding != 'positional' or overlapping else 'pair'
+        if single_sentence_scores:
+            unit_label = 'sentence'
+        else:
+            unit_label = 'adjacent pair' if seeding != 'positional' or overlapping else 'pair'
         statistics['blind_detection']['unavailable_score_count'] = skipped
         click.echo(f'Unavailable embeddings left {skipped} {unit_label} score(s) uncounted.')
     if unpaired:
         click.echo('The final unpaired sentence was copied unchanged.')
+    # Describe the seeding and score unit even when there were no scores to report.
     if seeding != 'positional' and not shared_key:
-        statistics['blind_detection'].update(seeding_metadata(
-            seeding, lsh_bits=lsh_bits, lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
-        ))
+        statistics['blind_detection'].update(seeding_details)
     elif overlapping:
         statistics['blind_detection'].update(score_unit='adjacent pair')
 

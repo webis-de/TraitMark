@@ -1,7 +1,7 @@
 [project]
 name = "posthoc-watermarking"
 version = "0.1.0"
-description = "Compare sentence and pairwise posthoc watermark scores"
+description = "Embed, detect, and attack post-hoc text watermarks"
 readme = "README.md"
 license = "Apache-2.0"
 authors = [
@@ -22,8 +22,6 @@ dependencies = [
 
 [project.scripts]
 posthoc-watermarking = "posthoc_watermarking.cli:main"
-watermark-attack = "posthoc_watermarking.attack:main"
-inference-server = "posthoc_watermarking.inference_server:main"
 
 [project.optional-dependencies]
 attack = ["torch>=2.7", "transformers>=4.41,<5", "bert-score>=0.3.13", "sentencepiece>=0.2", "nltk>=3.9"]

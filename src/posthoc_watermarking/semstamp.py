@@ -12,6 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""SemStamp baseline: green-listed semantic partitions.
+
+Public LSH hyperplanes split the embedding space into ``2^bits`` partitions. The partition of
+each sentence secretly selects a "green" subset of partitions for the next sentence. Embedding
+picks paraphrases that land in green partitions; detection counts green transitions and tests
+their rate against the nominal green fraction with a one-sided z-test.
+"""
+
 import hashlib
 import hmac
 import math
@@ -27,15 +35,20 @@ from .provider import embed_vectors
 from .rewrites import add_candidate_set, render_rewrites, sentence_bounds, sentence_spans
 from .seeding import hyperplanes
 
+# One in this many partitions is green after each sentence.
+GREEN_FRACTION_DENOMINATOR = 4
+
 
 class Partitions:
+    """LSH partitions and the keyed green lists that link consecutive sentences."""
+
     def __init__(self, dimensions, seed, bits=3, margin=.002):
         """Initialize the SemStamp partition parameters."""
 
         self.seed, self.margin = seed, margin
         self.planes = hyperplanes(dimensions, bits)
         self.count = 1 << bits
-        self.green_count = self.count // 4
+        self.green_count = self.count // GREEN_FRACTION_DENOMINATOR
         self.rate = self.green_count / self.count
 
     def signature(self, vector):
@@ -65,6 +78,8 @@ class Partitions:
         """Calculate SemStamp transition statistics."""
 
         hits = self.hits(vectors)
+        # Under the null each transition is green with probability ``rate``: centred Bernoulli
+        # scores with SD sqrt(rate * (1 - rate)), assuming independent transitions.
         scores = [hit - self.rate for hit in hits]
         stats = detection_statistics(scores, math.sqrt(self.rate * (1 - self.rate)),
                                      'semstamp', self.seed, alpha, one_sided=True)
@@ -80,15 +95,21 @@ def render(stats):
                                       f"Nominal green rate = {stats['green_rate']:.6f}\n")
 
 
-def choose(text, spans, embedded, paraphrases, partitions, language, beams):
-    """Choose a boundary-preserving SemStamp rewrite."""
+def _boundaries_preserved(segmenter, text, spans, rewrites):
+    """Render rewrites and check that re-segmentation yields the expected sentence bounds."""
 
-    originals = [span.sent.strip() for span in spans]
-    vectors = [item.original if item else None for item in embedded]
-    if any(vector is None for vector in vectors):
-        click.echo('An original embedding was unavailable. Keeping the original text.', err=True)
-        return text, vectors, None
-    segmenter = pysbd.Segmenter(language=language, char_span=True)
+    rendered, expected = render_rewrites(text, spans, rewrites)
+    actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
+    return rendered, actual == expected
+
+
+def _candidate_pools(text, spans, embedded, paraphrases, partitions, segmenter, originals, vectors):
+    """Collect ``(sentence, vector)`` options per position, with the original always last.
+
+    The first sentence is never rewritten because it only seeds the first green list. Candidates
+    must be away from partition boundaries and preserve sentence boundaries on their own.
+    """
+
     pools = [[(originals[0], vectors[0])]]
     for i in range(1, len(spans)):
         options = []
@@ -97,12 +118,18 @@ def choose(text, spans, embedded, paraphrases, partitions, language, beams):
                 continue
             test = originals.copy()
             test[i] = candidate
-            rendered, expected = render_rewrites(text, spans, test)
-            actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
-            if actual == expected:
+            if _boundaries_preserved(segmenter, text, spans, test)[1]:
                 options.append((candidate, vector))
         options.append((originals[i], vectors[i]))
         pools.append(options)
+    return pools
+
+
+def _beam_search(pools, partitions, originals, beams):
+    """Return the best paths, ranked by green transitions and then by number of rewrites.
+
+    A path is ``(green count, rewrite count, [(sentence, vector), ...])``.
+    """
 
     paths = [(0, 0, [pools[0][0]])]
     for pool in pools[1:]:
@@ -113,10 +140,23 @@ def choose(text, spans, embedded, paraphrases, partitions, language, beams):
                 expanded.append((score + (partitions.signature(vector) in allowed),
                                  rewrites + (candidate != originals[len(path)]), path + [(candidate, vector)]))
         paths = nlargest(beams, expanded, key=lambda item: (item[0], item[1]))
-    for _, _, path in paths:
-        rendered, expected = render_rewrites(text, spans, [item[0] for item in path])
-        actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
-        if actual == expected:
+    return paths
+
+
+def choose(text, spans, embedded, paraphrases, partitions, language, beams):
+    """Choose a boundary-preserving SemStamp rewrite."""
+
+    originals = [span.sent.strip() for span in spans]
+    vectors = [item.original if item else None for item in embedded]
+    if any(vector is None for vector in vectors):
+        click.echo('An original embedding was unavailable. Keeping the original text.', err=True)
+        return text, vectors, None
+    segmenter = pysbd.Segmenter(language=language, char_span=True)
+    pools = _candidate_pools(text, spans, embedded, paraphrases, partitions, segmenter, originals, vectors)
+    # Candidates were only checked individually, so verify each complete path in rank order.
+    for _, _, path in _beam_search(pools, partitions, originals, beams):
+        rendered, preserved = _boundaries_preserved(segmenter, text, spans, [item[0] for item in path])
+        if preserved:
             chosen = [item[1] for item in path]
             missing = missing_green_candidates(chosen, pools, partitions)
             return rendered, chosen, missing
@@ -130,6 +170,7 @@ def missing_green_candidates(vectors, pools, partitions):
     missing = []
     for index, (previous, pool) in enumerate(zip(vectors, pools[1:]), start=1):
         green = partitions.green(partitions.signature(previous))
+        # The last pool entry is the original sentence, which does not count as a candidate.
         if not any(partitions.signature(vector) in green for _, vector in pool[:-1]):
             missing.append(index)
     return missing
@@ -145,6 +186,7 @@ def replenish(client, text, spans, embedded, paraphrases, partitions, language, 
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
 
     originals = [span.sent.strip() for span in spans]
+    # Number of candidate sets requested so far per position (the initial set counts as one).
     attempts = [1] * len(spans)
 
     while True:

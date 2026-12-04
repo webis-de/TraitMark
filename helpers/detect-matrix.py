@@ -15,8 +15,8 @@ from pathlib import Path
 import click
 from tqdm import tqdm
 
-from posthoc_watermarking.document_batches import read_documents
-from posthoc_watermarking.provider import DEFAULT_EMBEDDING_MODEL
+from posthoc_watermarking.documents import read_documents
+from posthoc_watermarking.defaults import DEFAULT_EMBEDDING_MODEL
 
 
 PROGRESS = re.compile(r'([^\r\n:]+):\s*\d+%\|[^\r\n]*?\|\s*(\d+)/(\d+)')
