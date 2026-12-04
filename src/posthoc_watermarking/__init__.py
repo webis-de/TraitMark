@@ -12,19 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Embed and detect post-hoc text watermarks.
+from .api import __doc__  # noqa: F401 (the package documentation is the API guide)
+from .api import (ApiConfig, Embedding, WatermarkConfig, WatermarkError, detect, detect_async, detect_many,
+                  detect_many_async, embed, embed_async, embed_many, embed_many_async, fit_embedding_transform,
+                  fit_embedding_transform_async)
 
-Example::
-
-    import posthoc_watermarking as pw
-
-    watermarked = pw.embed(text)
-    statistics = pw.detect(watermarked.text)
-    print(statistics['rejected'], statistics['p_value'])
-"""
-
-from .api import (ApiConfig, Embedding, WatermarkConfig, WatermarkError, detect, detect_many, embed, embed_many,
-                  fit_embedding_transform)
-
-__all__ = ['ApiConfig', 'Embedding', 'WatermarkConfig', 'WatermarkError', 'detect', 'detect_many', 'embed',
-           'embed_many', 'fit_embedding_transform']
+__all__ = ['ApiConfig', 'Embedding', 'WatermarkConfig', 'WatermarkError', 'detect', 'detect_async', 'detect_many',
+           'detect_many_async', 'embed', 'embed_async', 'embed_many', 'embed_many_async', 'fit_embedding_transform',
+           'fit_embedding_transform_async']
