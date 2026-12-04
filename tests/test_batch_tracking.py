@@ -9,7 +9,8 @@ from unittest.mock import MagicMock, patch
 from click.testing import CliRunner
 from openai import OpenAIError
 
-from posthoc_watermarking import batch_tracking, batches, cli, collection_batch, document_batches, provider
+from posthoc_watermarking import watermarking
+from posthoc_watermarking import batch_tracking, batches, checkpoints, cli, collection, collection_batch, provider
 from tests import temporary_working_directory
 
 
@@ -88,7 +89,7 @@ class BatchTrackingTests(unittest.TestCase):
             Path('input').write_text('First. Second.')
             client = client_with_results()
             args = ['detect', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
-            with patch.object(cli, 'api_client', return_value=nullcontext(client)), \
+            with patch.object(watermarking, 'api_client', return_value=nullcontext(client)), \
                     patch.object(batches, 'submit_batch', return_value=job('batch-1', 'in_progress')) as submit:
                 with patch.object(batches, 'wait_for_batches', side_effect=KeyboardInterrupt()):
                     self.assertNotEqual(runner.invoke(cli.main, args).exit_code, 0)
@@ -125,7 +126,7 @@ class BatchTrackingTests(unittest.TestCase):
             source.mkdir()
             (source / 'one.txt').write_text('First. Second.')
             output = Path('output').resolve()
-            documents, targets = document_batches.collection_inputs(source, output, None, batch=True)
+            documents, targets = collection.collection_inputs(source, output, None, batch=True)
             self.assertEqual(documents, [('one.txt', 'First. Second.')])
             self.assertEqual(targets, [output])
 
@@ -140,7 +141,7 @@ class BatchTrackingTests(unittest.TestCase):
                                   '{"id":"one","text":"First. Second."}\n')
                 output = f'output-{command}'
                 args = [command, str(source), output, '--batch']
-                target, attribute = ((cli, 'read_sentences') if command == 'detect'
+                target, attribute = ((watermarking, 'read_sentences') if command == 'detect'
                                      else (collection_batch, 'prepare_collection'))
                 with patch.object(target, attribute, side_effect=KeyboardInterrupt()):
                     self.assertNotEqual(runner.invoke(cli.main, args).exit_code, 0)
@@ -164,7 +165,7 @@ class BatchTrackingTests(unittest.TestCase):
             client = client_with_results()
             client.batches.retrieve.return_value = job('batch-1', 'in_progress')
             client.batches.cancel.return_value = job('batch-1', 'cancelling')
-            with document_batches.lock_checkpoint(state), batch_tracking.connect(state, create=True) as db:
+            with checkpoints.lock_checkpoint(state), batch_tracking.connect(state, create=True) as db:
                 db.execute('INSERT INTO api_batches (id, request_hash) VALUES (?, ?)', ('batch-1', 'hash'))
                 db.commit()
                 with patch.object(batch_tracking, 'matches_checkpoint', return_value=True), \
@@ -189,7 +190,7 @@ class BatchTrackingTests(unittest.TestCase):
                     '--endpoint-embed', endpoint, '--api-key-embed', 'embedding.key']
             client.batches.retrieve.return_value = job('batch-1', 'in_progress')
             client.batches.cancel.return_value = job('batch-1', 'cancelling')
-            with patch.object(cli, 'api_client', return_value=nullcontext(client)) as create, \
+            with patch.object(watermarking, 'api_client', return_value=nullcontext(client)) as create, \
                     patch.object(provider, 'api_client', return_value=nullcontext(client)) as cancel_client, \
                     patch.object(batches, 'submit_batch', return_value=job('batch-1', 'in_progress')), \
                     patch.object(batches, 'wait_for_batches', side_effect=KeyboardInterrupt()):
@@ -242,7 +243,7 @@ class BatchTrackingTests(unittest.TestCase):
             args = ['detect', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
             client.batches.retrieve.return_value = job('batch-1', 'in_progress')
             client.batches.cancel.side_effect = OpenAIError('Cancellation failed')
-            with patch.object(cli, 'api_client', return_value=nullcontext(client)), \
+            with patch.object(watermarking, 'api_client', return_value=nullcontext(client)), \
                     patch.object(provider, 'api_client', return_value=nullcontext(client)), \
                     patch.object(batches, 'submit_batch', return_value=job('batch-1', 'in_progress')), \
                     patch.object(batches, 'wait_for_batches', side_effect=KeyboardInterrupt()):
@@ -262,7 +263,7 @@ class BatchTrackingTests(unittest.TestCase):
             args = ['detect', 'input', 'output', '--batch', '--scoring', 'ordinary', '-d', '2']
             client.batches.retrieve.return_value = job('batch-old', 'in_progress')
             client.batches.cancel.return_value = job('batch-old', 'cancelling')
-            with patch.object(cli, 'api_client', return_value=nullcontext(client)), \
+            with patch.object(watermarking, 'api_client', return_value=nullcontext(client)), \
                     patch.object(provider, 'api_client', return_value=nullcontext(client)), \
                     patch.object(batches, 'submit_batch', side_effect=[job('batch-old', 'in_progress'),
                                                                        job('batch-new', 'completed')]):

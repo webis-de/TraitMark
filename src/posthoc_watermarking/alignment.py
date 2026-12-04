@@ -12,6 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Edit-tolerant detection for positional keys.
+
+Insertions and deletions shift sentences against their positional keys. Detection therefore
+searches a banded alignment between observed sentences ``i`` and key positions ``j`` that
+maximizes the signed score minus a cost per gap. Because the best path is selected after looking
+at the scores, its z-score is optimistic; the p-value instead comes from running the identical
+search with random comparison keys (a Monte Carlo rank test).
+"""
+
 import math
 import multiprocessing
 import random
@@ -22,12 +31,50 @@ from statistics import fmean
 import numpy as np
 from numba import config, get_num_threads, set_num_threads
 
+from .defaults import DEFAULT_ALIGNMENT_DRIFT
 from .detection import detection_statistics, random_key_p_value
 from .numba_kernels import band_scores, comparison_hits, parallel_comparison_hits, warm_alignment
 from .scoring import contrast_null_variance, difference, grouped_scores, random_key_vector
 
-DEFAULT_ALIGNMENT_EDITS = 5
-DEFAULT_ALIGNMENT_DRIFT = 5
+# Upper bound on random values drawn per calibration block (8 MiB of float64 per worker).
+_MAX_BLOCK_VALUES = 1 << 20
+
+
+def _band_cells(i, edits, drift):
+    """Yield the ``(key index, gaps)`` cells of observed layer ``i`` that a path can reach.
+
+    After ``gaps`` edits the offset ``j - i`` is at most ``min(gaps, drift)`` in magnitude. Each
+    gap changes the offset by one, so ``j - i`` and ``gaps`` have the same parity.
+    """
+
+    for gaps in range(edits + 1):
+        radius = min(gaps, drift)
+        lower = max(0, i - radius)
+        first = lower + (i - gaps - lower) % 2
+        for j in range(first, i + radius + 1, 2):
+            yield j, gaps
+
+
+def _relax(row, next_i, key, total, parents, origin):
+    """Store ``total`` for state ``key`` of a layer if it improves it, recording the parent state."""
+
+    if total > row.get(key, -math.inf):
+        row[key] = total
+        if parents is not None:
+            parents[(next_i, *key)] = origin
+
+
+def _trace_matches(parents, start, end):
+    """Follow parent links back from ``end`` and return the matched ``(i, j)`` pairs in order."""
+
+    matches = []
+    while end != start:
+        previous = parents[end]
+        # A state whose adjacency flag is set was reached by a match from its parent.
+        if end[3]:
+            matches.append((previous[0], previous[1]))
+        end = previous
+    return list(reversed(matches))
 
 
 def best_path(scores, length, edits, gap_cost, sign, *, drift, trace=False):
@@ -43,49 +90,35 @@ def best_path(scores, length, edits, gap_cost, sign, *, drift, trace=False):
     end = start
     for i in range(length + 1):
         following = {}
-        for gaps in range(edits + 1):
-            radius = min(gaps, drift)
-            lower = max(0, i - radius)
-            # Each gap changes the offset by one, so j - i and gaps have the same parity.
-            first = lower + (i - gaps - lower) % 2
-            for j in range(first, i + radius + 1, 2):
-                for adjacent in (True, False):
-                    state = (j, gaps, adjacent)
-                    value = current.get(state)
-                    if value is None:
-                        continue
-                    if i == length:
-                        if value > best:
-                            best, end = value, (i, *state)
-                        continue
+        # Cells are visited in order of increasing gaps, so deletions relaxed into ``current``
+        # (which always add a gap) are still visited later in this same layer.
+        for j, gaps in _band_cells(i, edits, drift):
+            for adjacent in (True, False):
+                state = (j, gaps, adjacent)
+                value = current.get(state)
+                if value is None:
+                    continue
+                if i == length:
+                    if value > best:
+                        best, end = value, (i, *state)
+                    continue
 
-                    def update(row, next_i, key, total):
-                        if total > row.get(key, -math.inf):
-                            row[key] = total
-                            if parents is not None:
-                                parents[(next_i, *key)] = (i, *state)
-
-                    # Match the next observed item to the next key item.
-                    update(following, i + 1, (j + 1, gaps, True), value + sign * scores.get((i, j, adjacent), 0.))
-                    if gaps < edits:
-                        # Skip a key position (text deletion), or skip an observed
-                        # position (text insertion), paying per gap.
-                        if j - i > -drift:
-                            update(following, i + 1, (j, gaps + 1, False), value - gap_cost)
-                        if j - i < drift:
-                            update(current, i, (j + 1, gaps + 1, False), value - gap_cost)
+                origin = (i, *state)
+                # Match the next observed item to the next key item.
+                _relax(following, i + 1, (j + 1, gaps, True), value + sign * scores.get((i, j, adjacent), 0.),
+                       parents, origin)
+                if gaps < edits:
+                    # Skip an observed item (text insertion): the offset j - i decreases.
+                    if j - i > -drift:
+                        _relax(following, i + 1, (j, gaps + 1, False), value - gap_cost, parents, origin)
+                    # Skip a key item (text deletion): the offset j - i increases.
+                    if j - i < drift:
+                        _relax(current, i, (j + 1, gaps + 1, False), value - gap_cost, parents, origin)
         current = following
 
     if parents is None:
         return best, None
-    matches = []
-    gaps = end[2]
-    while end != start:
-        previous = parents[end]
-        if end[3]:
-            matches.append((previous[0], previous[1]))
-        end = previous
-    return best, (list(reversed(matches)), gaps)
+    return best, (_trace_matches(parents, start, end), end[2])
 
 
 def trace_alignment(key, vectors, present, edits, drift, gap_cost, contrastive, overlapping, one_sided):
@@ -93,7 +126,9 @@ def trace_alignment(key, vectors, present, edits, drift, gap_cost, contrastive, 
 
     length, dimensions = vectors.shape
     rng = random.Random(key)
+    # Deletions can shift observed sentences up to ``drift`` positions past the end of the text.
     key_vectors = [random_key_vector(rng, dimensions) for _ in range(length + drift)]
+    # band[i, column] is the score of observed item i against key j = i + column - drift.
     band = np.empty((length, 2 * drift + 1))
     band_scores(vectors, present, np.asarray(key_vectors), band, drift, contrastive, overlapping)
 
@@ -132,11 +167,11 @@ def calibrate_alignment(vectors, present, edits, drift, gap_cost, contrastive, o
 
     length, dimensions = vectors.shape
     key_shape = (length + drift, dimensions)
-    # Limit each worker's temporary Gaussian array to about 8 MiB.
-    block_size = max(1, (1 << 20) // math.prod(key_shape))
+    block_size = max(1, _MAX_BLOCK_VALUES // math.prod(key_shape))
     workers = min(n_jobs, resamples, block_size, config.NUMBA_NUM_THREADS)
     rng = np.random.default_rng()
     search_hits = 0
+    # Numba's thread count is process-global; restore it afterwards.
     previous_threads = None
     if workers > 1:
         previous_threads = get_num_threads()
@@ -160,43 +195,41 @@ def calibrate_alignment(vectors, present, edits, drift, gap_cost, contrastive, o
     return search_hits
 
 
-def detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided, edits, resamples, *,
-                   drift=DEFAULT_ALIGNMENT_DRIFT, n_jobs=1):
-    """Calibrate the winning alignment against the same search with random keys."""
+def _contrastive_observations(vectors, dimensions):
+    """Return adjacent-pair embedding differences and the gap cost for contrastive scoring."""
 
-    length = len(vectors)
-    overlapping = pairing == 'overlapping'
-    contrastive = scoring == 'contrastive'
-    gap_cost = 1 / math.sqrt(dimensions)
-    if contrastive:
-        # A contrastive observation is the difference of adjacent sentence
-        # embeddings. Position zero has no preceding sentence to pair with.
-        valid = [None] + [difference(right, left) if left is not None and right is not None else None
-                          for left, right in zip(vectors, vectors[1:])]
-        # Any adjacent pair may become eligible after an alignment shift.
-        variances = [contrast_null_variance(delta, dimensions) for delta in valid if delta is not None]
-        if variances:
-            gap_cost = math.sqrt(fmean(variances))
-    else:
-        valid = vectors
+    # A contrastive observation is the difference of adjacent sentence
+    # embeddings. Position zero has no preceding sentence to pair with.
+    valid = [None] + [difference(right, left) if left is not None and right is not None else None
+                      for left, right in zip(vectors, vectors[1:])]
+    # Any adjacent pair may become eligible after an alignment shift.
+    variances = [contrast_null_variance(delta, dimensions) for delta in valid if delta is not None]
+    gap_cost = math.sqrt(fmean(variances)) if variances else None
+    return valid, gap_cost
 
-    drift = min(drift, edits)
+
+def _dense_observations(observations, length, dimensions):
+    """Pack optional observation vectors into a zero-filled array and a presence mask."""
+
     dense = np.zeros((length, dimensions))
     present = np.zeros(length, dtype=np.bool_)
-    for i, vector in enumerate(valid[:length]):
+    for i, vector in enumerate(observations[:length]):
         if vector is not None:
             dense[i] = vector
             present[i] = True
-    score, (matches, gaps), key_vectors = trace_alignment(
-        seed, dense, present, edits, drift, gap_cost, contrastive, overlapping, one_sided,
-    )
-    # Rebuild the chosen path for grouped_scores. Insert separators wherever a
-    # contrastive pair was broken so its score cannot bridge an edit.
+    return dense, present
+
+
+def _aligned_sequence(matches, vectors, key_vectors, scoring, overlapping):
+    """Rebuild the matched sentences, keys, and anchors along an alignment path for grouped_scores."""
+
+    # Insert separators wherever a contrastive pair was broken so its score cannot bridge an edit.
     aligned, aligned_key_vectors, anchors = [], [], []
     previous = None
     for i, j in matches:
         if scoring == 'contrastive' and previous is not None:
             old_i, old_j = previous
+            # Disjoint pairs are (2k, 2k + 1) in key positions, so an even j always starts a new pair.
             if i != old_i + 1 or j != old_j + 1 or (not overlapping and j % 2 == 0):
                 aligned.append(None)
                 aligned_key_vectors.append(None)
@@ -205,11 +238,38 @@ def detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided
         aligned_key_vectors.append(key_vectors[j])
         anchors.append(j)
         previous = i, j
+    return aligned, aligned_key_vectors, anchors
+
+
+def detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided, edits, resamples, *,
+                   drift=DEFAULT_ALIGNMENT_DRIFT, n_jobs=1):
+    """Calibrate the winning alignment against the same search with random keys."""
+
+    length = len(vectors)
+    overlapping = pairing == 'overlapping'
+    contrastive = scoring == 'contrastive'
+    # A gap costs one null SD of a single observation, so skipping an item only pays off if it
+    # gains at least that much score.
+    gap_cost = 1 / math.sqrt(dimensions)
+    if contrastive:
+        valid, contrastive_gap_cost = _contrastive_observations(vectors, dimensions)
+        if contrastive_gap_cost is not None:
+            gap_cost = contrastive_gap_cost
+    else:
+        valid = vectors
+
+    drift = min(drift, edits)
+    dense, present = _dense_observations(valid, length, dimensions)
+    score, (matches, gaps), key_vectors = trace_alignment(
+        seed, dense, present, edits, drift, gap_cost, contrastive, overlapping, one_sided,
+    )
+    aligned, aligned_key_vectors, anchors = _aligned_sequence(matches, vectors, key_vectors, scoring, overlapping)
     observations, null_sd = grouped_scores(aligned, aligned_key_vectors, anchors, scoring, dimensions)
 
     statistics = detection_statistics(observations, null_sd, scoring, seed, alpha, one_sided=one_sided)
     search_estimable = statistics['z_score'] is not None
     if search_estimable:
+        # Replace the optimistic normal p-value with the rank among random-key searches.
         search_hits = calibrate_alignment(
             dense, present, edits, drift, gap_cost, contrastive, overlapping, one_sided,
             score, resamples, n_jobs,

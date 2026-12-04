@@ -12,6 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Attacks that try to remove a watermark by rewriting watermarked text.
+
+Each attack class exposes ``text(text) -> str``:
+
+- :class:`BigramAttack` is SemStamp's bigram paraphrase attack: paraphrase each sentence with Pegasus beam search
+  and pick the candidate with the fewest bigrams shared with the original among those that BERTScore deems close
+  enough in meaning.
+- :class:`BigramOpenAIAttack` applies the same selection to sentence paraphrases from an API model.
+- :class:`FullParaphraseAttack` and :class:`LocalFullParaphraseAttack` paraphrase whole documents.
+- :class:`SynonymAttack`, :class:`SentenceMergeAttack` and :class:`RemoveFirstSentenceAttack` make cheap, seeded
+  lexical or structural edits.
+
+:func:`process` applies an attack to a single file or to a resumable collection.
+"""
+
 import hashlib
 import json
 import random
@@ -20,6 +35,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -29,8 +45,26 @@ import pysbd
 from tqdm import tqdm
 
 from .batches import MAX_CONTENT_ATTEMPTS, is_content_rejection
+from .documents import DocumentId
 
-type DocumentId = str | int
+ATTACK_DEPENDENCIES_HINT = 'Install attack dependencies with: uv sync --extra attack'
+# Models used by SemStamp's bigram attack.
+PEGASUS_MODEL = 'tuner007/pegasus_paraphrase'
+OVERLAP_TOKENIZER = 'AbeHou/opt-1.3b-semstamp'
+BERTSCORE_MODEL = 'microsoft/deberta-xlarge-mnli'
+# Pegasus paraphrases at most this many tokens; longer sentences are paraphrased in chunks.
+PEGASUS_MAX_TOKENS = 60
+# Attempts to obtain enough parseable candidates from an API model.
+MAX_CANDIDATE_LIST_ATTEMPTS = 10
+# One item of a numbered list ("1. ...", "2) ...", ...), up to the next item or the end of the text.
+NUMBERED_ITEM = re.compile(r'^\s*\d+[.)\]\*·:]\s+(.+?)(?=\n\s*\d+[.)\]\*·:]\s+|\Z)', flags=re.MULTILINE | re.DOTALL)
+# Penn Treebank tag prefixes and the WordNet parts of speech they correspond to.
+WORDNET_POS = {'NN': 'n', 'VB': 'v', 'JJ': 'a', 'RB': 'r'}
+NOUN_TAGS = {'NN', 'NNS', 'NNP', 'NNPS'}
+# Comparative and superlative suffixes by tag.
+DEGREE_SUFFIXES = {'JJR': 'er', 'JJS': 'est', 'RBR': 'er', 'RBS': 'est'}
+# Closing punctuation that may follow a sentence's full stop.
+CLOSING_PUNCTUATION = '\"”’)]}'
 
 
 def content_filter_response(response: Any) -> bool:
@@ -47,9 +81,65 @@ def report_original_fallback(scope: str) -> None:
     tqdm.write(f'Content filter rejected {scope}; retaining the original.', file=sys.stderr)
 
 
+def output_token_options(max_output_tokens: int | None) -> dict:
+    """Return the request option limiting output tokens, if a limit is set."""
+
+    return {'max_output_tokens': max_output_tokens} if max_output_tokens is not None else {}
+
+
+def incomplete_reason(response: Any) -> str | None:
+    """Return the reason the provider gave for an incomplete response."""
+
+    return getattr(getattr(response, 'incomplete_details', None), 'reason', None)
+
+
+def create_unfiltered_response(client: Any, model: str, prompt: str, options: dict) -> Any | None:
+    """Request a response, retrying content-filtered attempts.
+
+    Returns ``None`` if every attempt was filtered, whether by an API error or an incomplete response.
+    """
+
+    for _ in range(MAX_CONTENT_ATTEMPTS):
+        try:
+            response = client.responses.create(model=model, input=prompt, **options)
+        except Exception as exc:
+            if not is_content_rejection(exc):
+                raise
+            continue
+        if not content_filter_response(response):
+            return response
+    return None
+
+
+def default_device(torch: Any, device: str | None) -> str:
+    """Return the requested device, or CUDA if available, or the CPU."""
+
+    return device or ('cuda' if torch.cuda.is_available() else 'cpu')
+
+
+def sentence_spans(segmenter: pysbd.Segmenter, text: str) -> Iterator[tuple[int, int]]:
+    """Yield the character range of each nonempty sentence, excluding surrounding whitespace."""
+
+    for span in segmenter.segment(text):
+        if not span.sent.strip():
+            continue
+        yield span.end - len(span.sent.lstrip()), span.start + len(span.sent.rstrip())
+
+
+def seeded_rng(seed: int, text: str) -> random.Random:
+    """Create a random generator that depends on the seed and the text, so that edits are reproducible."""
+
+    digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
+    return random.Random(f'{seed}:{digest}')
+
+
 def select_candidate(original_ids: Sequence[int], candidate_ids: Sequence[Sequence[int]],
                      scores: Sequence[float], threshold: float) -> int:
-    """Select the minimum-overlap candidate satisfying the paper's score constraint."""
+    """Select the minimum-overlap candidate satisfying the paper's score constraint.
+
+    A candidate is acceptable if its score is at most ``threshold`` (relative) below the first candidate's score.
+    Among those, the one sharing the fewest bigrams with the original wins; ties go to the earlier candidate.
+    """
 
     if not candidate_ids or len(candidate_ids) != len(scores):
         raise ValueError('Expected candidates and one score per candidate.')
@@ -82,17 +172,17 @@ class BigramAttack:
             from bert_score import BERTScorer
             from transformers import AutoTokenizer, PegasusForConditionalGeneration, PegasusTokenizer
         except ImportError as exc:
-            raise click.ClickException('Install attack dependencies with: uv sync --extra attack') from exc
+            raise click.ClickException(ATTACK_DEPENDENCIES_HINT) from exc
 
         self.torch = torch
-        self.device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
+        self.device = default_device(torch, device)
         self.beams = beams
         self.threshold = threshold
-        self.tokenizer = PegasusTokenizer.from_pretrained('tuner007/pegasus_paraphrase')
-        self.model = PegasusForConditionalGeneration.from_pretrained('tuner007/pegasus_paraphrase').to(
-            self.device).eval()
-        self.overlap_tokenizer = AutoTokenizer.from_pretrained('AbeHou/opt-1.3b-semstamp')
-        self.scorer = BERTScorer(model_type='microsoft/deberta-xlarge-mnli', rescale_with_baseline=True,
+        self.tokenizer = PegasusTokenizer.from_pretrained(PEGASUS_MODEL)
+        self.model = PegasusForConditionalGeneration.from_pretrained(PEGASUS_MODEL).to(self.device).eval()
+        # Bigram overlap is measured with the tokenizer of SemStamp's generator model.
+        self.overlap_tokenizer = AutoTokenizer.from_pretrained(OVERLAP_TOKENIZER)
+        self.scorer = BERTScorer(model_type=BERTSCORE_MODEL, rescale_with_baseline=True,
                                  lang='en', device=self.device)
         self.segmenter = pysbd.Segmenter(language='en', char_span=True)
 
@@ -100,13 +190,13 @@ class BigramAttack:
         """Paraphrase a sentence and select an attack candidate."""
 
         tokens = self.tokenizer(sentence, verbose=False)['input_ids']
-        if len(tokens) > 60:
+        if len(tokens) > PEGASUS_MAX_TOKENS:
             return self.long_sentence(sentence)
 
         batch = self.tokenizer([sentence], return_tensors='pt', padding=True)
         batch = {key: value.to(self.device) for key, value in batch.items()}
         with self.torch.inference_mode():
-            ids = self.model.generate(**batch, max_length=60, num_beams=self.beams,
+            ids = self.model.generate(**batch, max_length=PEGASUS_MAX_TOKENS, num_beams=self.beams,
                                       num_return_sequences=self.beams, repetition_penalty=1.03)
             candidates = [text.strip() for text in self.tokenizer.batch_decode(ids, skip_special_tokens=True)]
             candidates = [text for text in candidates if text]
@@ -119,7 +209,11 @@ class BigramAttack:
         return candidates[select_candidate(original_ids, candidate_ids, f1.tolist(), self.threshold)]
 
     def long_sentence(self, sentence: str) -> str:
-        """Paraphrase long sentences in contiguous, whitespace-delimited chunks."""
+        """Paraphrase long sentences in contiguous, whitespace-delimited chunks.
+
+        Each chunk greedily takes as many words as fit within Pegasus's input limit. Whitespace between chunks
+        is preserved.
+        """
 
         parts = re.findall(r'\S+\s*', sentence)
         output = []
@@ -128,7 +222,7 @@ class BigramAttack:
             end = start
             for candidate_end in range(start + 1, len(parts) + 1):
                 chunk = ''.join(parts[start:candidate_end]).rstrip()
-                if len(self.tokenizer(chunk, verbose=False)['input_ids']) > 60:
+                if len(self.tokenizer(chunk, verbose=False)['input_ids']) > PEGASUS_MAX_TOKENS:
                     break
                 end = candidate_end
             if end == start:
@@ -146,12 +240,7 @@ class BigramAttack:
         """Apply the attack to a complete text."""
 
         parts, cursor = [], 0
-        for span in self.segmenter.segment(text):
-            if not span.sent.strip():
-                continue
-
-            start = span.end - len(span.sent.lstrip())
-            end = span.start + len(span.sent.rstrip())
+        for start, end in sentence_spans(self.segmenter, text):
             parts.extend((text[cursor:start], self.sentence(text[start:end])))
             cursor = end
 
@@ -164,6 +253,8 @@ class ContentFiltered(ValueError):
 
 
 class FullParaphraseAttack:
+    """Paraphrase complete documents with an API model."""
+
     def __init__(self, client: Any, model: str, max_output_tokens: int | None = None) -> None:
         """Initialize the attack and its model dependencies."""
 
@@ -174,25 +265,15 @@ class FullParaphraseAttack:
     def text(self, text: str) -> str:
         """Apply the attack to a complete text."""
 
-        options = {'max_output_tokens': self.max_output_tokens} if self.max_output_tokens is not None else {}
-        for _ in range(MAX_CONTENT_ATTEMPTS):
-            try:
-                response = self.client.responses.create(model=self.model, input=f'Paraphrase: {text}', **options)
-            except Exception as exc:
-                if not is_content_rejection(exc):
-                    raise
-                continue
-            if content_filter_response(response):
-                continue
-            break
-        else:
+        response = create_unfiltered_response(self.client, self.model, f'Paraphrase: {text}',
+                                              output_token_options(self.max_output_tokens))
+        if response is None:
             report_original_fallback('document')
             return text
 
         result = response.output_text
         if response.status != 'completed' or not result or not result.strip():
-            details = getattr(response, 'incomplete_details', None)
-            reason = getattr(details, 'reason', None)
+            reason = incomplete_reason(response)
             hint = ' Try increasing --max-output-tokens.' if reason == 'max_output_tokens' else ''
             raise ValueError(f'API returned no completed paraphrase (status: {response.status}, '
                              f'reason: {reason or "not provided"}).{hint}')
@@ -210,10 +291,10 @@ class LocalFullParaphraseAttack:
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer
         except ImportError as exc:
-            raise click.ClickException('Install attack dependencies with: uv sync --extra attack') from exc
+            raise click.ClickException(ATTACK_DEPENDENCIES_HINT) from exc
 
         self.torch = torch
-        self.device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
+        self.device = default_device(torch, device)
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModelForCausalLM.from_pretrained(model_name).to(self.device).eval()
         self.max_output_tokens = max_output_tokens
@@ -223,6 +304,7 @@ class LocalFullParaphraseAttack:
 
         messages = [
             {'role': 'user', 'content': f'Paraphrase the following text while preserving its meaning:\n\n{text}'}]
+        # Base models without a chat template get the plain instruction.
         if getattr(self.tokenizer, 'chat_template', None):
             prompt = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         else:
@@ -231,6 +313,7 @@ class LocalFullParaphraseAttack:
         with self.torch.inference_mode():
             output = self.model.generate(**inputs, max_new_tokens=self.max_output_tokens,
                                          do_sample=False, pad_token_id=self.tokenizer.eos_token_id)
+        # Decode only the generated continuation, not the echoed prompt.
         generated = output[0, inputs['input_ids'].shape[1]:]
         result = self.tokenizer.decode(generated, skip_special_tokens=True).strip()
         if not result:
@@ -250,53 +333,53 @@ class BigramOpenAIAttack:
             from bert_score import BERTScorer
             from transformers import AutoTokenizer
         except ImportError as exc:
-            raise click.ClickException('Install attack dependencies with: uv sync --extra attack') from exc
+            raise click.ClickException(ATTACK_DEPENDENCIES_HINT) from exc
 
         self.client, self.model = client, model
         self.candidates, self.threshold = candidates, threshold
         self.max_output_tokens = max_output_tokens
         self.torch = torch
-        self.tokenizer = AutoTokenizer.from_pretrained('AbeHou/opt-1.3b-semstamp')
-        self.scorer = BERTScorer(model_type='microsoft/deberta-xlarge-mnli', rescale_with_baseline=True,
-                                 lang='en', device=device or ('cuda' if torch.cuda.is_available() else 'cpu'))
+        self.tokenizer = AutoTokenizer.from_pretrained(OVERLAP_TOKENIZER)
+        self.scorer = BERTScorer(model_type=BERTSCORE_MODEL, rescale_with_baseline=True,
+                                 lang='en', device=default_device(torch, device))
         self.scoring_lock = Lock()
+
+    def request_candidates(self, sentence: str, context: Sequence[str]) -> list[str] | None:
+        """Ask the model for numbered paraphrases until enough can be parsed.
+
+        Returns ``None`` if the request was content-filtered.
+        """
+
+        prompt = (f'Previous context: {context} \n'
+                  f' Paraphrase in {self.candidates} different ways and return a numbered list : {sentence}')
+        options = output_token_options(self.max_output_tokens)
+        for _ in range(MAX_CANDIDATE_LIST_ATTEMPTS):
+            response = create_unfiltered_response(self.client, self.model, prompt, options)
+            if response is None:
+                return None
+            if response.status != 'completed' or not response.output_text:
+                raise ValueError(f'API returned no completed paraphrases (status: {response.status}, '
+                                 f'reason: {incomplete_reason(response) or "not provided"}).')
+            candidates = [item.strip() for item in NUMBERED_ITEM.findall(response.output_text) if item.strip()]
+            if len(candidates) >= self.candidates:
+                return candidates[:self.candidates]
+        raise ValueError(f'API did not return {self.candidates} numbered paraphrases after '
+                         f'{MAX_CANDIDATE_LIST_ATTEMPTS} attempts.')
 
     def sentence(self, sentence: str, context: Sequence[str]) -> str:
         """Paraphrase a sentence and select an attack candidate."""
 
-        prompt = (f'Previous context: {context} \n'
-                  f' Paraphrase in {self.candidates} different ways and return a numbered list : {sentence}')
-        options = {'max_output_tokens': self.max_output_tokens} if self.max_output_tokens is not None else {}
-        for _ in range(10):
-            for _ in range(MAX_CONTENT_ATTEMPTS):
-                try:
-                    response = self.client.responses.create(model=self.model, input=prompt, **options)
-                except Exception as exc:
-                    if not is_content_rejection(exc):
-                        raise
-                    continue
-                if content_filter_response(response):
-                    continue
-                break
-            else:
-                report_original_fallback('sentence')
-                return sentence
-            if response.status != 'completed' or not response.output_text:
-                reason = getattr(getattr(response, 'incomplete_details', None), 'reason', None)
-                raise ValueError(f'API returned no completed paraphrases (status: {response.status}, '
-                                 f'reason: {reason or "not provided"}).')
-            candidates = re.findall(r'^\s*\d+[.)\]\*·:]\s+(.+?)(?=\n\s*\d+[.)\]\*·:]\s+|\Z)',
-                                    response.output_text, flags=re.MULTILINE | re.DOTALL)
-            candidates = [item.strip() for item in candidates if item.strip()]
-            if len(candidates) >= self.candidates:
-                candidates = candidates[:self.candidates]
-                break
-        else:
-            raise ValueError(f'API did not return {self.candidates} numbered paraphrases after 10 attempts.')
+        candidates = self.request_candidates(sentence, context)
+        if candidates is None:
+            report_original_fallback('sentence')
+            return sentence
+
         # The local tokenizer and scorer are shared between concurrent documents.
         with self.scoring_lock, self.torch.inference_mode():
             _, _, f1 = self.scorer.score(candidates, [sentence] * len(candidates))
             scores = f1.tolist()
+            # API candidates have no beam order. The best-scoring one takes the place of the first beam as the
+            # baseline of the score constraint.
             reference = max(range(len(scores)), key=scores.__getitem__)
             order = [reference] + [i for i in range(len(scores)) if i != reference]
             candidates = [candidates[i] for i in order]
@@ -306,15 +389,11 @@ class BigramOpenAIAttack:
             return candidates[select_candidate(original_ids, candidate_ids, scores, self.threshold)]
 
     def text(self, text: str) -> str:
-        """Apply the attack to a complete text."""
+        """Apply the attack to a complete text, giving the model the preceding original sentences as context."""
 
         segmenter = pysbd.Segmenter(language='en', char_span=True)
         parts, context, cursor = [], [], 0
-        for span in segmenter.segment(text):
-            if not span.sent.strip():
-                continue
-            start = span.end - len(span.sent.lstrip())
-            end = span.start + len(span.sent.rstrip())
+        for start, end in sentence_spans(segmenter, text):
             sentence = text[start:end]
             parts.extend((text[cursor:start], self.sentence(sentence, context)))
             context.append(sentence)
@@ -327,12 +406,18 @@ class SynonymAttack:
     """Replace a deterministic sample of eligible words with WordNet synonyms."""
 
     def __init__(self, rate: float, seed: int, replace: str = 'content-words') -> None:
+        """Load WordNet and the POS tagger, downloading their data if necessary.
+
+        ``replace`` selects the eligible words: ``'nouns'`` or ``'content-words'`` (nouns, verbs, adjectives and
+        adverbs). The counters accumulate over all texts to report the effective replacement rate.
+        """
+
         try:
             import nltk
             from nltk.corpus import wordnet
             from nltk.tokenize import TreebankWordTokenizer
         except ImportError as exc:
-            raise click.ClickException('Install attack dependencies with: uv sync --extra attack') from exc
+            raise click.ClickException(ATTACK_DEPENDENCIES_HINT) from exc
 
         self.nltk = nltk
         self.wordnet = wordnet
@@ -357,6 +442,7 @@ class SynonymAttack:
                     raise click.ClickException(f'Could not download NLTK {package} data: {exc}') from exc
                 if not downloaded:
                     raise click.ClickException(f'Could not download NLTK {package} data.')
+        # Load lazily initialized resources now rather than in concurrent first use.
         wordnet.ensure_loaded()
         nltk.pos_tag(['A', 'test', 'sentence', '.'])
 
@@ -383,16 +469,16 @@ class SynonymAttack:
     def synonyms(self, token: str, tag: str) -> list[str]:
         """Return single-word synonyms from the most frequent matching sense."""
 
-        part_of_speech = ('n' if tag.startswith('NN') else 'v' if tag.startswith('VB') else
-        'a' if tag.startswith('JJ') else 'r' if tag.startswith('RB') else None)
+        part_of_speech = next((pos for prefix, pos in WORDNET_POS.items() if tag.startswith(prefix)), None)
         synsets = self.wordnet.synsets(token.lower(), pos=part_of_speech)
         if not synsets:
             return []
+        # WordNet lists the most frequent sense first.
         alternatives = {
             lemma.name().replace('_', ' ')
             for lemma in synsets[0].lemmas()
             if '_' not in lemma.name() and lemma.name().isalpha()
-               and lemma.name().lower() != token.lower()
+            and lemma.name().lower() != token.lower()
         }
         return sorted(alternatives)
 
@@ -407,19 +493,27 @@ class SynonymAttack:
         if tag in {'VBD', 'VBN'}:
             return replacement[:-1] + 'ed' if replacement.endswith('e') else replacement + 'ed'
         if tag == 'VBZ':
+            # Third-person singular verbs take the same suffix as regular plurals.
             return SynonymAttack.pluralize(replacement)
-        if tag == 'JJR':
-            return replacement + 'er'
-        if tag == 'JJS':
-            return replacement + 'est'
-        if tag == 'RBR':
-            return replacement + 'er'
-        if tag == 'RBS':
-            return replacement + 'est'
-        return replacement
+        return replacement + DEGREE_SUFFIXES.get(tag, '')
+
+    def eligible(self, word: str, tag: str) -> bool:
+        """Check whether a word belongs to the category selected for replacement."""
+
+        if not word.isalpha():
+            return False
+        if self.replace == 'nouns':
+            return tag in NOUN_TAGS
+        if self.replace == 'content-words':
+            return tag.startswith(tuple(WORDNET_POS))
+        return True
 
     def text(self, text: str) -> str:
-        """Replace the requested percentage of words in the selected category, when possible."""
+        """Replace the requested percentage of words in the selected category, when possible.
+
+        The rate applies to all words in the category, but only words with a synonym can be replaced, so the
+        effective rate may be lower.
+        """
 
         spans = list(self.tokenizer.span_tokenize(text))
         tokens = [text[start:end] for start, end in spans]
@@ -427,11 +521,7 @@ class SynonymAttack:
         candidates = []
         category_count = 0
         for (start, end), (word, tag) in zip(spans, tags, strict=True):
-            if not word.isalpha():
-                continue
-            if self.replace == 'nouns' and tag not in {'NN', 'NNS', 'NNP', 'NNPS'}:
-                continue
-            if self.replace == 'content-words' and not tag.startswith(('NN', 'VB', 'JJ', 'RB')):
+            if not self.eligible(word, tag):
                 continue
             category_count += 1
             alternatives = [self.match_case(word, self.inflect(word, alternative, tag))
@@ -445,12 +535,12 @@ class SynonymAttack:
         self.replaced_words += count
         if not count:
             return text
-        digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
-        rng = random.Random(f'{self.seed}:{digest}')
+        rng = seeded_rng(self.seed, text)
         chosen = rng.sample(candidates, count)
         replacements = []
         for start, end, word, tag, alternatives in chosen:
             replacements.append((start, end, rng.choice(alternatives)))
+        # Replace from the end so that earlier offsets stay valid.
         for start, end, replacement in sorted(replacements, reverse=True):
             text = text[:start] + replacement + text[end:]
         return text
@@ -460,9 +550,13 @@ class RemoveFirstSentenceAttack:
     """Remove the first sentence while preserving the remaining text."""
 
     def __init__(self) -> None:
+        """Create the sentence segmenter."""
+
         self.segmenter = pysbd.Segmenter(language='en', char_span=True)
 
     def text(self, text: str) -> str:
+        """Remove the first nonempty sentence."""
+
         spans = [span for span in self.segmenter.segment(text) if span.sent.strip()]
         if not spans:
             return text
@@ -474,30 +568,40 @@ class SentenceMergeAttack:
     """Merge a deterministic sample of sentence boundaries with semicolons."""
 
     def __init__(self, rate: float, seed: int) -> None:
+        """Set the share of boundaries to merge and create the sentence segmenter."""
+
         self.rate = rate
         self.seed = seed
         self.segmenter = pysbd.Segmenter(language='en', char_span=True)
+
+    @staticmethod
+    def final_full_stop(text: str, span: Any) -> int | None:
+        """Return the position of the full stop ending a sentence, if it ends with one.
+
+        Trailing whitespace and closing quotes or brackets are skipped. Ellipses do not count.
+        """
+
+        cursor = span.end
+        while cursor > span.start and text[cursor - 1].isspace():
+            cursor -= 1
+        while cursor > span.start and text[cursor - 1] in CLOSING_PUNCTUATION:
+            cursor -= 1
+        dot = cursor - 1
+        if dot > span.start and text[dot] == '.' and text[dot - 1] != '.':
+            return dot
+        return None
 
     def text(self, text: str) -> str:
         """Replace selected sentence-ending full stops with semicolons."""
 
         spans = [span for span in self.segmenter.segment(text) if span.sent.strip()]
-        boundaries = []
-        for span in spans[:-1]:
-            cursor = span.end
-            while cursor > span.start and text[cursor - 1].isspace():
-                cursor -= 1
-            while cursor > span.start and text[cursor - 1] in '\"”’)]}':
-                cursor -= 1
-            dot = cursor - 1
-            if dot > span.start and text[dot] == '.' and text[dot - 1] != '.':
-                boundaries.append(dot)
+        # The last sentence has no following boundary to merge.
+        boundaries = [dot for span in spans[:-1] if (dot := self.final_full_stop(text, span)) is not None]
 
         count = round(self.rate * len(boundaries))
         if not count:
             return text
-        digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
-        chosen = random.Random(f'{self.seed}:{digest}').sample(boundaries, count)
+        chosen = seeded_rng(self.seed, text).sample(boundaries, count)
         for dot in sorted(chosen, reverse=True):
             text = text[:dot] + ';' + text[dot + 1:]
         return text
@@ -505,7 +609,11 @@ class SentenceMergeAttack:
 
 def parallel_paraphrases(attack: Any, documents: Iterable[tuple[DocumentId, str]],
                          n_jobs: int) -> Iterator[tuple[DocumentId, str]]:
-    """Yield completed requests promptly, draining in-flight successes on failure."""
+    """Yield completed requests promptly, draining in-flight successes on failure.
+
+    At most ``n_jobs`` documents are in flight. After the first failure no new documents are submitted, but
+    results already in flight are still yielded (so that they are saved) before the failure is raised.
+    """
 
     pending_documents = iter(documents)
     failure = None
@@ -546,117 +654,126 @@ def parallel_paraphrases(attack: Any, documents: Iterable[tuple[DocumentId, str]
             raise failure
 
 
-@click.group(context_settings={'help_option_names': ['-h', '--help']})
-def main() -> None:
-    """Apply watermark attacks to a text file or collection."""
+# CLI attack names and backends map onto these attack methods.
+METHODS = {
+    ('bigram', 'local'): 'bigram',
+    ('bigram', 'openai'): 'bigram-openai',
+    ('full-paraphrase', 'openai'): 'full-paraphrase',
+    ('full-paraphrase', 'local'): 'full-paraphrase-local',
+}
+
+DEFAULT_ATTACK_MODEL = 'gpt-6-luna'
 
 
-@main.group('attack')
-def attack_group() -> None:
-    """Attack one text file."""
+def run_attack(name: str, source: Path, output: Path, *, many: bool, backend: str | None = None,
+               rates: Sequence[float] = (), **options: Any) -> None:
+    """Run the attack ``name`` once, or once per rate for rate-based attacks.
+
+    With several rates, the rate is appended to each output name, e.g.
+    ``attacked-10.jsonl`` and ``attacked-25.jsonl``.
+    """
+
+    method = METHODS.get((name, backend), name)
+    if not rates:
+        process(source, output, many=many, method=method, **options)
+        return
+    for rate in rates:
+        target = output.with_name(f'{output.stem}-{rate * 100:g}{output.suffix}') if len(rates) > 1 else output
+        process(source, target, many=many, method=method, rate=rate, **options)
 
 
-@main.group('attack-many')
-def attack_many_group() -> None:
-    """Attack a directory of text files or an id/text JSONL collection."""
+def create_attack(method: str, *, client: Any, paraphrase_model: str | None, beams: int, threshold: float,
+                  device: str | None, max_output_tokens: int | None, candidates: int, rate: float, seed: int,
+                  replace: str) -> Any:
+    """Instantiate the attack for ``method``. ``client`` is only used by API-backed attacks."""
+
+    if method == 'full-paraphrase':
+        return FullParaphraseAttack(client, paraphrase_model or DEFAULT_ATTACK_MODEL, max_output_tokens)
+    if method == 'bigram-openai':
+        return BigramOpenAIAttack(client, paraphrase_model or DEFAULT_ATTACK_MODEL, candidates, threshold,
+                                  device, max_output_tokens)
+    if method == 'full-paraphrase-local':
+        if not paraphrase_model:
+            raise click.UsageError('--paraphrase-model is required with --backend local.')
+        return LocalFullParaphraseAttack(paraphrase_model, device, max_output_tokens or 2048)
+    if method == 'bigram':
+        return BigramAttack(beams, threshold, device)
+    if method == 'synonyms':
+        return SynonymAttack(rate, seed, replace)
+    if method == 'remove-first-sentence':
+        return RemoveFirstSentenceAttack()
+    return SentenceMergeAttack(rate, seed)
 
 
-def register_attack_commands(group: click.Group, many: bool) -> None:
-    """Register each attack type as its own command."""
+def read_attack_inputs(source: Path, output: Path, many: bool) -> tuple[list[tuple[DocumentId, str]], dict]:
+    """Read the documents to attack.
 
-    methods = {
-        'bigram': 'SemStamp-style sentence paraphrase attack; choose a local or OpenAI backend.',
-        'full-paraphrase': 'Paraphrase each complete document with a local or OpenAI model.',
-        'synonyms': 'Replace a proportion of words with WordNet synonyms.',
-        'sentence-merges': 'Merge sentence boundaries with semicolons.',
-        'remove-first-sentence': 'Remove the first sentence of each document.',
-    }
+    Returns the documents and, for collections, the full input records by JSON-encoded
+    ID, so that extra JSONL fields are carried over to the output.
+    """
 
-    for name, help_text in methods.items():
-        def callback(input_path: Path, output_path: Path | None = None, output_file: Path | None = None,
-                     _method: str = name, **options: Any) -> None:
-            destination = output_path if many else output_file
-            if _method == 'bigram':
-                backend = options.pop('backend')
-                _method = 'bigram-openai' if backend == 'openai' else 'bigram'
-            elif _method == 'synonyms':
-                _method = 'synonyms'
-            elif _method == 'full-paraphrase':
-                backend = options.pop('backend')
-                _method = 'full-paraphrase-local' if backend == 'local' else 'full-paraphrase'
-            if _method in ('synonyms', 'sentence-merges'):
-                rates = options.pop('rate')
-                if len(set(rates)) != len(rates):
-                    raise click.UsageError('Each --rate must be distinct.')
-                for rate in rates:
-                    target = (destination.with_name(f'{destination.stem}-{rate * 100:g}{destination.suffix}')
-                              if len(rates) > 1 else destination)
-                    process(input_path, target, many=many, method=_method, rate=rate, **options)
-            else:
-                process(input_path, destination, many=many, method=_method, **options)
+    from .documents import read_documents, read_jsonl_records
 
-        command = click.command(name, help=help_text)(callback)
-        command = click.argument('input_path', type=click.Path(exists=True, path_type=Path))(command)
-        if many:
-            command = click.argument('output_path', type=click.Path(path_type=Path))(command)
-            command = click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
-                                   help='Maximum concurrent API paraphrase requests.')(command)
-        else:
-            command = click.argument('output-file', type=click.Path(dir_okay=False, path_type=Path))(command)
-            command = click.option('-y', '--yes', is_flag=True,
-                                   help='Overwrite an existing output file without asking.')(command)
+    if not many:
+        if source.is_dir():
+            raise click.ClickException('Single-document input must be a text file.')
+        return [(None, source.read_text())], {}
 
-        if name in ('full-paraphrase', 'bigram'):
-            api_options = (
-                click.option('-p', '--paraphrase-model', default=None,
-                             help='Model name. Local backend requires a model; API backend defaults to gpt-6-luna.'),
-                click.option('--max-output-tokens', type=click.IntRange(min=1), default=None,
-                             help='Maximum generated tokens.'),
-                click.option('-k', '--api-key', 'api_key_file',
-                             type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
-                             metavar='FILE', help='Read the API key from FILE; defaults to OPENAI_API_KEY.'),
-                click.option('--endpoint', help='API base URL.'),
-            )
-            for option in reversed(api_options):
-                command = option(command)
-        if name == 'bigram':
-            bigram_options = (
-                click.option('--backend', type=click.Choice(['local', 'openai']), default='local',
-                             show_default=True, help='Use local Pegasus or OpenAI paraphrase generation.'),
-                click.option('--beams', type=click.IntRange(min=2), default=25, show_default=True,
-                             help='Local Pegasus beams per sentence.'),
-                click.option('--candidates', type=click.IntRange(min=2), default=10, show_default=True,
-                             help='OpenAI candidates per sentence.'),
-                click.option('--threshold', type=click.FloatRange(0, 1), default=.1, show_default=True,
-                             help='Maximum relative decrease in BERTScore from the first candidate.'),
-                click.option('--device', default=None, help='PyTorch device for BERTScore.'),
-            )
-            for option in reversed(bigram_options):
-                command = option(command)
-        if name == 'full-paraphrase':
-            command = click.option('--backend', type=click.Choice(['local', 'openai']), default='openai',
-                                   show_default=True, help='Run a local Transformers model or OpenAI API.')(command)
-            command = click.option('--device', default=None,
-                                   help='PyTorch device for the local model.')(command)
-        if name in ('synonyms', 'sentence-merges'):
-            lexical_options = (
-                click.option('--rate', type=click.FloatRange(0, 1), multiple=True, default=(.1,), show_default=True,
-                             help='Proportion of selected-category words or eligible boundaries to change; repeat for multiple outputs.'),
-                click.option('--seed', type=int, default=42, show_default=True,
-                             help='Seed for reproducible attack selection.'),
-            )
-            for option in reversed(lexical_options):
-                command = option(command)
-        if name == 'synonyms':
-            command = click.option('--replace', 'replace',
-                                   type=click.Choice(['nouns', 'content-words', 'all']),
-                                   default='content-words', show_default=True,
-                                   help='Word category eligible for synonym replacement.')(command)
-        group.add_command(command)
+    directory = source.is_dir()
+    if directory and output.exists() and not output.is_dir():
+        raise click.ClickException('Directory input requires an output directory.')
+    if not directory and output.is_dir():
+        raise click.ClickException('Output must be a file for file input.')
+    if directory:
+        documents = read_documents(source)
+        return documents, {json.dumps(key): {'id': key} for key, _ in documents}
+    records = read_jsonl_records(source, allow_extra=True)
+    return [(record['id'], record['text']) for record in records], {json.dumps(record['id']): record
+                                                                   for record in records}
 
 
-register_attack_commands(attack_group, many=False)
-register_attack_commands(attack_many_group, many=True)
+def check_attack_targets(documents, source: Path, output: Path, directory: bool, api_key_file: Path | None) -> None:
+    """Make sure no output overwrites an input, the API key, or escapes the output directory."""
+
+    if source == output or (directory and output.is_relative_to(source)):
+        raise click.ClickException('Output must be separate from the input and outside its directory.')
+    key_file = api_key_file.resolve() if api_key_file else None
+    if key_file == output:
+        raise click.ClickException('Output must be distinct from the API key file.')
+    for target in ([output / key for key, _ in documents] if directory else [output]):
+        if directory and not target.resolve().is_relative_to(output):
+            raise click.ClickException('Output path escapes the output directory.')
+        if key_file and target.resolve() == key_file:
+            raise click.ClickException('Output must be distinct from the API key file.')
+
+
+def unfinished_documents(documents, output: Path, directory: bool):
+    """Skip documents already present in the output, so that a collection run resumes."""
+
+    from .documents import read_documents
+
+    if directory:
+        return [(key, text) for key, text in documents if not (output / key).exists()]
+    if output.exists():
+        completed = {json.dumps(key) for key, _ in read_documents(output, allow_extra=True)}
+        return [(key, text) for key, text in documents if json.dumps(key) not in completed]
+    return documents
+
+
+def open_jsonl_appender(stack: ExitStack, output: Path):
+    """Open a JSONL output for appending, repairing a final line cut off by an interruption."""
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    needs_newline = False
+    if output.exists() and output.stat().st_size:
+        with output.open('rb') as existing:
+            existing.seek(-1, 2)
+            needs_newline = existing.read(1) != b'\n'
+    stream = stack.enter_context(output.open('a', newline=''))
+    if needs_newline:
+        stream.write('\n')
+        stream.flush()
+    return stream
 
 
 def process(
@@ -665,7 +782,7 @@ def process(
         *,
         many: bool,
         method: str,
-        paraphrase_model: str | None = 'gpt-6-luna',
+        paraphrase_model: str | None = DEFAULT_ATTACK_MODEL,
         api_key_file: Path | None = None,
         endpoint: str | None = None,
         beams: int = 25,
@@ -679,101 +796,48 @@ def process(
         seed: int = 42,
         replace: str = 'content-words',
 ) -> None:
-    """Apply an attack to one text or a collection."""
+    """Apply an attack to one text file or to a collection.
 
-    from contextlib import ExitStack
+    Collection runs append each result as it completes and skip documents that are
+    already in the output, so rerunning an interrupted command resumes it.
+    """
+
     from openai import OpenAIError
+
+    from .documents import atomic_text, confirm_overwrite
     from .provider import api_client, describe_api_error, read_api_key
-    from .document_batches import atomic_text, confirm_overwrite, read_documents, read_jsonl_records
 
     source, output = source.resolve(), output.resolve()
     directory = many and source.is_dir()
-
+    # Reject obvious conflicts before reading any input; check_attack_targets then checks every target path.
     if source == output or (directory and output.is_relative_to(source)):
         raise click.ClickException('Output must be separate from the input and outside its directory.')
     if api_key_file and output == api_key_file.resolve():
         raise click.ClickException('Output must be distinct from the API key file.')
 
-    records_by_id = {}
-    if many:
-        if directory and output.exists() and not output.is_dir():
-            raise click.ClickException('Directory input requires an output directory.')
-
-        if not directory and output.is_dir():
-            raise click.ClickException('Output must be a file for file input.')
-        if source.is_dir():
-            documents = read_documents(source)
-            records_by_id = {json.dumps(key): {'id': key} for key, _ in documents}
-        else:
-            records = read_jsonl_records(source, allow_extra=True)
-            documents = [(record['id'], record['text']) for record in records]
-            records_by_id = {json.dumps(record['id']): record for record in records}
-
-    else:
-        if source.is_dir():
-            raise click.ClickException('Single-document input must be a text file.')
-        documents = [(None, source.read_text())]
-
+    documents, records_by_id = read_attack_inputs(source, output, many)
     if not documents:
         raise click.ClickException('No input documents found.')
-
-    targets = [output / key for key, _ in documents] if directory else [output]
-
-    for target in targets:
-        if directory and not target.resolve().is_relative_to(output):
-            raise click.ClickException('Output path escapes the output directory.')
-        if api_key_file and target.resolve() == api_key_file.resolve():
-            raise click.ClickException('Output must be distinct from the API key file.')
-
-    if not many and any(target.is_file() for target in targets):
+    check_attack_targets(documents, source, output, directory, api_key_file)
+    if not many and output.is_file():
         confirm_overwrite(f'Overwrite existing output at {output}?', yes)
 
+    api_backed = method in ('full-paraphrase', 'bigram-openai')
     try:
-        if many and directory:
-            documents = [(key, text) for key, text in documents if not (output / key).exists()]
-        elif many and output.exists():
-            completed = {json.dumps(key) for key, _ in read_documents(output, allow_extra=True)}
-            documents = [(key, text) for key, text in documents if json.dumps(key) not in completed]
+        if many:
+            documents = unfinished_documents(documents, output, directory)
         if not documents:
             click.echo('All documents already completed.', err=True)
             return
 
         with ExitStack() as stack:
-            if method in ('full-paraphrase', 'bigram-openai'):
-                client = stack.enter_context(api_client(read_api_key(api_key_file), endpoint))
-                model = paraphrase_model or 'gpt-6-luna'
-                if method == 'full-paraphrase':
-                    attack = FullParaphraseAttack(client, model, max_output_tokens)
-                else:
-                    attack = BigramOpenAIAttack(client, model, candidates, threshold,
-                                                device, max_output_tokens)
-            elif method == 'full-paraphrase-local':
-                if not paraphrase_model:
-                    raise click.UsageError('--paraphrase-model is required with --backend local.')
-                attack = LocalFullParaphraseAttack(paraphrase_model, device, max_output_tokens or 2048)
-            elif method == 'bigram':
-                attack = BigramAttack(beams, threshold, device)
-            elif method == 'synonyms':
-                attack = SynonymAttack(rate, seed, replace)
-            elif method == 'remove-first-sentence':
-                attack = RemoveFirstSentenceAttack()
-            else:
-                attack = SentenceMergeAttack(rate, seed)
+            client = stack.enter_context(api_client(read_api_key(api_key_file), endpoint)) if api_backed else None
+            attack = create_attack(method, client=client, paraphrase_model=paraphrase_model, beams=beams,
+                                   threshold=threshold, device=device, max_output_tokens=max_output_tokens,
+                                   candidates=candidates, rate=rate, seed=seed, replace=replace)
+            stream = open_jsonl_appender(stack, output) if many and not directory else None
 
-            if many and not directory:
-                output.parent.mkdir(parents=True, exist_ok=True)
-                if output.exists() and output.stat().st_size:
-                    with output.open('rb') as existing:
-                        existing.seek(-1, 2)
-                        needs_newline = existing.read(1) != b'\n'
-                else:
-                    needs_newline = False
-                stream = stack.enter_context(output.open('a', newline=''))
-                if needs_newline:
-                    stream.write('\n')
-                    stream.flush()
-
-            if many and method in ('full-paraphrase', 'bigram-openai'):
+            if many and api_backed:
                 results = parallel_paraphrases(attack, documents, n_jobs)
             else:
                 results = ((key, attack.text(text)) for key, text in documents)
@@ -787,14 +851,20 @@ def process(
                     stream.flush()
                 else:
                     with click.open_file(output.absolute(), 'w',
-                                         atomic=not output.exists() or output.is_file()) as stream:
-                        stream.write(rewritten)
+                                         atomic=not output.exists() or output.is_file()) as single:
+                        single.write(rewritten)
 
             if method == 'synonyms':
-                effective = (f'{100 * attack.replaced_words / attack.category_words:.2f}%'
-                             if attack.category_words else 'n/a (no words in selected category)')
-                click.echo(f'Synonym replacement rate ({replace}): nominal {100 * rate:g}%, '
-                           f'effective {effective} ({attack.replaced_words}/{attack.category_words} words).', err=True)
+                report_synonym_rate(attack, rate, replace)
 
     except (OSError, UnicodeError, ValueError, RuntimeError, OpenAIError) as exc:
         raise click.ClickException(describe_api_error(exc)) from exc
+
+
+def report_synonym_rate(attack: 'SynonymAttack', rate: float, replace: str) -> None:
+    """Compare the requested synonym replacement rate with the rate actually achieved."""
+
+    effective = (f'{100 * attack.replaced_words / attack.category_words:.2f}%'
+                 if attack.category_words else 'n/a (no words in selected category)')
+    click.echo(f'Synonym replacement rate ({replace}): nominal {100 * rate:g}%, '
+               f'effective {effective} ({attack.replaced_words}/{attack.category_words} words).', err=True)

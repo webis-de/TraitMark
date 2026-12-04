@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pysbd
 from click.testing import CliRunner
 
+from posthoc_watermarking import watermarking
 from posthoc_watermarking import cli as c
 from posthoc_watermarking import rewrites
 from posthoc_watermarking import scoring
@@ -187,7 +188,7 @@ class SearchCommandTests(unittest.TestCase):
             source.write_text('Sentence.')
             for option in ('--beams', '--max-candidate-sets'):
                 for value in ('0', '-1'):
-                    with patch.object(c, 'api_client') as api:
+                    with patch.object(watermarking, 'api_client') as api:
                         result = CliRunner().invoke(c.main, ['embed', str(source), option, value])
                     self.assertEqual(result.exit_code, 2, result.output)
                     api.assert_not_called()
@@ -212,12 +213,12 @@ class SearchCommandTests(unittest.TestCase):
                 shared = ['--seeding', 'lsh', '--lsh-margin', '0', '-d', '8']
                 args = (['embed-many', str(source), str(output)] if many
                         else ['embed', str(source), str(output)])
-                with patch.object(c, 'api_client', side_effect=lambda *a: nullcontext(None)), \
-                     patch.object(c, 'generate_paraphrases', side_effect=[pools, extra]) as generate, \
-                     patch.object(c, 'embed_vectors', side_effect=embeddings) as embed, \
+                with patch.object(watermarking, 'api_client', side_effect=lambda *a: nullcontext(None)), \
+                     patch.object(watermarking, 'generate_paraphrases', side_effect=[pools, extra]) as generate, \
+                     patch.object(watermarking, 'embed_vectors', side_effect=embeddings) as embed, \
                      patch.object(rewrites, 'generate_paraphrases', generate), \
                      patch.object(rewrites, 'embed_vectors', embed), \
-                     patch.object(c, 'choose_seeded_rewrites', wraps=c.choose_seeded_rewrites) as choose:
+                     patch.object(watermarking, 'choose_seeded_rewrites', wraps=watermarking.choose_seeded_rewrites) as choose:
                     result = CliRunner().invoke(c.main, args + shared + [
                         '-c', '2', '--max-candidate-sets', '3', '--beams', '8'])
                     self.assertEqual(result.exit_code, 0, result.output)
@@ -252,11 +253,11 @@ class SearchCommandTests(unittest.TestCase):
                     return {'blind_detection': detection_statistics([.1], .5, 'contrastive', 42, .01),
                             'paired_comparison': None, 'original_mean': None, 'rewritten_mean': None,
                             'unpaired_sentence_copied': False}
-                with patch.object(c.embed, 'callback', side_effect=callback):
+                with patch.object(watermarking, 'embed_text', side_effect=callback):
                     result = CliRunner().invoke(c.main, args)
                 self.assertNotEqual(result.exit_code, 0)
                 saved = output.read_bytes()
-                with patch.object(c.embed, 'callback') as callback:
+                with patch.object(watermarking, 'embed_text') as callback:
                     result = CliRunner().invoke(c.main, args + [option, '2'], input='n\n')
                 callback.assert_not_called()
                 self.assertIn('Input or settings changed', result.output)

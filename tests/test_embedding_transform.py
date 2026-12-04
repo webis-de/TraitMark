@@ -10,6 +10,7 @@ from unittest.mock import patch
 import numpy as np
 from click.testing import CliRunner
 
+from posthoc_watermarking import watermarking
 from posthoc_watermarking import cli, collection_batch
 from posthoc_watermarking.embedding_transform import fit_transform
 from posthoc_watermarking.seeding import FourierSeeding
@@ -43,8 +44,8 @@ class EmbeddingTransformTests(unittest.TestCase):
             source.write_text(json.dumps({'id': 'document', 'text': 'Third. Fourth.'}) + '\n')
             artifact = root / 'transform.json'
             options = ['-e', 'example', '-d', '2']
-            with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
-                    patch.object(cli, 'embed_vectors', side_effect=vectors) as embed, \
+            with patch.object(watermarking, 'api_client', return_value=nullcontext(None)), \
+                    patch.object(watermarking, 'embed_vectors', side_effect=vectors) as embed, \
                     patch.object(collection_batch, 'api_client', return_value=nullcontext(None)), \
                     patch.object(collection_batch, 'embed_vectors', side_effect=vectors):
                 result = runner.invoke(cli.main, [
@@ -62,7 +63,7 @@ class EmbeddingTransformTests(unittest.TestCase):
 
                 for batch in (False, True):
                     with self.subTest(batch=batch), \
-                            patch.object(cli, 'generate_paraphrases', side_effect=paraphrases), \
+                            patch.object(watermarking, 'generate_paraphrases', side_effect=paraphrases), \
                             patch.object(collection_batch, 'generate_paraphrases', side_effect=paraphrases):
                         output = root / f'watermarked-{batch}.jsonl'
                         scores = root / f'scores-{batch}.csv'

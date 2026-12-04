@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 
 from click.testing import CliRunner
 
-from posthoc_watermarking.inference_server import ProxyHandler, main
+from posthoc_watermarking.cli import main
+from posthoc_watermarking.inference_server import ProxyHandler
 
 
 class InferenceServerTests(unittest.TestCase):
@@ -55,7 +56,7 @@ class InferenceServerTests(unittest.TestCase):
         with patch('posthoc_watermarking.inference_server.ProxyServer'), \
              patch('posthoc_watermarking.inference_server.subprocess.Popen', side_effect=[process, FileNotFoundError]), \
              patch('posthoc_watermarking.inference_server.wait_for_servers'):
-            result = CliRunner().invoke(main, ['--embedding-model', 'embed', '--paraphrase-model', 'generate'])
+            result = CliRunner().invoke(main, ['serve', '--embedding-model', 'embed', '--paraphrase-model', 'generate'])
         self.assertNotEqual(result.exit_code, 0)
         process.terminate.assert_called_once()
         process.wait.assert_called_once()

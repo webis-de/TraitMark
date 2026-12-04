@@ -12,7 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Compiled numerical kernels for alignment and beam scoring."""
+"""Compiled numerical kernels for calibration, alignment and beam search.
+
+The kernels fall into three groups:
+
+* **Fourier calibration** counts how often random Fourier key schedules (or random
+  sign flips of a fixed score decomposition) score at least as high as the observed
+  key. These counts become plus-one Monte Carlo p-values.
+* **Alignment** scores the best monotone sentence-to-key alignment with a bounded
+  number of insertions and deletions, for the observed key and for random keys.
+* **Beam search** picks one rewrite candidate per sentence so that the watermark
+  z-score of the whole document is as large as possible.
+
+Unless a kernel says otherwise, floating-point sums are accumulated in the same order
+as the equivalent Python code, so results are reproducible bit for bit. Several
+kernels interleave *independent* sums (different samples or alignment offsets) to
+hide floating-point latency; each individual sum still runs in its original order.
+"""
 
 import math
 from functools import cache
@@ -21,38 +37,91 @@ import numpy as np
 from numba import njit, prange
 
 
-@cache
-def warm_alignment():
-    """Populate the on-disk cache before multiple scoring processes start."""
+# ---------------------------------------------------------------------------
+# Fourier calibration
+# ---------------------------------------------------------------------------
 
-    vectors = np.zeros((1, 1))
-    scores = np.empty((1, 3))
-    present = np.ones(1, dtype=np.bool_)
-    band_scores(vectors, present, np.ones((2, 1)), scores, 1, False, False)
-    comparison_hits(vectors, present, np.ones((1, 2, 1)), 1, 1, 1., False, False, False, 0.)
+@njit(inline='always')
+def byte_sign_table(contributions, width):
+    """Precompute the signed partial sum of every 8-bit sign pattern.
+
+    ``table[byte, pattern]`` is the sum of ``±contributions[8 * byte + bit]`` over
+    the eight bits of ``pattern`` (``+`` where the bit is set). Bits past the end of
+    ``contributions`` contribute nothing, so padding bits are ignored.
+    """
+
+    count = len(contributions)
+    table = np.zeros((width, 256))
+    for byte in range(width):
+        for pattern in range(256):
+            total = 0.
+            for bit in range(8):
+                i = 8 * byte + bit
+                if i < count:
+                    total += (2 * ((pattern >> bit) & 1) - 1) * contributions[i]
+            table[byte, pattern] = total
+    return table
+
+
+@njit(inline='always')
+def signed_hit(score, threshold, one_sided):
+    """Return 1 if ``score`` is at least as extreme as ``threshold``, else 0."""
+
+    return 1 if (score if one_sided else abs(score)) >= threshold else 0
 
 
 @njit(cache=True, nogil=True)
 def fourier_sign_hits(contributions, packed_signs, one_sided):
-    """Count extreme sign draws using one bit per independent sign."""
+    """Count random sign patterns whose score is at least as extreme as the observed one.
 
+    The observed score is ``sum(contributions)``. A null sample flips each
+    contribution independently: ``sum(s_i * c_i)`` with ``s_i`` in {-1, +1}.
+
+    Instead of unpacking every bit, each sample sums one precomputed table entry
+    per byte (8 contributions at once). The observed score is summed the same way,
+    so the all-plus pattern still ties with it exactly. Compared with a plain
+    sequential sum, scores can differ in the last bits, which only matters for
+    exact ties between continuous values.
+
+    :param contributions: Per-coordinate score contributions, shape (n,).
+    :param packed_signs: Random bits, shape (samples, ceil(n / 8)). Bit ``i % 8`` of
+                         byte ``i // 8`` (little bit order) is 1 for ``s_i = +1``.
+                         Padding bits beyond ``n`` are ignored.
+    :param one_sided: Compare signed scores when true, absolute scores otherwise.
+    :return: Number of samples at least as extreme as the observed score.
+    """
+
+    samples, width = packed_signs.shape
+    table = byte_sign_table(contributions, width)
     observed = 0.
-    for value in contributions:
-        observed += value
+    for byte in range(width):
+        observed += table[byte, 255]
     threshold = observed if one_sided else abs(observed)
+
     hits = 0
-    for sample in range(len(packed_signs)):
-        score = 0.
-        for i in range(len(contributions)):
-            bit = (packed_signs[sample, i // 8] >> (i % 8)) & 1
-            score += (2 * bit - 1) * contributions[i]
-        hits += (score if one_sided else abs(score)) >= threshold
+    # Four samples at a time in separate registers, so their additions overlap.
+    blocked = samples - samples % 4
+    for first in range(0, blocked, 4):
+        t0 = t1 = t2 = t3 = 0.
+        for byte in range(width):
+            row = table[byte]
+            t0 += row[packed_signs[first, byte]]
+            t1 += row[packed_signs[first + 1, byte]]
+            t2 += row[packed_signs[first + 2, byte]]
+            t3 += row[packed_signs[first + 3, byte]]
+        hits += signed_hit(t0, threshold, one_sided) + signed_hit(t1, threshold, one_sided)
+        hits += signed_hit(t2, threshold, one_sided) + signed_hit(t3, threshold, one_sided)
+    for sample in range(blocked, samples):
+        total = 0.
+        for byte in range(width):
+            total += table[byte, packed_signs[sample, byte]]
+        hits += signed_hit(total, threshold, one_sided)
     return hits
 
 
 @njit(cache=True, fastmath={'reassoc', 'contract'})
 def fourier_projection(frequency, context):
-    """Project one context using a vectorizable dot product."""
+    """Dot product of one frequency vector with one context (vectorized, reassociated)."""
 
     result = 0.
     for d in range(len(frequency)):
@@ -60,14 +129,66 @@ def fourier_projection(frequency, context):
     return result
 
 
+@njit(inline='always')
+def normalize_start_key(keys, starts, sample):
+    """Write the unit-length start key of ``sample`` into ``keys[0]``."""
+
+    norm = 0.
+    for d in range(keys.shape[1]):
+        norm += starts[sample, d] ** 2
+    norm = math.sqrt(norm)
+    for d in range(keys.shape[1]):
+        keys[0, d] = starts[sample, d] / norm
+
+
+@njit(inline='always')
+def normalize_key(keys, i):
+    """Scale ``keys[i]`` to unit length unless it is all zeros."""
+
+    norm = 0.
+    for d in range(keys.shape[1]):
+        norm += keys[i, d] ** 2
+    norm = math.sqrt(norm)
+    if norm:
+        for d in range(keys.shape[1]):
+            keys[i, d] /= norm
+
+
+@njit(inline='always')
+def fourier_sequence_score(vectors, present, keys, contrastive):
+    """Score one document against one key schedule.
+
+    Ordinary scoring sums ``x_i . k_i`` over sentences whose key is defined, i.e.
+    whose predecessor embedding exists. Contrastive scoring sums
+    ``(x_i - x_{i-1}) . (k_i - k_{i-1})`` over adjacent pairs where both
+    embeddings and both keys exist.
+    """
+
+    length, dimensions = vectors.shape
+    score = 0.
+    for i in range(length):
+        if contrastive:
+            if i == 0 or not present[i] or not present[i - 1] or (i > 1 and not present[i - 2]):
+                continue
+            for d in range(dimensions):
+                score += (vectors[i, d] - vectors[i - 1, d]) * (keys[i, d] - keys[i - 1, d])
+        elif present[i] and (i == 0 or present[i - 1]):
+            for d in range(dimensions):
+                score += vectors[i, d] * keys[i, d]
+    return score
+
+
 @njit(cache=True, nogil=True)
 def fourier_comparison_hits(vectors, present, frequencies, phases, starts, contrastive, one_sided, observed):
     """Count random Fourier key sequences scoring at least as high as observed.
 
+    Each sample draws a fresh Fourier feature map. Sentence ``i > 0`` gets the key
+    ``normalize(cos(W x_{i-1} + b))``; sentence 0 gets a normalized Gaussian start key.
+
     :param vectors: Sentence embeddings, shape (length, dimensions).
     :param present: Boolean mask for available embeddings, shape (length,).
-    :param frequencies: Fourier frequency vectors, shape (samples, dimensions, dimensions).
-    :param phases: Fourier phases, shape (samples, dimensions).
+    :param frequencies: Fourier frequency matrices ``W``, shape (samples, dimensions, dimensions).
+    :param phases: Fourier phases ``b``, shape (samples, dimensions).
     :param starts: Nonzero Gaussian start vectors, shape (samples, dimensions).
     :param contrastive: Score adjacent embedding and key differences.
     :param one_sided: Compare signed scores when true, absolute scores otherwise.
@@ -78,43 +199,29 @@ def fourier_comparison_hits(vectors, present, frequencies, phases, starts, contr
 
     length, dimensions = vectors.shape
     hits = 0
+    # Rows whose predecessor is missing are never read by the score, so stale
+    # values from an earlier sample are harmless.
     keys = np.zeros((length, dimensions))
     for sample in range(len(starts)):
-        norm = 0.
-        for d in range(dimensions):
-            norm += starts[sample, d] ** 2
-        norm = math.sqrt(norm)
-        for d in range(dimensions):
-            keys[0, d] = starts[sample, d] / norm
+        normalize_start_key(keys, starts, sample)
         for i in range(1, length):
             if not present[i - 1]:
                 continue
-            norm = 0.
             for k in range(dimensions):
-                value = phases[sample, k] + fourier_projection(frequencies[sample, k], vectors[i - 1])
-                keys[i, k] = math.cos(value)
-                norm += keys[i, k] ** 2
-            norm = math.sqrt(norm)
-            if norm:
-                for d in range(dimensions):
-                    keys[i, d] /= norm
-        score = 0.
-        for i in range(length):
-            if contrastive:
-                if i == 0 or not present[i] or not present[i - 1] or (i > 1 and not present[i - 2]):
-                    continue
-                for d in range(dimensions):
-                    score += (vectors[i, d] - vectors[i - 1, d]) * (keys[i, d] - keys[i - 1, d])
-            elif present[i] and (i == 0 or present[i - 1]):
-                for d in range(dimensions):
-                    score += vectors[i, d] * keys[i, d]
+                keys[i, k] = math.cos(phases[sample, k] + fourier_projection(frequencies[sample, k], vectors[i - 1]))
+            normalize_key(keys, i)
+        score = fourier_sequence_score(vectors, present, keys, contrastive)
         hits += (score if one_sided else abs(score)) >= observed
     return hits
 
 
 @njit(cache=True, nogil=True)
 def fourier_projected_hits(vectors, present, projections, phases, starts, contrastive, one_sided, observed):
-    """Score Fourier sequences from Gaussian projections onto the observed contexts.
+    """Like :func:`fourier_comparison_hits`, but with the projections ``W x`` sampled directly.
+
+    For short documents it is cheaper to sample the Gaussian projections of the
+    observed contexts than the full frequency matrices. The kernel then only has to
+    apply the cosine and score the sequence; its run time is dominated by ``cos``.
 
     :param vectors: Sentence embeddings, shape (length, dimensions).
     :param present: Boolean mask for available embeddings, shape (length,).
@@ -133,30 +240,14 @@ def fourier_projected_hits(vectors, present, projections, phases, starts, contra
     keys = np.zeros((length, dimensions))
     hits = 0
     for sample in range(len(starts)):
-        norm = math.sqrt(np.sum(starts[sample] ** 2))
-        for d in range(dimensions):
-            keys[0, d] = starts[sample, d] / norm
+        normalize_start_key(keys, starts, sample)
         for i in range(1, length):
             if not present[i - 1]:
                 continue
-            norm = 0.
             for k in range(dimensions):
                 keys[i, k] = math.cos(projections[sample, k, i - 1] + phases[sample, k])
-                norm += keys[i, k] ** 2
-            norm = math.sqrt(norm)
-            if norm:
-                for d in range(dimensions):
-                    keys[i, d] /= norm
-        score = 0.
-        for i in range(length):
-            if contrastive:
-                if i == 0 or not present[i] or not present[i - 1] or (i > 1 and not present[i - 2]):
-                    continue
-                for d in range(dimensions):
-                    score += (vectors[i, d] - vectors[i - 1, d]) * (keys[i, d] - keys[i - 1, d])
-            elif present[i] and (i == 0 or present[i - 1]):
-                for d in range(dimensions):
-                    score += vectors[i, d] * keys[i, d]
+            normalize_key(keys, i)
+        score = fourier_sequence_score(vectors, present, keys, contrastive)
         hits += (score if one_sided else abs(score)) >= observed
     return hits
 
@@ -178,6 +269,106 @@ def warm_fourier_sign():
     fourier_sign_hits(np.zeros(2), np.zeros((1, 1), dtype=np.uint8), False)
 
 
+# ---------------------------------------------------------------------------
+# Alignment
+# ---------------------------------------------------------------------------
+#
+# Text sentence ``i`` may be matched with key position ``j = i + offset`` where
+# ``|offset| <= drift``. Match scores live in a band of shape
+# (length, 2 * drift + 1) whose column ``offset + drift`` holds the score of that offset.
+
+
+@cache
+def warm_alignment():
+    """Populate the on-disk cache before multiple scoring processes start."""
+
+    vectors = np.zeros((1, 1))
+    scores = np.empty((1, 3))
+    present = np.ones(1, dtype=np.bool_)
+    band_scores(vectors, present, np.ones((2, 1)), scores, 1, False, False)
+    comparison_hits(vectors, present, np.ones((1, 2, 1)), 1, 1, 1., False, False, False, 0.)
+
+
+@njit(inline='always')
+def normalize_rows(vectors):
+    """Scale every row of ``vectors`` to unit length in place (rows must be nonzero)."""
+
+    for row in vectors:
+        squared_norm = 0.
+        for value in row:
+            squared_norm += value * value
+        norm = math.sqrt(squared_norm)
+        for d in range(len(row)):
+            row[d] /= norm
+
+
+@njit(inline='always')
+def key_components(key_vectors, components, contrastive):
+    """Store what each key position contributes to a match score.
+
+    ``components[j]`` is ``k_j``, or ``k_j - k_{j-1}`` for contrastive scoring
+    (row 0 is unused then). Computing differences once per key avoids redoing them
+    for each of the ``2 * drift + 1`` sentences that can match a key position.
+    """
+
+    count, dimensions = key_vectors.shape
+    for j in range(1 if contrastive else 0, count):
+        for d in range(dimensions):
+            component = key_vectors[j, d]
+            if contrastive:
+                component = component - key_vectors[j - 1, d]
+            components[j, d] = component
+
+
+@njit(inline='always')
+def fill_band(vectors, present, components, scores, drift, contrastive, overlapping):
+    """Fill the alignment band from precomputed key components.
+
+    Each band entry is a plain dot product summed in ascending dimension order.
+    Four key positions are processed together in separate accumulators so their
+    additions can overlap; this does not change any individual sum.
+    """
+
+    length, dimensions = vectors.shape
+    scores.fill(0.)
+    # Non-overlapping contrastive pairs end at odd key positions only, and a
+    # contrastive pair can never end at key position 0.
+    step = 2 if contrastive and not overlapping else 1
+    for i in range(length):
+        if not present[i]:
+            continue
+        first = max(0, i - drift)
+        if contrastive:
+            first = max(first, 1)
+            if step == 2 and first % 2 == 0:
+                first += 1
+        stop = i + drift + 1
+        vector = vectors[i]
+        j = first
+        while j + 3 * step < stop:
+            a, b, c, e = components[j], components[j + step], components[j + 2 * step], components[j + 3 * step]
+            s0 = s1 = s2 = s3 = 0.
+            for d in range(dimensions):
+                value = vector[d]
+                s0 += value * a[d]
+                s1 += value * b[d]
+                s2 += value * c[d]
+                s3 += value * e[d]
+            column = j - i + drift
+            scores[i, column] = s0
+            scores[i, column + step] = s1
+            scores[i, column + 2 * step] = s2
+            scores[i, column + 3 * step] = s3
+            j += 4 * step
+        while j < stop:
+            row = components[j]
+            score = 0.
+            for d in range(dimensions):
+                score += vector[d] * row[d]
+            scores[i, j - i + drift] = score
+            j += step
+
+
 @njit(cache=True, nogil=True)
 def band_scores(vectors, present, key_vectors, scores, drift, contrastive, overlapping):
     """Fill the match scores for offsets in the alignment band.
@@ -191,29 +382,30 @@ def band_scores(vectors, present, key_vectors, scores, drift, contrastive, overl
     :param drift: Maximum absolute offset from the observed position.
     :param contrastive: Score adjacent differences of key vectors.
     :param overlapping: Include every adjacent pair when contrastive is true.
-
     """
 
-    length, dimensions = vectors.shape
-    scores.fill(0.)
-    for i in range(length):
-        if not present[i]:
-            continue
-        for j in range(max(0, i - drift), i + drift + 1):
-            if contrastive and (j == 0 or (not overlapping and j % 2 == 0)):
-                continue
-            score = 0.
-            for d in range(dimensions):
-                component = key_vectors[j, d]
-                if contrastive:
-                    component = component - key_vectors[j - 1, d]
-                score += vectors[i, d] * component
-            scores[i, j - i + drift] = score
+    components = np.empty(key_vectors.shape)
+    key_components(key_vectors, components, contrastive)
+    fill_band(vectors, present, components, scores, drift, contrastive, overlapping)
 
 
 @njit(cache=True, nogil=True)
 def best_band_score(scores, work, edits, drift, gap_cost, sign, contrastive):
     """Score the best path using rolling dynamic programming rows.
+
+    The DP state ``(gaps, offset, adjacent)`` before text sentence ``i`` holds the best
+    score so far, where ``gaps`` counts insertions and deletions used, ``offset`` is
+    the current key position minus ``i``, and ``adjacent`` says whether the previous
+    step was a match (needed for a contrastive pair to count). From each state:
+
+    * **match** sentence ``i`` with its key and move to sentence ``i + 1`` (same offset);
+    * **insertion**: skip sentence ``i`` (next row, offset - 1, costs one gap);
+    * **deletion**: skip a key position (same row, offset + 1, costs one gap).
+
+    Deletions write into the current row at ``gaps + 1``, which the ``gaps`` loop
+    visits later, so chained deletions are handled in a single pass. Each gap moves
+    the offset by one, so ``offset`` and ``gaps`` always share their parity and only
+    every second offset needs to be visited.
 
     :param scores: Match scores, shape (length, 2 * drift + 1).
     :param work: Scratch array of shape (2, edits + 1, 2 * drift + 1, 2),
@@ -234,7 +426,7 @@ def best_band_score(scores, work, edits, drift, gap_cost, sign, contrastive):
         following.fill(-math.inf)
         for gaps in range(edits + 1):
             radius = min(gaps, drift)
-            lower = max(-i, -radius)
+            lower = max(-i, -radius)  # key positions cannot be negative
             first = lower + (gaps - lower) % 2
             for offset in range(first, radius + 1, 2):
                 column = offset + drift
@@ -246,9 +438,9 @@ def best_band_score(scores, work, edits, drift, gap_cost, sign, contrastive):
                     following[gaps, column, 1] = max(following[gaps, column, 1], value + score)
                     if gaps < edits:
                         skipped = value - gap_cost
-                        if offset > -drift:
+                        if offset > -drift:  # insertion
                             following[gaps + 1, column - 1, 0] = max(following[gaps + 1, column - 1, 0], skipped)
-                        if offset < drift:
+                        if offset < drift:  # deletion
                             current[gaps + 1, column + 1, 0] = max(current[gaps + 1, column + 1, 0], skipped)
         current, following = following, current
     return current.max()
@@ -274,16 +466,12 @@ def comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive,
 
     band = np.empty((len(vectors), 2 * drift + 1))
     work = np.empty((2, edits + 1, 2 * drift + 1, 2))
+    components = np.empty(keys.shape[1:])
     search_hits = 0
     for key in keys:
-        for key_vector in key:
-            squared_norm = 0.
-            for value in key_vector:
-                squared_norm += value * value
-            norm = math.sqrt(squared_norm)
-            for d in range(len(key_vector)):
-                key_vector[d] /= norm
-        band_scores(vectors, present, key, band, drift, contrastive, overlapping)
+        normalize_rows(key)
+        key_components(key, components, contrastive)
+        fill_band(vectors, present, components, band, drift, contrastive, overlapping)
         score = best_band_score(band, work, edits, drift, gap_cost, 1, contrastive)
         if not one_sided:
             score = max(score, best_band_score(band, work, edits, drift, gap_cost, -1, contrastive))
@@ -321,6 +509,16 @@ def parallel_comparison_hits(vectors, present, keys, edits, drift, gap_cost, con
     return search_hits
 
 
+# ---------------------------------------------------------------------------
+# Beam search
+# ---------------------------------------------------------------------------
+#
+# All beam kernels keep, per sentence, at most ``beams`` partial paths sorted by
+# descending rank. ``choices[i, slot]`` is the candidate picked at sentence ``i``
+# by the path in ``slot`` and ``parents[i, slot]`` the slot of its prefix at
+# sentence ``i - 1``. Ties keep the earlier path, so results are deterministic.
+
+
 @njit(inline='always')
 def beam_slot(states, filled, rank):
     """Find the insertion point after any ties.
@@ -338,9 +536,46 @@ def beam_slot(states, filled, rank):
     return slot
 
 
+@njit(inline='always')
+def shift_down(array, slot, filled, beams):
+    """Move entries ``slot..filled-1`` of a 1D beam array down by one.
+
+    The last entry falls off when the beam is already full.
+    """
+
+    for dest in range(min(filled, beams - 1), slot, -1):
+        array[dest] = array[dest - 1]
+
+
+@njit(inline='always')
+def shift_rows(array, slot, filled, beams):
+    """Like :func:`shift_down`, for the rows of a 2D beam state array."""
+
+    for dest in range(min(filled, beams - 1), slot, -1):
+        for field in range(array.shape[1]):
+            array[dest, field] = array[dest - 1, field]
+
+
+@njit(inline='always')
+def trace_back(choices, parents):
+    """Follow parent links from the best final path to recover one choice per sentence."""
+
+    length = len(choices)
+    indexes = np.empty(length, dtype=np.int64)
+    slot = 0
+    for i in range(length - 1, -1, -1):
+        indexes[i] = choices[i, slot]
+        slot = parents[i, slot]
+    return indexes
+
+
 @njit(cache=True, nogil=True)
 def disjoint_indexes(candidates, counts, key_vectors, beams):
     """Find the best beam using sums of disjoint pair scores and variances.
+
+    Sentences are scored in pairs (0, 1), (2, 3), ... A pair's score is
+    ``(y_r - y_l) . (k_r - k_l)`` and its null variance ``2 |y_r - y_l|^2 / d``.
+    Paths are ranked by the z-score ``sum(score) / sqrt(sum(variance))``.
 
     :param candidates: Candidate vectors, shape (sentences, max candidates, dimensions).
                        The number of sentences must be even.
@@ -353,6 +588,7 @@ def disjoint_indexes(candidates, counts, key_vectors, beams):
 
     length, width, dimensions = candidates.shape
     pairs = length // 2
+    # Score and variance of every candidate combination of the current pair.
     options = np.empty((width * width, 2))
     choices = np.empty((pairs, beams), dtype=np.int64)
     parents = np.empty_like(choices)
@@ -385,11 +621,9 @@ def disjoint_indexes(candidates, counts, key_vectors, beams):
                 slot = beam_slot(following, filled, rank)
                 if slot == beams:
                     continue
-                for dest in range(min(filled, beams - 1), slot, -1):
-                    for field in range(3):
-                        following[dest, field] = following[dest - 1, field]
-                    choices[pair, dest] = choices[pair, dest - 1]
-                    parents[pair, dest] = parents[pair, dest - 1]
+                shift_rows(following, slot, filled, beams)
+                shift_down(choices[pair], slot, filled, beams)
+                shift_down(parents[pair], slot, filled, beams)
                 following[slot, 0] = rank
                 following[slot, 1] = score
                 following[slot, 2] = variance
@@ -399,6 +633,7 @@ def disjoint_indexes(candidates, counts, key_vectors, beams):
         current, following = following, current
         active = filled
 
+    # A pair choice encodes both candidates as ``left * count(right) + right``.
     indexes = np.empty(length, dtype=np.int64)
     slot = 0
     for pair in range(pairs - 1, -1, -1):
@@ -411,6 +646,12 @@ def disjoint_indexes(candidates, counts, key_vectors, beams):
 @njit(cache=True, nogil=True)
 def overlapping_indexes(candidates, counts, key_vectors, beams):
     """Keep beam scores incrementally and reconstruct the winning candidate indexes.
+
+    Overlapping pairs (0, 1), (1, 2), ... share sentences, so sentence ``i - 1``
+    appears in two pair differences. Its key coefficient in the null variance is
+    ``(y_{i-2} - y_{i-1}) + (y_i - y_{i-1})``, which is only final once sentence
+    ``i`` has been chosen. The state therefore tracks the finished part of the
+    variance separately from the trailing, still mutable coefficient.
 
     :param candidates: Candidate vectors, shape (sentences, max candidates, dimensions).
                        Rows with a zero count represent missing embeddings.
@@ -433,6 +674,7 @@ def overlapping_indexes(candidates, counts, key_vectors, beams):
     for i in range(length):
         filled = 0
         for parent in range(active):
+            # A missing sentence still advances every path, with a placeholder choice.
             for choice in range(max(1, counts[i])):
                 total = current[parent, 1]
                 finished = current[parent, 2]
@@ -453,12 +695,14 @@ def overlapping_indexes(candidates, counts, key_vectors, beams):
                     finished += coefficient_squared
                     total += pair_score
                 else:
+                    # No pair ends here, so the previous trailing coefficient is final.
                     finished += current[parent, 3]
                 variance = (finished + tail_squared) / dimensions
 
                 if variance > 0.:
                     rank = total / math.sqrt(variance)
                 else:
+                    # No pair yet: prefer candidates aligned with their own key.
                     rank = 0.
                     if counts[i]:
                         for d in range(dimensions):
@@ -467,11 +711,9 @@ def overlapping_indexes(candidates, counts, key_vectors, beams):
                 slot = beam_slot(following, filled, rank)
                 if slot == beams:
                     continue
-                for dest in range(min(filled, beams - 1), slot, -1):
-                    for field in range(4):
-                        following[dest, field] = following[dest - 1, field]
-                    choices[i, dest] = choices[i, dest - 1]
-                    parents[i, dest] = parents[i, dest - 1]
+                shift_rows(following, slot, filled, beams)
+                shift_down(choices[i], slot, filled, beams)
+                shift_down(parents[i], slot, filled, beams)
                 following[slot, 0] = rank
                 following[slot, 1] = total
                 following[slot, 2] = finished
@@ -482,19 +724,18 @@ def overlapping_indexes(candidates, counts, key_vectors, beams):
         current, following = following, current
         active = filled
 
-    indexes = np.empty(length, dtype=np.int64)
-    slot = 0
-    for i in range(length - 1, -1, -1):
-        indexes[i] = choices[i, slot]
-        slot = parents[i, slot]
-
-    return indexes
+    return trace_back(choices, parents)
 
 
 @njit(cache=True, nogil=True)
 def fourier_indexes(candidates, derived_keys, start_key, enabled, states, choices, parents, counts,
                     start, contrastive, sign):
     """Continue Fourier beam search from the first changed candidate pool.
+
+    Keys depend on the previously chosen sentence (``derived_keys[i - 1, choice]``),
+    so the key of sentence ``i`` is only known once the path prefix is fixed. All
+    beam rows are kept per sentence so a retry after a boundary failure can resume
+    from the first sentence whose candidates changed.
 
     :param candidates: Sentence candidate vectors with stable indexes.
     :param derived_keys: Key derived from each candidate for the next sentence.
@@ -543,6 +784,7 @@ def fourier_indexes(candidates, derived_keys, start_key, enabled, states, choice
                         combined_squared += combined * combined
                         tail += delta * delta
                         contribution += delta * (key[d] - previous_key[d])
+                    # Replace the provisional trailing coefficient by its final value.
                     next_squared = max(0., (squared_norm + (combined_squared - previous_tail)) + tail)
                 elif contrastive:
                     next_squared = 0.
@@ -557,6 +799,7 @@ def fourier_indexes(candidates, derived_keys, start_key, enabled, states, choice
                 if next_squared > 0.:
                     rank = sign * next_total / math.sqrt(next_squared / dimensions)
                 elif contrastive and i == 0:
+                    # The first contrastive sentence has no pair yet; rank by key alignment.
                     projection = 0.
                     for d in range(dimensions):
                         projection += vector[d] * key[d]
@@ -565,10 +808,9 @@ def fourier_indexes(candidates, derived_keys, start_key, enabled, states, choice
                 slot = beam_slot(following, filled, rank)
                 if slot == beams:
                     continue
-                for dest in range(min(filled, beams - 1), slot, -1):
-                    following[dest] = following[dest - 1]
-                    choices[i, dest] = choices[i, dest - 1]
-                    parents[i, dest] = parents[i, dest - 1]
+                shift_rows(following, slot, filled, beams)
+                shift_down(choices[i], slot, filled, beams)
+                shift_down(parents[i], slot, filled, beams)
                 following[slot, 0] = rank
                 following[slot, 1] = next_total
                 following[slot, 2] = next_squared
@@ -580,17 +822,16 @@ def fourier_indexes(candidates, derived_keys, start_key, enabled, states, choice
         if not filled:
             return np.empty(0, dtype=np.int64)
 
-    indexes = np.empty(length, dtype=np.int64)
-    slot = 0
-    for i in range(length - 1, -1, -1):
-        indexes[i] = choices[i, slot]
-        slot = parents[i, slot]
-    return indexes
+    return trace_back(choices, parents)
 
 
 @njit(cache=True, nogil=True)
 def semfield_indexes(candidates, counts, key_vector, one_sided, beams):
     """Select sentence rewrites using beam search under a shared Gaussian key.
+
+    A path is ranked by the cosine between the running sum of its sentence vectors
+    and the key. In two-sided mode the first sentence fixes the direction (sign)
+    that the rest of the path tries to strengthen.
 
     :param candidates: Candidate vectors, shape (sentences, max candidates, dimensions).
     :param counts: Number of valid candidates per sentence.
@@ -603,6 +844,7 @@ def semfield_indexes(candidates, counts, key_vector, one_sided, beams):
     length, _, dimensions = candidates.shape
     choices = np.empty((length, beams), dtype=np.int64)
     parents = np.empty_like(choices)
+    # Running vector sum of each retained path.
     current = np.zeros((beams, dimensions))
     following = np.empty_like(current)
     directions = np.ones(beams)
@@ -626,12 +868,11 @@ def semfield_indexes(candidates, counts, key_vector, one_sided, beams):
                 slot = beam_slot(ranks, filled, rank)
                 if slot == beams:
                     continue
-                for dest in range(min(filled, beams - 1), slot, -1):
-                    ranks[dest] = ranks[dest - 1]
-                    following[dest] = following[dest - 1]
-                    next_directions[dest] = next_directions[dest - 1]
-                    choices[i, dest] = choices[i, dest - 1]
-                    parents[i, dest] = parents[i, dest - 1]
+                shift_rows(ranks, slot, filled, beams)
+                shift_rows(following, slot, filled, beams)
+                shift_down(next_directions, slot, filled, beams)
+                shift_down(choices[i], slot, filled, beams)
+                shift_down(parents[i], slot, filled, beams)
                 ranks[slot, 0] = rank
                 for d in range(dimensions):
                     following[slot, d] = current[parent, d] + candidates[i, choice, d]
@@ -643,17 +884,17 @@ def semfield_indexes(candidates, counts, key_vector, one_sided, beams):
         directions, next_directions = next_directions, directions
         active = filled
 
-    indexes = np.empty(length, dtype=np.int64)
-    slot = 0
-    for i in range(length - 1, -1, -1):
-        indexes[i] = choices[i, slot]
-        slot = parents[i, slot]
-    return indexes
+    return trace_back(choices, parents)
 
 
 @njit(cache=True, nogil=True)
 def semfield_projections(vectors, key_vector):
     """Project sentence embeddings and estimate their shared-key null deviation.
+
+    Under a random key the summed score has standard deviation ``|sum(x_i)|``; this
+    returns it divided by ``sqrt(length)`` so it matches the per-sentence convention.
+    The aggregate uses compensated (Neumaier) summation because nearly opposite
+    embeddings can cancel and leave a tiny, otherwise inaccurate residual.
 
     :param vectors: Available sentence vectors, shape (sentences, dimensions).
     :param key_vector: Shared Gaussian key vector.

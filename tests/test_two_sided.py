@@ -12,6 +12,7 @@ import pysbd
 from click.testing import CliRunner
 from scipy.stats import norm
 
+from posthoc_watermarking import watermarking
 from posthoc_watermarking import cli as c
 from posthoc_watermarking import reporting
 from posthoc_watermarking import rewrites
@@ -69,7 +70,7 @@ class TwoSidedTests(unittest.TestCase):
         candidates = [['Bad. Extra.', 'Negative.', 'Positive.']]
         vectors = [(1., 0.), (-.9, math.sqrt(.19)), (.1, math.sqrt(.99))]
         embedded = [scoring.Sentence((0., 1.), vectors.copy(), (1., 0.))]
-        rendered, selection = c.choose_rewrites(text, self.spans(text), embedded, candidates,
+        rendered, selection = watermarking.choose_rewrites(text, self.spans(text), embedded, candidates,
                                                  'ordinary', 2, 'en', one_sided=False)
         self.assertEqual(rendered, 'Negative.')
         self.assertAlmostEqual(selection.rewritten_scores[0], -.9)
@@ -89,7 +90,7 @@ class TwoSidedTests(unittest.TestCase):
         ]
         candidates = [['First positive.', 'First negative.'], ['Second.'],
                       ['Third positive.', 'Third negative.'], ['Fourth.']]
-        _, selection = c.choose_rewrites(text, self.spans(text), embedded, candidates,
+        _, selection = watermarking.choose_rewrites(text, self.spans(text), embedded, candidates,
                                          'contrastive', 2, 'en', one_sided=False)
         self.assertIn(selection.indexes, ([0, 0, 0, 0], [1, 0, 1, 0]))
         self.assertNotEqual(selection.indexes, [0, 0, 1, 0])
@@ -119,11 +120,11 @@ class TwoSidedTests(unittest.TestCase):
                         arguments = ['--scoring', scoring, '--seeding', 'positional', '-d', '2'] + (['--one-sided'] if one_sided else [])
                         embed_args = (['embed-many', str(source), str(output)] if many
                                       else ['embed', str(source), str(output)])
-                        with patch.object(c, 'api_client', side_effect=lambda *args: nullcontext(None)), \
-                             patch.object(c, 'generate_paraphrases', return_value=[
+                        with patch.object(watermarking, 'api_client', side_effect=lambda *args: nullcontext(None)), \
+                             patch.object(watermarking, 'generate_paraphrases', return_value=[
                                  ['First plus.', 'First minus.'], ['Second plus.', 'Second minus.']]) as generate, \
-                             patch.object(c, 'embed_vectors', side_effect=embeddings):
-                            with patch.object(c, 'random_key_vector', side_effect=[(1., 0.), (-1., 0.)]):
+                             patch.object(watermarking, 'embed_vectors', side_effect=embeddings):
+                            with patch.object(watermarking, 'random_key_vector', side_effect=[(1., 0.), (-1., 0.)]):
                                 embedded = CliRunner().invoke(c.main, embed_args + arguments + ['-c', '2'])
                             self.assertEqual(embedded.exit_code, 0, embedded.output)
                             generate.assert_called_once()
@@ -134,7 +135,7 @@ class TwoSidedTests(unittest.TestCase):
                                 detect_args = ['detect-many', str(output), str(reports)]
                             else:
                                 detect_args = ['detect', str(output)]
-                            with patch.object(c, 'random_key_vector', side_effect=[(1., 0.), (-1., 0.)]):
+                            with patch.object(watermarking, 'random_key_vector', side_effect=[(1., 0.), (-1., 0.)]):
                                 detected = CliRunner().invoke(c.main, detect_args + arguments)
                             self.assertEqual(detected.exit_code, 0, detected.output)
                             alternative = 'One-sided' if one_sided else 'Two-sided'
@@ -187,11 +188,11 @@ class TwoSidedTests(unittest.TestCase):
                 if input_file.read_text() == 'second':
                     raise KeyboardInterrupt()
                 return detection_statistics([-1.], .1, scoring, seed, alpha, one_sided=one_sided)
-            with patch.object(c.detect, 'callback', side_effect=interrupted):
+            with patch.object(watermarking, 'detect_text', side_effect=interrupted):
                 result = CliRunner().invoke(c.main, args)
             self.assertNotEqual(result.exit_code, 0)
             saved = output.read_bytes()
-            with patch.object(c.detect, 'callback') as callback:
+            with patch.object(watermarking, 'detect_text') as callback:
                 result = CliRunner().invoke(c.main, args + ['--one-sided'], input='n\n')
             self.assertNotEqual(result.exit_code, 0)
             self.assertIn('Input or settings changed', result.output)
@@ -201,7 +202,7 @@ class TwoSidedTests(unittest.TestCase):
                 """Provide complete for the test."""
 
                 return detection_statistics([-1.], .1, scoring, seed, alpha, one_sided=one_sided)
-            with patch.object(c.detect, 'callback', side_effect=complete) as callback:
+            with patch.object(watermarking, 'detect_text', side_effect=complete) as callback:
                 result = CliRunner().invoke(c.main, args + ['-y'])
             self.assertEqual(result.exit_code, 0, result.output)
             callback.assert_called_once()

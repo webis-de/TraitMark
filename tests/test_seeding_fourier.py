@@ -14,6 +14,7 @@ import numpy as np
 import pysbd
 from click.testing import CliRunner
 
+from posthoc_watermarking import watermarking
 from posthoc_watermarking import cli, rewrites, scoring
 from posthoc_watermarking.numba_kernels import fourier_comparison_hits, fourier_projected_hits, fourier_sign_hits
 from posthoc_watermarking.seeding import FourierSearch, FourierSeeding, normalized
@@ -84,14 +85,14 @@ class FourierSeedingTests(unittest.TestCase):
                         seeding='fourier', lsh_bits=2, lsh_margin=.01, fourier_bandwidth=.5,
                         semstamp_bits=3, semstamp_margin=.002, sentence_count=2)
         with patch.object(FourierSeeding, 'comparison_hits', return_value=1) as comparison:
-            ordinary = cli.score_detection(vectors, **settings)
+            ordinary = watermarking.score_detection(vectors, **settings)
             comparison.assert_not_called()
-            calibrated = cli.score_detection(vectors, **settings, fourier_resamples=99)
+            calibrated = watermarking.score_detection(vectors, **settings, fourier_resamples=99)
             self.assertEqual(calibrated['p_value'], .02)
             self.assertTrue(calibrated['rejected'])
             self.assertEqual(calibrated['fourier_resamples'], 99)
             self.assertEqual(calibrated['z_score'], ordinary['z_score'])
-            self.assertIn('Fourier key calibration', cli.render_detection(calibrated))
+            self.assertIn('Fourier key calibration', watermarking.render_detection(calibrated))
 
     def test_fourier_resamples_in_single_and_collection_detection(self):
         with TemporaryDirectory() as temporary:
@@ -102,8 +103,8 @@ class FourierSeedingTests(unittest.TestCase):
             collection.write_text(json.dumps({'id': 'one', 'text': source.read_text()}) + '\n')
             report = root / 'report.csv'
             vectors = [normalized([1., 2., 3.]), normalized([-2., 1., 1.])]
-            with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
-                 patch.object(cli, 'embed_vectors', return_value=vectors):
+            with patch.object(watermarking, 'api_client', return_value=nullcontext(None)), \
+                 patch.object(watermarking, 'embed_vectors', return_value=vectors):
                 runner = CliRunner()
                 single = runner.invoke(cli.main, ['detect', str(source), '-d', '3', '-j', '1',
                                                    '--fourier-resamples', '9'])

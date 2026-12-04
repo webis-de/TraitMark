@@ -3,7 +3,8 @@ from unittest.mock import patch
 
 from click.testing import CliRunner
 
-from posthoc_watermarking.attack import main, select_candidate
+from posthoc_watermarking.attack import select_candidate
+from posthoc_watermarking.cli import main
 from tests import temporary_working_directory
 
 

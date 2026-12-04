@@ -12,11 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""API clients, error formatting and sentence embedding.
+
+Embeddings are requested either immediately (optionally from several threads) or through the Batch API, and are
+normalized to unit length. Inputs the provider refuses are retried individually and finally reported as ``None``
+so that the rest of a document can still be processed. An optional SQLite cache in the working directory avoids
+re-embedding texts across runs.
+"""
+
 import os
 import hashlib
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from itertools import batched, chain
@@ -30,9 +38,11 @@ from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, Retrya
     run_batches
 from .scoring import Vector, unit
 
-DEFAULT_MODEL = 'gpt-6-luna'
-DEFAULT_EMBEDDING_MODEL = 'text-embedding-3-small'
 EMBEDDING_BATCH_SIZE = 32
+EMBEDDING_CACHE_FILE = 'embedding-cache.sqlite'
+# Several processes may share the cache, so wait generously for SQLite's writer lock.
+EMBEDDING_CACHE_TIMEOUT = 60
+MAX_ERROR_DETAIL_CHARS = 1000
 
 
 def describe_api_error(exc: Exception) -> str:
@@ -50,7 +60,7 @@ def describe_api_error(exc: Exception) -> str:
     message = f'API request {request.method} {endpoint} failed with HTTP {exc.status_code}'
     detail = exc.response.text.strip()
     if detail:
-        message += f': {detail[:1000]}'
+        message += f': {detail[:MAX_ERROR_DETAIL_CHARS]}'
     if exc.status_code == 404:
         message += '. Check the endpoint URL and whether the provider supports this API route.'
         if url.path.rstrip('/').endswith(('/files', '/batches')):
@@ -79,7 +89,8 @@ def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
 
     key = api_key or os.environ.get('OPENAI_API_KEY')
     if endpoint and not key:
-        # The SDK requires a credential: remove its header before sending requests.
+        # Local endpoints (e.g. vLLM) need no key, but the SDK requires one. Pass a placeholder and strip the
+        # resulting header from every request so that it never reaches the server.
         def remove_authorization(request):
             """Remove the placeholder authorization header."""
 
@@ -92,63 +103,128 @@ def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
     return OpenAI(api_key=key, base_url=endpoint)
 
 
+def open_embedding_cache(path: Path) -> sqlite3.Connection:
+    """Open the embedding cache, creating its table if necessary."""
+
+    db = sqlite3.connect(path, timeout=EMBEDDING_CACHE_TIMEOUT)
+    # Write-ahead logging lets concurrent processes read while one of them writes.
+    if db.execute('PRAGMA journal_mode').fetchone()[0].lower() != 'wal':
+        db.execute('PRAGMA journal_mode=WAL')
+    db.execute('CREATE TABLE IF NOT EXISTS embeddings (endpoint TEXT, model TEXT, dimensions INTEGER, '
+               'hash TEXT, vector TEXT NOT NULL, PRIMARY KEY (endpoint, model, dimensions, hash))')
+    return db
+
+
+def embed_cached(
+        client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, batch: bool, progress: bool,
+        many_mode: bool, n_jobs: int, embedding_batch_size: int,
+) -> list[Vector | None]:
+    """Embed texts through the embedding cache, requesting only texts missing from it.
+
+    Entries are keyed by endpoint, model, dimensions and the SHA-256 hash of the text. Each distinct text is
+    requested once, and unavailable (rejected) embeddings are not cached, so they are retried on the next run.
+    """
+
+    endpoint = str(client.base_url).rstrip('/')
+    hashes = [hashlib.sha256(text.encode('utf-8')).hexdigest() for text in texts]
+    cache_path = Path.cwd() / EMBEDDING_CACHE_FILE
+    with closing(open_embedding_cache(cache_path)) as db:
+        found = {}
+        for digest in set(hashes):
+            row = db.execute('SELECT vector FROM embeddings WHERE endpoint=? AND model=? AND dimensions=? '
+                             'AND hash=?', (endpoint, model, dimensions, digest)).fetchone()
+            if row:
+                found[digest] = tuple(json.loads(row[0]))
+
+    missing = {}
+    for digest, value in zip(hashes, texts, strict=True):
+        if digest not in found:
+            missing.setdefault(digest, value)
+
+    if missing:
+        vectors = embed_vectors(client, list(missing.values()), model, dimensions, batch=batch,
+                                progress=progress, many_mode=many_mode, n_jobs=n_jobs,
+                                embedding_batch_size=embedding_batch_size, _skip_cache=True)
+        rows = []
+        for digest, vector in zip(missing, vectors, strict=True):
+            found[digest] = vector
+            if vector is not None:
+                # Encode before starting the write transaction: JSON encoding
+                # can otherwise hold SQLite's sole writer lock for a long time.
+                rows.append((endpoint, model, dimensions, digest, json.dumps(vector)))
+        if rows:
+            with closing(sqlite3.connect(cache_path, timeout=EMBEDDING_CACHE_TIMEOUT)) as db, db:
+                db.executemany('INSERT OR IGNORE INTO embeddings VALUES (?, ?, ?, ?, ?)', rows)
+    elif progress and not batch:
+        # Everything was cached: show a completed progress bar for consistency with uncached runs.
+        with tqdm(total=len(texts), desc='Embedding', unit='text', position=1 if many_mode else None,
+                  leave=False) as progress_bar:
+            progress_bar.update(len(texts))
+    return [found[digest] for digest in hashes]
+
+
+def map_in_threads[T](
+        function: Callable[[BatchRequest], list[T]], requests: Iterable[BatchRequest], n_jobs: int,
+        progress_bar: tqdm | None,
+) -> list[T]:
+    """Run ``function`` on each request with at most ``n_jobs`` in flight and concatenate the results in order.
+
+    Requests are submitted lazily so that a long request stream is not queued up front. On failure, queued work is
+    cancelled without waiting for requests already in flight.
+    """
+
+    pending = {}
+    ordered = {}
+    executor = ThreadPoolExecutor(max_workers=n_jobs)
+    try:
+        for index, request in enumerate(requests):
+            pending[executor.submit(function, request)] = (index, request.input_count)
+            if len(pending) >= n_jobs:
+                future = next(as_completed(pending))
+                completed, count = pending.pop(future)
+                ordered[completed] = future.result()
+                if progress_bar is not None:
+                    progress_bar.update(count)
+        for future in as_completed(pending):
+            completed, count = pending[future]
+            ordered[completed] = future.result()
+            if progress_bar is not None:
+                progress_bar.update(count)
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+    return list(chain.from_iterable(ordered[index] for index in range(len(ordered))))
+
+
 def embed_vectors(
         client: OpenAI, texts: Sequence[str], model: str, dimensions: int, *, batch: bool = False,
         progress: bool = True, many_mode: bool = False, n_jobs: int = 1,
         embedding_batch_size: int = EMBEDDING_BATCH_SIZE,
         _skip_cache: bool = False,
 ) -> list[Vector | None]:
-    """Embed texts and normalize their vectors."""
+    """Embed texts and normalize their vectors.
+
+    Returns one vector per text, in order, with ``None`` for texts the provider refused to embed. The cache is used
+    only if the client has been flagged with ``_embedding_cache_enabled``; ``_skip_cache`` is set internally when
+    the cache requests its missing entries.
+    """
 
     if embedding_batch_size < 1:
         raise ValueError('Embedding batch size must be positive.')
 
     if not _skip_cache and getattr(client, '_embedding_cache_enabled', False) is True:
-        endpoint = str(client.base_url).rstrip('/')
-        hashes = [hashlib.sha256(text.encode('utf-8')).hexdigest() for text in texts]
-        cache_path = Path.cwd() / 'embedding-cache.sqlite'
-        with closing(sqlite3.connect(cache_path, timeout=60)) as db:
-            if db.execute('PRAGMA journal_mode').fetchone()[0].lower() != 'wal':
-                db.execute('PRAGMA journal_mode=WAL')
-            db.execute('CREATE TABLE IF NOT EXISTS embeddings (endpoint TEXT, model TEXT, dimensions INTEGER, '
-                       'hash TEXT, vector TEXT NOT NULL, PRIMARY KEY (endpoint, model, dimensions, hash))')
-            found = {}
-            for digest in set(hashes):
-                row = db.execute('SELECT vector FROM embeddings WHERE endpoint=? AND model=? AND dimensions=? '
-                                 'AND hash=?', (endpoint, model, dimensions, digest)).fetchone()
-                if row:
-                    found[digest] = tuple(json.loads(row[0]))
-        missing = {}
-        for digest, value in zip(hashes, texts, strict=True):
-            if digest not in found:
-                missing.setdefault(digest, value)
-        if missing:
-            vectors = embed_vectors(client, list(missing.values()), model, dimensions, batch=batch,
-                                    progress=progress, many_mode=many_mode, n_jobs=n_jobs,
-                                    embedding_batch_size=embedding_batch_size, _skip_cache=True)
-            rows = []
-            for digest, vector in zip(missing, vectors, strict=True):
-                found[digest] = vector
-                if vector is not None:
-                    # Encode before starting the write transaction: JSON encoding
-                    # can otherwise hold SQLite's sole writer lock for a long time.
-                    rows.append((endpoint, model, dimensions, digest, json.dumps(vector)))
-            if rows:
-                with closing(sqlite3.connect(cache_path, timeout=60)) as db, db:
-                    db.executemany('INSERT OR IGNORE INTO embeddings VALUES (?, ?, ?, ?, ?)', rows)
-        elif progress and not batch:
-            with tqdm(total=len(texts), desc='Embedding', unit='text', position=1 if many_mode else None,
-                      leave=False) as progress_bar:
-                progress_bar.update(len(texts))
-        return [found[digest] for digest in hashes]
+        return embed_cached(client, texts, model, dimensions, batch=batch, progress=progress, many_mode=many_mode,
+                            n_jobs=n_jobs, embedding_batch_size=embedding_batch_size)
 
+    # Batch mode always uses the default request size, so that batch request files (and the hashes by which
+    # interrupted runs reconnect to them) do not depend on this option.
+    request_size = embedding_batch_size if not batch else EMBEDDING_BATCH_SIZE
     requests = (
         BatchRequest(
             f'embeddings-{index}',
             {'model': model, 'input': inputs, 'dimensions': dimensions, 'encoding_format': 'float'},
             input_count=len(inputs),
         )
-        for index, inputs in enumerate(batched(texts, embedding_batch_size if not batch else EMBEDDING_BATCH_SIZE), start=1)
+        for index, inputs in enumerate(batched(texts, request_size), start=1)
     )
 
     def parse_embeddings(body: dict, input_count: int) -> list[Vector | None]:
@@ -166,7 +242,12 @@ def embed_vectors(
         return [unit(item['embedding']) for item in items]
 
     def immediate(request: BatchRequest, attempted: int = 0) -> list[Vector | None]:
-        """Request embeddings with content-rejection recovery."""
+        """Request embeddings with content-rejection recovery.
+
+        ``attempted`` counts the attempts already spent on this request. A rejected multi-input request is split
+        into single-input requests, each of which gets the remaining attempts, so that one refused text does not
+        cost the embeddings of the others. A single input that is still refused yields ``None``.
+        """
 
         if attempted and request.input_count > 1:
             # Isolate inputs from a rejected request while keeping their original positions.
@@ -187,60 +268,41 @@ def embed_vectors(
             except (OpenAIError, KeyError, TypeError, ValueError) as exc:
                 raise ValueError(f'Embedding request {request.custom_id}: {exc}') from exc
 
+            # The content was rejected.
             if request.input_count > 1:
                 return immediate(request, attempt)
 
         return [None]
 
     def recover(request: BatchRequest, failure: ValueError) -> list[Vector | None]:
-        """Retry a recoverable batch request."""
+        """Retry a recoverable batch request; the failed batch request counts as the first attempt."""
 
         if not isinstance(failure, (ContentRejected, RetryableBatchError)):
             raise failure
         return immediate(request, attempted=1)
 
+    def embed_immediately(progress_bar: tqdm | None = None) -> list[Vector | None]:
+        """Send the requests one after another, or from ``n_jobs`` threads."""
+
+        if n_jobs > 1:
+            return map_in_threads(immediate, requests, n_jobs, progress_bar)
+        results = []
+        for request in requests:
+            results.extend(immediate(request))
+            if progress_bar is not None:
+                progress_bar.update(request.input_count)
+        return results
+
     if batch:
         results = run_batches(client, '/v1/embeddings', 'Embedding', requests, parse_embeddings, recover=recover)
         vectors = list(chain.from_iterable(results))
+    elif progress:
+        with tqdm(total=len(texts), desc='Embedding', unit='text',
+                  position=1 if many_mode else None, leave=False) as progress_bar:
+            vectors = embed_immediately(progress_bar)
     else:
-        vectors = []
+        vectors = embed_immediately()
 
-        def embed_requests(progress_bar=None):
-            if n_jobs <= 1:
-                for request in requests:
-                    vectors.extend(immediate(request))
-                    if progress_bar is not None:
-                        progress_bar.update(request.input_count)
-                return
-            pending = {}
-            ordered = {}
-            iterator = iter(enumerate(requests))
-            executor = ThreadPoolExecutor(max_workers=n_jobs)
-            try:
-                for index, request in iterator:
-                    pending[executor.submit(immediate, request)] = (index, request.input_count)
-                    if len(pending) >= n_jobs:
-                        future = next(as_completed(pending))
-                        completed, count = pending.pop(future)
-                        ordered[completed] = future.result()
-                        if progress_bar is not None:
-                            progress_bar.update(count)
-                for future in as_completed(pending):
-                    completed, count = pending[future]
-                    ordered[completed] = future.result()
-                    if progress_bar is not None:
-                        progress_bar.update(count)
-            finally:
-                executor.shutdown(wait=False, cancel_futures=True)
-            for index in range(len(ordered)):
-                vectors.extend(ordered[index])
-
-        if progress:
-            with tqdm(total=len(texts), desc='Embedding', unit='text',
-                      position=1 if many_mode else None, leave=False) as progress_bar:
-                embed_requests(progress_bar)
-        else:
-            embed_requests()
     skipped = sum(vector is None for vector in vectors)
     if skipped:
         click.echo(f'Embeddings skipped after provider content rejection = {skipped}', err=True)

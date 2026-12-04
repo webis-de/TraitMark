@@ -12,6 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Sentence segmentation, candidate pools, and boundary-preserving rewrite selection.
+
+A rewrite is only accepted if re-segmenting the rendered text yields exactly the expected
+sentence bounds; otherwise detection would see a different sentence sequence than embedding
+used. Selections that break boundaries are retried after discarding the offending candidates.
+"""
+
 import math
 from bisect import bisect_left
 from itertools import islice
@@ -25,7 +32,8 @@ from pysbd.utils import TextSpan
 from .paraphrasing import generate_paraphrases
 from .provider import embed_vectors
 from .seeding import FourierSearch, FourierSeeding, Seeder
-from .scoring import Selection, Sentence, Vector, select_contrastive, select_ordinary, select_overlapping, select_semfield
+from .scoring import (Selection, Sentence, Vector, select_contrastive, select_ordinary, select_overlapping,
+                      select_semfield)
 
 
 def sentence_spans(segmenter: pysbd.Segmenter, text: str) -> list[TextSpan]:
@@ -59,6 +67,18 @@ def render_rewrites(text: str, spans: list[TextSpan], rewrites: list[str]) -> tu
     return ''.join(parts), bounds
 
 
+def _render_and_resegment(segmenter: pysbd.Segmenter, text: str, spans: list[TextSpan],
+                          rewrites: list[str]) -> tuple[str, list[tuple[int, int]], list[tuple[int, int]]]:
+    """Render rewrites and return the text with its expected and actual sentence bounds.
+
+    The rewrites preserve sentence boundaries exactly when both bound lists are equal.
+    """
+
+    rendered, expected = render_rewrites(text, spans, rewrites)
+    actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
+    return rendered, expected, actual
+
+
 def reselect_boundary_rewrites(
         changed: list[int], expected: list[tuple[int, int]], actual: list[tuple[int, int]]
 ) -> set[int]:
@@ -73,6 +93,73 @@ def reselect_boundary_rewrites(
                 neighbor = bisect_left(changed, index)
                 indexes_to_reselect.update(changed[max(0, neighbor - 1):neighbor + 1])
     return indexes_to_reselect
+
+
+def _choose_both_signs(text, spans, embedded, paraphrases, scoring, dimensions, language, beams, pairing):
+    """Run a one-sided selection for each sign and keep the stronger one (two-sided watermarking)."""
+
+    choices = []
+    for sign in (1, -1):
+        # One sign for the whole document: each branch filters its own candidate copies.
+        branch = [Sentence(item.original, list(item.candidates), tuple(sign * value for value in item.key_vector))
+                  if item is not None else None for item in embedded]
+        rendered, selection = choose_rewrites(
+            text, spans, branch, [list(items) for items in paraphrases], scoring, dimensions, language,
+            one_sided=True, beams=beams, pairing=pairing,
+        )
+        # Report scores against the unflipped keys, as the detector will see them.
+        selection.original_scores = [sign * value for value in selection.original_scores]
+        selection.rewritten_scores = [sign * value for value in selection.rewritten_scores]
+        choices.append((rendered, selection))
+
+    def strength(choice):
+        """Measure the watermark strength of a candidate selection."""
+
+        selection = choice[1]
+        if not selection.rewritten_scores or not selection.rewrite_null_sd:
+            return -math.inf
+        return abs(fmean(selection.rewritten_scores)) / selection.rewrite_null_sd
+
+    rendered, selection = max(choices, key=strength)
+    selection.boundary_skipped = sum(choice.boundary_skipped for _, choice in choices)
+    return rendered, selection
+
+
+def _select_positional(scored, embedded, scoring, pairing, dimensions, one_sided, beams, semfield_key):
+    """Dispatch to the selection rule for positional keys."""
+
+    if semfield_key is not None:
+        return select_semfield(scored, semfield_key, one_sided, beams)
+    if scoring == 'ordinary':
+        return select_ordinary(scored, dimensions)
+    if pairing == 'overlapping':
+        # Overlapping pairs need the full sequence, including gaps, to know which pairs exist.
+        return select_overlapping(embedded, dimensions, beams)
+    return select_contrastive(scored, dimensions, beams=beams)
+
+
+def _discard_boundary_failures(indexes, changed, expected, actual, paraphrases, available, originals) -> int:
+    """Remove chosen candidates that broke sentence boundaries and return how many were discarded."""
+
+    discarded = 0
+    rewrite_indexes_to_reselect = reselect_boundary_rewrites(changed, expected, actual)
+    for index in rewrite_indexes_to_reselect:
+        choice = indexes[index]
+        # Remove the failed choice from both parallel lists before trying selection again.
+        paraphrases[index].pop(choice)
+        available[index].candidates.pop(choice)
+        discarded += 1
+        if not paraphrases[index]:
+            paraphrases[index].append(originals[index])
+            available[index].candidates.append(available[index].original)
+
+    if not rewrite_indexes_to_reselect:
+        # Even an extra span can leave every expected boundary present.
+        for index in changed:
+            paraphrases[index] = [originals[index]]
+            available[index].candidates = [available[index].original]
+        discarded += len(changed)
+    return discarded
 
 
 def choose_rewrites(
@@ -91,30 +178,8 @@ def choose_rewrites(
     """Select and render watermark candidates while preserving sentence boundaries."""
 
     if not one_sided and semfield_key is None:
-        choices = []
-        for sign in (1, -1):
-            # One sign for the whole document: each branch filters its own candidate copies.
-            branch = [Sentence(item.original, list(item.candidates), tuple(sign * value for value in item.key_vector))
-                      if item is not None else None for item in embedded]
-            rendered, selection = choose_rewrites(
-                text, spans, branch, [list(items) for items in paraphrases], scoring, dimensions, language,
-                one_sided=True, beams=beams, pairing=pairing,
-            )
-            selection.original_scores = [sign * value for value in selection.original_scores]
-            selection.rewritten_scores = [sign * value for value in selection.rewritten_scores]
-            choices.append((rendered, selection))
-
-        def strength(choice):
-            """Measure the watermark strength of a candidate selection."""
-
-            selection = choice[1]
-            if not selection.rewritten_scores or not selection.rewrite_null_sd:
-                return -math.inf
-            return abs(fmean(selection.rewritten_scores)) / selection.rewrite_null_sd
-
-        rendered, selection = max(choices, key=strength)
-        selection.boundary_skipped = sum(choice.boundary_skipped for _, choice in choices)
-        return rendered, selection
+        # SemField handles both signs inside its own search.
+        return _choose_both_signs(text, spans, embedded, paraphrases, scoring, dimensions, language, beams, pairing)
 
     segmenter = pysbd.Segmenter(language=language, char_span=True)
     originals = [span.sent.strip() for span in spans]
@@ -122,6 +187,7 @@ def choose_rewrites(
 
     if scoring == 'contrastive' and pairing != 'overlapping':
         # Skip each incomplete pair in place, keeping the original pairing for later sentences.
+        # index ^ 1 is the partner of index in the disjoint pairs (0, 1), (2, 3), ...
         available = {index: sentence for index, sentence in available.items() if (index ^ 1) in available}
 
     for index in range(len(embedded)):
@@ -131,15 +197,11 @@ def choose_rewrites(
     scored = list(available.values())
     discarded = 0
     while True:
-        if semfield_key is not None:
-            selection = select_semfield(scored, semfield_key, one_sided, beams)
-        elif scoring == 'ordinary':
-            selection = select_ordinary(scored, dimensions)
-        elif pairing == 'overlapping':
-            selection = select_overlapping(embedded, dimensions, beams)
-        else:
-            selection = select_contrastive(scored, dimensions, beams=beams)
+        selection = _select_positional(scored, embedded, scoring, pairing, dimensions, one_sided, beams,
+                                       semfield_key)
 
+        # Selection indexes refer to the scored subset, except for overlapping pairs, which
+        # are selected over the full sequence. Map them back to sentence positions.
         selected = (dict(enumerate(selection.indexes)) if pairing == 'overlapping' and scoring == 'contrastive'
                     else dict(zip(available, selection.indexes, strict=True)))
         # Fill unscored positions with index zero so output remains aligned to every input sentence.
@@ -150,8 +212,8 @@ def choose_rewrites(
         ]
         changed = [index for index, rewrite in enumerate(rewrites) if rewrite != originals[index]]
         if changed:
-            rendered, expected = render_rewrites(text, spans, rewrites + originals[len(rewrites):])
-            actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
+            rendered, expected, actual = _render_and_resegment(segmenter, text, spans,
+                                                               rewrites + originals[len(rewrites):])
         else:
             # Reuse the source verbatim, even if its segmentation spans overlap.
             rendered, expected, actual = text, [], []
@@ -160,23 +222,17 @@ def choose_rewrites(
             selection.boundary_skipped = discarded
             return rendered, selection
 
-        rewrite_indexes_to_reselect = reselect_boundary_rewrites(changed, expected, actual)
-        for index in rewrite_indexes_to_reselect:
-            choice = selection.indexes[index]
-            # Remove the failed choice from both parallel lists before trying selection again.
-            paraphrases[index].pop(choice)
-            available[index].candidates.pop(choice)
-            discarded += 1
-            if not paraphrases[index]:
-                paraphrases[index].append(originals[index])
-                available[index].candidates.append(available[index].original)
+        discarded += _discard_boundary_failures(selection.indexes, changed, expected, actual,
+                                                paraphrases, available, originals)
 
-        if not rewrite_indexes_to_reselect:
-            # Even an extra span can leave every expected boundary present.
-            for index in changed:
-                paraphrases[index] = [originals[index]]
-                available[index].candidates = [available[index].original]
-            discarded += len(changed)
+
+def _seeding_label(scoring: str, seeding: str) -> str:
+    """Return the selection label for content-seeded scoring."""
+
+    seeding_label = 'LSH' if seeding == 'lsh' else 'Fourier'
+    if scoring == 'ordinary':
+        return f'Sentence / {seeding_label} ordinary'
+    return f'Adjacent pair / {seeding_label} contrastive'
 
 
 def choose_seeded_rewrites(
@@ -197,15 +253,16 @@ def choose_seeded_rewrites(
     originals = [span.sent.strip() for span in spans]
     original_vectors = [item.original if item is not None else None for item in embedded]
     original_scores, null_sd = seeder.score(original_vectors, scoring)
-    seeding_label = 'LSH' if seeding == 'lsh' else 'Fourier'
-    label = f'Sentence / {seeding_label} ordinary' if scoring == 'ordinary' else \
-        f'Adjacent pair / {seeding_label} contrastive'
+    label = _seeding_label(scoring, seeding)
 
     if any(item is None for item in embedded):
+        # Every key depends on its predecessor, so a missing embedding breaks the key chain.
         click.echo(f'Kept original text because an embedding needed for {seeding} selection is unavailable.', err=True)
         return text, Selection(label, [-1] * len(embedded), original_scores, original_scores.copy(), null_sd, null_sd)
 
     candidate_vectors = [item.candidates for item in embedded if item is not None]
+    # Fourier search keeps candidates in fixed slots (originals last) and disables failed ones
+    # instead of removing them, so its beam rows survive retries. Other seeders prune the pools.
     fourier_search = (FourierSearch(seeder, candidate_vectors, scoring, beams, originals=original_vectors)
                       if isinstance(seeder, FourierSeeding) else None)
     choices = []
@@ -217,6 +274,7 @@ def choose_seeded_rewrites(
         discarded = 0
         if fourier_search is not None:
             fourier_search.reset()
+            # Mirror the original slot of the Fourier search in the text pools.
             for pool, original in zip(texts, originals, strict=True):
                 pool.append(original)
 
@@ -231,8 +289,7 @@ def choose_seeded_rewrites(
             rewrites = [originals[i] if index == -1 else texts[i][index] for i, index in enumerate(indexes)]
             changed = [index for index, rewrite in enumerate(rewrites) if rewrite != originals[index]]
             if changed:
-                rendered, expected = render_rewrites(text, spans, rewrites)
-                actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
+                rendered, expected, actual = _render_and_resegment(segmenter, text, spans, rewrites)
             else:
                 rendered, expected, actual = text, [], []
 
@@ -322,12 +379,12 @@ def replenish_candidates(
             if candidate == originals[index] or candidate in usable or (hasher and not hasher.stable(vector)):
                 continue
 
+            # Test each candidate alone in the original text; cache because pools persist across rounds.
             key = (index, candidate)
             if key not in boundary_cache:
                 rewrites = originals.copy()
                 rewrites[index] = candidate
-                rendered, expected = render_rewrites(text, spans, rewrites)
-                actual = [sentence_bounds(span) for span in sentence_spans(segmenter, rendered)]
+                _, expected, actual = _render_and_resegment(segmenter, text, spans, rewrites)
                 boundary_cache[key] = actual == expected
 
             if boundary_cache[key]:
@@ -335,6 +392,7 @@ def replenish_candidates(
 
         return len(usable)
 
+    # The first candidate set already exists, so additional rounds start at number two.
     for round_number in range(2, max_candidate_sets + 1):
         pending = [i for i, item in enumerate(embedded) if item is not None and usable_count(i) < candidates]
         if not pending:
@@ -346,7 +404,8 @@ def replenish_candidates(
                           paraphrase_model=paraphrase_model, embedding_model=embedding_model,
                           dimensions=dimensions, batch=batch, n_jobs=n_jobs,
                           thinking_effort=thinking_effort, progress=progress,
-                          many_mode=many_mode, embedding_client=embedding_client, embedding_batch_size=embedding_batch_size,
+                          many_mode=many_mode, embedding_client=embedding_client,
+                          embedding_batch_size=embedding_batch_size,
                           generate=generate_paraphrases, embed=embed_vectors, embedding_transform=embedding_transform)
 
 
@@ -379,6 +438,7 @@ def segment_text(text: str, language: str) -> list[TextSpan]:
 def align_candidates(sentences, paraphrases, vectors, key_vectors):
     """Keep candidates and embeddings aligned when the provider skips an input."""
 
+    # ``vectors`` is flat: each sentence's original embedding followed by one per paraphrase.
     embedded = []
     remaining_vectors = iter(vectors)
     for index, (alternatives, key_vector) in enumerate(zip(paraphrases, key_vectors, strict=True)):

@@ -12,20 +12,31 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Generate sentence paraphrase candidates through the Responses API.
+
+Each sentence is paraphrased by one request that asks for a fixed number of candidates as structured JSON output.
+Requests are sent immediately from a small pool of worker threads or through the Batch API. Failed requests are
+retried a few times; a sentence that still yields no valid paraphrases falls back to the original sentence as its
+only candidate, so that a single refusal never aborts a whole collection.
+"""
+
 import json
+from collections.abc import Callable
 from concurrent.futures import CancelledError
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
 
 import click
 from openai import APIStatusError, OpenAI, OpenAIError
-from .provider import describe_api_error
 from tqdm import tqdm
 
 from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, RetryableBatchError, is_content_rejection, \
     run_batches
+from .provider import describe_api_error
 
 MAX_PARAPHRASE_ATTEMPTS = MAX_CONTENT_ATTEMPTS
+# How long idle workers wait for a job before checking whether they should stop.
+WORKER_POLL_SECONDS = .05
 
 
 def paraphrase_body(sentence: str, model: str, count: int, *, thinking_effort: str = 'low') -> dict:
@@ -80,6 +91,7 @@ def parse_paraphrases(body: dict, count: int) -> list[str]:
         if item['type'] == 'message'
         for part in item['content']
     ]
+    # A model refusal arrives as a message part rather than as an API error.
     if any(part['type'] == 'refusal' for part in content):
         raise ContentRejected()
     text = ''.join(part['text'] for part in content if part['type'] == 'output_text')
@@ -100,6 +112,76 @@ def parse_paraphrases(body: dict, count: int) -> list[str]:
     return [candidate.strip() for candidate in candidates]
 
 
+def corrected_body(body: dict, count: int) -> dict:
+    """Repeat a request whose response was invalid, reminding the model of the expected output."""
+
+    return {
+        **body, 'instructions': body['instructions'] + (
+            f' The previous response was invalid. Return exactly {count} nonempty '
+            'strings in the paraphrases array.'
+        ),
+    }
+
+
+def map_in_daemon_threads[T, R](
+        function: Callable[[int, T], R], items: list[T], n_jobs: int, stopped: Event, progress_bar: tqdm,
+) -> list[R]:
+    """Apply ``function(index, item)`` to each item from up to ``n_jobs`` worker threads, preserving order.
+
+    The first exception raised by ``function`` is re-raised. ``stopped`` is set when this returns or fails, which
+    stops the workers; ``function`` can check it to abandon its work early.
+    """
+
+    results: list = [None] * len(items)
+    jobs = Queue(maxsize=n_jobs)
+    outcomes = Queue()
+
+    def worker():
+        """Process queued items until stopped."""
+
+        while not stopped.is_set():
+            try:
+                index, item = jobs.get(timeout=WORKER_POLL_SECONDS)
+            except Empty:
+                continue
+
+            if stopped.is_set():
+                return
+
+            try:
+                result = function(index, item)
+            except BaseException as exc:
+                outcomes.put((index, None, exc))
+            else:
+                outcomes.put((index, result, None))
+
+    # Daemon workers let SIGINT exit even while an HTTP request is blocked.
+    # Unlike ThreadPoolExecutor, these are not joined by an interpreter exit hook.
+    workers = [Thread(target=worker, daemon=True) for _ in range(min(n_jobs, len(items)))]
+    remaining = iter(enumerate(items))
+    try:
+        # Keep at most one queued job per worker, refilling as results arrive, so that nothing is left to
+        # cancel beyond the requests in flight.
+        for _ in workers:
+            jobs.put(next(remaining))
+
+        for thread in workers:
+            thread.start()
+
+        for _ in items:
+            index, result, error = outcomes.get()
+            if error is not None:
+                raise error
+            results[index] = result
+            progress_bar.update()
+            item = next(remaining, None)
+            if item is not None:
+                jobs.put(item)
+    finally:
+        stopped.set()
+    return results
+
+
 def generate_paraphrases(
         client: OpenAI, sentences: list[str], model: str, count: int, *, batch: bool = False,
         n_jobs: int = 4,
@@ -107,7 +189,10 @@ def generate_paraphrases(
         progress: bool = True,
         many_mode: bool = False,
 ) -> list[list[str]]:
-    """Generate paraphrase candidates for a collection of sentences."""
+    """Generate paraphrase candidates for a collection of sentences.
+
+    Returns ``count`` candidates per sentence, or the original sentence alone if every attempt failed.
+    """
 
     if n_jobs < 1:
         raise ValueError('Number of jobs must be at least 1.')
@@ -123,7 +208,12 @@ def generate_paraphrases(
                        f'original sentences retained after failed attempts = {counts["fallbacks"]}', err=True)
 
     def generate(index: int, body: dict, failure: Exception | None = None) -> list[str]:
-        """Generate candidates for one sentence with retries."""
+        """Generate candidates for one sentence with retries.
+
+        ``failure`` is the error of a failed batch request, which then counts as the first attempt. Rejected and
+        transiently failed requests are repeated as they are; after an invalid response, the model is reminded
+        of the expected output format.
+        """
 
         first_attempt = 2 if failure is not None else 1
         for attempt in range(first_attempt, MAX_PARAPHRASE_ATTEMPTS + 1):
@@ -135,12 +225,7 @@ def generate_paraphrases(
                 with lock:
                     counts['retries'] += 1
                 if not isinstance(failure, (ContentRejected, RetryableBatchError)):
-                    request_body = {
-                        **body, 'instructions': body['instructions'] + (
-                            f' The previous response was invalid. Return exactly {count} nonempty '
-                            'strings in the paraphrases array.'
-                        ),
-                    }
+                    request_body = corrected_body(body, count)
 
             try:
                 response = client.responses.create(**request_body)
@@ -163,54 +248,14 @@ def generate_paraphrases(
         return [body['input']]
 
     if not batch:
-        paraphrases = [[] for _ in sentences]
-        jobs = Queue(maxsize=n_jobs)
-        results = Queue()
+        def paraphrase(index: int, sentence: str) -> list[str]:
+            """Paraphrase one sentence by its zero-based index."""
 
-        def worker():
-            """Process queued paraphrasing requests."""
+            return generate(index + 1, paraphrase_body(sentence, model, count, thinking_effort=thinking_effort))
 
-            while not stopped.is_set():
-                try:
-                    index, sentence = jobs.get(timeout=.05)
-                except Empty:
-                    continue
-
-                if stopped.is_set():
-                    return
-
-                try:
-                    body = paraphrase_body(sentence, model, count, thinking_effort=thinking_effort)
-                    result = generate(index + 1, body)
-                except BaseException as exc:
-                    results.put((index, None, exc))
-                else:
-                    results.put((index, result, None))
-
-        # Daemon workers let SIGINT exit even while an HTTP request is blocked.
-        # Unlike ThreadPoolExecutor, these are not joined by an interpreter exit hook.
-        workers = [Thread(target=worker, daemon=True) for _ in range(min(n_jobs, len(sentences)))]
-        remaining = iter(enumerate(sentences))
-        try:
-            for _ in workers:
-                jobs.put(next(remaining))
-
-            for thread in workers:
-                thread.start()
-
-            with tqdm(total=len(sentences), desc='Paraphrasing', unit='sentence', disable=not progress,
-                      position=1 if many_mode else None, leave=False) as progress_bar:
-                for _ in sentences:
-                    index, result, error = results.get()
-                    if error is not None:
-                        raise error
-                    paraphrases[index] = result
-                    progress_bar.update()
-                    item = next(remaining, None)
-                    if item is not None:
-                        jobs.put(item)
-        finally:
-            stopped.set()
+        with tqdm(total=len(sentences), desc='Paraphrasing', unit='sentence', disable=not progress,
+                  position=1 if many_mode else None, leave=False) as progress_bar:
+            paraphrases = map_in_daemon_threads(paraphrase, sentences, n_jobs, stopped, progress_bar)
         report_counts()
         return paraphrases
 

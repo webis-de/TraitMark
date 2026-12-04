@@ -12,6 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Watermark scores, their null variances, and candidate selection for positional key vectors.
+
+A sentence's score is the projection of its embedding onto a secret key vector:
+
+* *ordinary*: ``y . k`` per sentence. For a random unit key in ``d`` dimensions and a unit
+  embedding, this projection has mean zero and variance ``1 / d``.
+* *contrastive*: ``(y_r - y_l) . (k_r - k_l)`` per sentence pair. Both keys are independent,
+  so the null variance is ``2 |y_r - y_l|^2 / d``.
+* *SemField*: projections onto one shared, unnormalized Gaussian key.
+
+The ``select_*`` functions pick, per sentence, the paraphrase candidate that pushes the score
+in the watermark direction. Heavy beam searches run in :mod:`.numba_kernels`.
+"""
+
 import math
 import random
 from collections import defaultdict
@@ -58,7 +72,21 @@ def random_key_vector(rng: random.Random, dimensions: int) -> Vector:
 def contrast_null_variance(embedding_difference: Vector, dimensions: int) -> float:
     """Calculate the null variance of a contrastive pair score."""
 
+    # delta . k_r and delta . k_l each have variance |delta|^2 / d under a random unit key,
+    # and the two keys are independent, so their difference has twice that variance.
     return 2 * math.sumprod(embedding_difference, embedding_difference) / dimensions
+
+
+def _ordinary_null_sd(dimensions: int) -> float:
+    """Return the null SD of one unit embedding projected onto a random unit key."""
+
+    return 1 / math.sqrt(dimensions)
+
+
+def _mean_null_sd(variances: list[float]) -> float:
+    """Return the per-observation null SD from individual null variances, or zero without observations."""
+
+    return math.sqrt(fmean(variances)) if variances else 0.
 
 
 @dataclass
@@ -123,7 +151,7 @@ def select_ordinary(sentences: list[Sentence], dimensions: int) -> Selection:
         indexes.append(selected)
         original_scores.append(math.sumprod(sentence.original, sentence.key_vector))
         rewritten_scores.append(scores[selected])
-    null_sd = 1 / math.sqrt(dimensions)
+    null_sd = _ordinary_null_sd(dimensions)
     return Selection('Sentence / ordinary', indexes, original_scores, rewritten_scores, null_sd, null_sd)
 
 
@@ -136,11 +164,19 @@ def contrast_pair_score(
     return math.sumprod(delta, contrast_vector), contrast_null_variance(delta, dimensions)
 
 
-def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 1) -> Selection:
-    """Select candidates for non-overlapping contrastive pairs."""
+def _pair_z_score(scores: list[float], variances: list[float]) -> float:
+    """Return the z-score of summed pair scores, or ``-inf`` with zero variance."""
 
-    if beams < 1:
-        raise ValueError('Beam count must be positive.')
+    variance = sum(variances)
+    return sum(scores) / math.sqrt(variance) if variance else -math.inf
+
+
+def _greedy_contrastive(sentences: list[Sentence], dimensions: int) -> tuple[list, list, list, list, list]:
+    """Optimize each disjoint pair independently by its raw score.
+
+    :return: Candidate indexes, original pair scores, rewritten pair scores, and both null variance lists.
+    """
+
     indexes, original_scores, rewritten_scores = [], [], []
     null_variances, rewrite_null_variances = [], []
     for first, second in batched(sentences, 2):
@@ -158,27 +194,40 @@ def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 
                                               contrast_vector, dimensions)
         rewritten_scores.append(score)
         rewrite_null_variances.append(variance)
-    null_sd = math.sqrt(fmean(null_variances)) if null_variances else 0.
-    rewrite_null_sd = math.sqrt(fmean(rewrite_null_variances)) if rewrite_null_variances else 0.
-    selection = Selection('Contrast pair / contrastive', indexes, original_scores, rewritten_scores,
-                          null_sd, rewrite_null_sd)
-    if beams == 1 or not sentences:
-        return selection
+    return indexes, original_scores, rewritten_scores, null_variances, rewrite_null_variances
 
-    best = disjoint_indexes(*pack_candidates(sentences, dimensions), beams).tolist()
+
+def _rescore_pairs(sentences: list[Sentence], indexes: list[int], dimensions: int) -> tuple[list[float], list[float]]:
+    """Score the chosen candidates of each disjoint pair and return scores and null variances."""
+
     scores, variances = [], []
-    for (first, second), (a, b) in zip(batched(sentences, 2), batched(best, 2), strict=True):
+    for (first, second), (a, b) in zip(batched(sentences, 2), batched(indexes, 2), strict=True):
         contrast_vector = difference(second.key_vector, first.key_vector)
         score, variance = contrast_pair_score(first.candidates[a], second.candidates[b], contrast_vector, dimensions)
         scores.append(score)
         variances.append(variance)
+    return scores, variances
+
+
+def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 1) -> Selection:
+    """Select candidates for non-overlapping contrastive pairs."""
+
+    if beams < 1:
+        raise ValueError('Beam count must be positive.')
+    indexes, original_scores, rewritten_scores, null_variances, rewrite_null_variances = \
+        _greedy_contrastive(sentences, dimensions)
+    selection = Selection('Contrast pair / contrastive', indexes, original_scores, rewritten_scores,
+                          _mean_null_sd(null_variances), _mean_null_sd(rewrite_null_variances))
+    if beams == 1 or not sentences:
+        return selection
+
+    # The greedy choice maximizes raw scores but ignores that variances also depend on the
+    # candidates. The beam search ranks whole paths by z-score instead.
+    best = disjoint_indexes(*pack_candidates(sentences, dimensions), beams).tolist()
+    scores, variances = _rescore_pairs(sentences, best, dimensions)
     # Pruning is approximate. Compare against the raw-score optimum using the
     # same scoring functions as the final report, keeping the baseline on ties.
-    def strength(scores, variances):
-        variance = sum(variances)
-        return sum(scores) / math.sqrt(variance) if variance else -math.inf
-
-    if strength(scores, variances) > strength(rewritten_scores, rewrite_null_variances):
+    if _pair_z_score(scores, variances) > _pair_z_score(rewritten_scores, rewrite_null_variances):
         selection.indexes = best
         selection.rewritten_scores = scores
         selection.rewrite_null_sd = math.sqrt(fmean(variances))
@@ -186,7 +235,11 @@ def select_contrastive(sentences: list[Sentence], dimensions: int, beams: int = 
 
 
 def pack_candidates(sentences, dimensions):
-    """Pack the variable number of candidates per sentence for the kernels."""
+    """Pack the variable number of candidates per sentence for the kernels.
+
+    Returns a zero-padded ``(sentences, max candidates, dimensions)`` array, the number of valid
+    candidates per row, and the key vectors. Missing sentences (``None``) get a count of zero.
+    """
 
     counts = np.array([len(item.candidates) if item is not None else 0 for item in sentences])
     candidates = np.zeros((len(sentences), max(1, int(counts.max())), dimensions))
@@ -207,20 +260,41 @@ def score_vectors(vectors, key_vectors, scoring, dimensions):
             for vector, key_vector in zip(vectors, key_vectors, strict=True)
             if vector is not None
         ]
-        null_sd = 1 / math.sqrt(dimensions)
-    else:
-        scores = []
-        null_variances = []
-        for (first, second), (r_first, r_second) in zip(
-                batched(vectors, 2), batched(key_vectors, 2), strict=True
-        ):
-            if first is None or second is None:
-                continue
-            score, variance = contrast_pair_score(first, second, difference(r_second, r_first), dimensions)
-            scores.append(score)
-            null_variances.append(variance)
-        null_sd = math.sqrt(fmean(null_variances)) if null_variances else 0.
-    return scores, null_sd
+        return scores, _ordinary_null_sd(dimensions)
+
+    # Disjoint pairs (0, 1), (2, 3), ...; a pair with a missing embedding is skipped.
+    scores = []
+    null_variances = []
+    for (first, second), (r_first, r_second) in zip(batched(vectors, 2), batched(key_vectors, 2), strict=True):
+        if first is None or second is None:
+            continue
+        score, variance = contrast_pair_score(first, second, difference(r_second, r_first), dimensions)
+        scores.append(score)
+        null_variances.append(variance)
+    return scores, _mean_null_sd(null_variances)
+
+
+def _ordinary_observations(vectors, key_vectors, anchors):
+    """Yield ``(vector, scoring vector, key contributions)`` for each scorable sentence."""
+
+    return ((vector, key_vector, ((anchor, vector),))
+            for vector, key_vector, anchor in zip(vectors, key_vectors, anchors, strict=True)
+            if vector is not None and key_vector is not None)
+
+
+def _adjacent_pair_observations(vectors, key_vectors, anchors):
+    """Yield ``(delta, contrast vector, key contributions)`` for each complete adjacent pair.
+
+    The pair score ``delta . (k_i - k_{i-1})`` contributes ``-delta`` to the left key and
+    ``+delta`` to the right key.
+    """
+
+    for i in range(1, len(vectors)):
+        if any(value is None for value in (vectors[i - 1], vectors[i], key_vectors[i - 1], key_vectors[i])):
+            continue
+        delta = difference(vectors[i], vectors[i - 1])
+        contrast_vector = difference(key_vectors[i], key_vectors[i - 1])
+        yield delta, contrast_vector, ((anchors[i - 1], tuple(-x for x in delta)), (anchors[i], delta))
 
 
 def grouped_scores(vectors, key_vectors, anchors, scoring, dimensions, coordinate_contributions=None):
@@ -230,23 +304,16 @@ def grouped_scores(vectors, key_vectors, anchors, scoring, dimensions, coordinat
     keys separately because they have independent coordinate signs.
     """
 
+    # Conditional on the text, the summed score is linear in the keys: sum_a c_a . k_a, where
+    # c_a collects every embedding (or embedding difference) multiplied with the key of anchor a.
+    # Positions sharing an anchor share a key, so their coefficients must be summed first.
+    # With independent random unit keys the variance of the sum is sum_a |c_a|^2 / d.
     coefficients = defaultdict(lambda: [0.] * dimensions)
     scores = []
     if scoring == 'ordinary':
-        observations = ((vector, key_vector, ((anchor, vector),))
-                        for vector, key_vector, anchor in zip(vectors, key_vectors, anchors, strict=True)
-                        if vector is not None and key_vector is not None)
+        observations = _ordinary_observations(vectors, key_vectors, anchors)
     else:
-        def pairs():
-            """Yield valid adjacent-pair scores and key contributions."""
-
-            for i in range(1, len(vectors)):
-                if any(value is None for value in (vectors[i - 1], vectors[i], key_vectors[i - 1], key_vectors[i])):
-                    continue
-                delta = difference(vectors[i], vectors[i - 1])
-                contrast_vector = difference(key_vectors[i], key_vectors[i - 1])
-                yield delta, contrast_vector, ((anchors[i - 1], tuple(-x for x in delta)), (anchors[i], delta))
-        observations = pairs()
+        observations = _adjacent_pair_observations(vectors, key_vectors, anchors)
     for vector, scoring_vector, contributions in observations:
         scores.append(math.sumprod(vector, scoring_vector))
         for anchor, contribution in contributions:
@@ -254,10 +321,13 @@ def grouped_scores(vectors, key_vectors, anchors, scoring, dimensions, coordinat
                 coefficients[anchor][i] += value
     variance = sum(math.sumprod(value, value) for value in coefficients.values()) / dimensions
     if coordinate_contributions is not None:
+        # Per-coordinate terms c_a[i] * k_a[i] of the score sum, for the Fourier sign-flip test.
         for anchor, coefficient in coefficients.items():
             terms = coordinate_contributions[0 if anchor == 0 else 1]
             for i, (value, key_value) in enumerate(zip(coefficient, key_vectors[anchor], strict=True)):
                 terms[i] += value * key_value
+    # Report the variance of the sum as an effective per-observation SD, matching the
+    # convention that detection divides the null SD by sqrt(count) for the mean.
     return scores, math.sqrt(variance / len(scores)) if scores else 0.
 
 
@@ -271,6 +341,7 @@ def select_overlapping(sentences, dimensions, beams):
     if any(item is not None and not item.candidates for item in sentences):
         raise ValueError('Each sentence must have at least one candidate.')
     key_vectors = [item.key_vector if item is not None else None for item in sentences]
+    # Positional keys: every sentence has its own key, so the anchor is just the position.
     anchors = list(range(len(sentences)))
     indexes = overlapping_indexes(*pack_candidates(sentences, dimensions), beams).tolist()
     vectors = [item.candidates[index] if item is not None else None

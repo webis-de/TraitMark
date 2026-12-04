@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from click.testing import CliRunner
 
+from posthoc_watermarking import watermarking
 from posthoc_watermarking import cli, semstamp
 from posthoc_watermarking.scoring import Sentence
 from posthoc_watermarking.rewrites import read_sentences
@@ -46,9 +47,9 @@ class SemStampTests(unittest.TestCase):
                 return [vector] * len(texts)
             runner = CliRunner()
             common = ['--scoring', 'semstamp', '--dimensions', '2', '--seed', '7']
-            with patch.object(cli, 'api_client', return_value=nullcontext(object())), \
-                    patch.object(cli, 'load_candidates', side_effect=candidates), \
-                    patch.object(cli, 'embed_vectors', side_effect=embeddings):
+            with patch.object(watermarking, 'api_client', return_value=nullcontext(object())), \
+                    patch.object(watermarking, 'load_candidates', side_effect=candidates), \
+                    patch.object(watermarking, 'embed_vectors', side_effect=embeddings):
                 result = runner.invoke(cli.main, ['embed', str(original), str(output), *common])
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(output.read_text(), original.read_text())
@@ -93,9 +94,9 @@ class SemStampTests(unittest.TestCase):
             collection.write_text(json.dumps({'id': 'one', 'text': text}) + '\n')
             output = root / 'out'
             runner = CliRunner()
-            with patch.object(cli, 'api_client', return_value=nullcontext(None)), \
-                    patch.object(cli, 'generate_paraphrases', return_value=[['First.'], ['Second.']]), \
-                    patch.object(cli, 'embed_vectors', side_effect=lambda _, texts, *a, **kw: [(1., 0.)] * len(texts)):
+            with patch.object(watermarking, 'api_client', return_value=nullcontext(None)), \
+                    patch.object(watermarking, 'generate_paraphrases', return_value=[['First.'], ['Second.']]), \
+                    patch.object(watermarking, 'embed_vectors', side_effect=lambda _, texts, *a, **kw: [(1., 0.)] * len(texts)):
                 for command in ('embed', 'detect', 'embed-many', 'detect-many'):
                     source = collection if command.endswith('-many') else text_file
                     args = [command, str(source), str(output), '--scoring', 'semstamp', '-d', '2', '--yes']
@@ -120,8 +121,8 @@ class SemStampTests(unittest.TestCase):
                 """Provide candidates for the test."""
 
                 return ([Sentence(vector, [vector], vector) for _ in sentences], [[s] for s in sentences])
-            with patch.object(cli, 'api_client', return_value=nullcontext(object())), \
-                    patch.object(cli, 'load_candidates', side_effect=candidates), \
+            with patch.object(watermarking, 'api_client', return_value=nullcontext(object())), \
+                    patch.object(watermarking, 'load_candidates', side_effect=candidates), \
                     patch.object(semstamp, 'generate_paraphrases', return_value=[['Second.']]) as generate:
                 result = CliRunner().invoke(cli.main, [
                     'embed-many', str(source), str(output), '--scoring', 'semstamp', '--dimensions', '2',

@@ -12,6 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Record submitted API batches next to a command's output checkpoint.
+
+Each batch is stored with the hash of its request file and the API key file and endpoint that submitted it. This
+lets an interrupted command reconnect to its batches instead of resubmitting them, and lets ``--cancel`` cancel them
+with the right credentials later.
+"""
+
 import os
 import sqlite3
 from collections import defaultdict
@@ -21,9 +28,17 @@ from pathlib import Path
 import click
 from openai import OpenAIError
 
+SQLITE_TIMEOUT_SECONDS = 30
+# Batch statuses that cancellation can no longer change.
+UNCANCELLABLE_STATUSES = {'completed', 'failed', 'expired', 'cancelled', 'cancelling'}
+
 
 def tracking_path():
-    """Return the output checkpoint path for the current command."""
+    """Return the output checkpoint path for the current command.
+
+    Returns ``None`` outside a CLI command or for commands without an output option, which disables tracking.
+    Single and ``-many`` variants of a command share the same checkpoint name.
+    """
 
     context = click.get_current_context(silent=True)
     if context is None:
@@ -39,14 +54,17 @@ def tracking_path():
 
 @contextmanager
 def connect(path, *, create):
-    """Open the SQLite batch tracking store."""
+    """Open the SQLite batch tracking store.
+
+    Yields ``None`` if tracking is disabled or, unless ``create`` is set, if no store exists yet.
+    """
 
     if path is None or (not create and not path.exists()):
         yield None
         return
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=30)
+    db = sqlite3.connect(path, timeout=SQLITE_TIMEOUT_SECONDS)
     db.execute('CREATE TABLE IF NOT EXISTS api_batches (id TEXT NOT NULL, request_hash TEXT NOT NULL, '
                'api_key_file TEXT, endpoint TEXT, PRIMARY KEY (id, request_hash))')
     db.commit()
@@ -62,6 +80,7 @@ def remember_batch(batch_id, request_hash, *, embedding):
             options = click.get_current_context().params
             key_file = options.get('api_key_file')
             endpoint = options.get('endpoint')
+            # Embedding requests may go to a separate provider.
             if embedding:
                 key_file = options.get('api_key_embed_file') or key_file
                 endpoint = options.get('endpoint_embed') or endpoint
@@ -90,15 +109,20 @@ def has_batches(path):
 
 
 def matches_checkpoint(path):
-    """Check whether the current command matches the checkpoint signature."""
+    """Check whether the current command matches the checkpoint signature.
 
-    from .document_batches import checkpoint_signature, read_documents
+    Prevents ``--cancel`` from cancelling batches of a different run that happens to share the output path.
+    """
+
+    from .checkpoints import checkpoint_signature
+    from .documents import read_documents
 
     context = click.get_current_context()
     params = context.params
     many = context.command.name.endswith('-many')
     source = Path(params['input_path'] if many else params['input_file']).resolve()
     output = Path(params.get('output') or params['output_file']).resolve()
+    # Options that do not affect the results are not part of the signature.
     excluded = {'input_path', 'output', 'yes', 'cancel'} if many else {
         'input_file', 'output_file', 'prepared', 'render', 'yes', 'cancel'}
     options = {key: value for key, value in params.items() if key not in excluded}
@@ -127,9 +151,13 @@ def cancel_current_batches(batch):
 
 
 def remove_cancelled_checkpoint(path):
-    """Remove a cancelled checkpoint when it is no longer in use."""
+    """Remove a cancelled checkpoint when it is no longer in use.
 
-    from .document_batches import lock_checkpoint, remove_checkpoint
+    If another process holds the checkpoint, a ``cancel_requested`` marker makes that process remove the
+    checkpoint when it releases its lock.
+    """
+
+    from .checkpoints import lock_checkpoint, remove_checkpoint
 
     try:
         with lock_checkpoint(path):
@@ -140,6 +168,8 @@ def remove_cancelled_checkpoint(path):
             if db is not None:
                 db.execute('CREATE TABLE IF NOT EXISTS cancel_requested (requested INTEGER)')
                 db.commit()
+        # The other process may have stopped before it saw the marker. Taking and releasing the lock
+        # ourselves then removes the checkpoint, since releasing honours the marker.
         try:
             with lock_checkpoint(path):
                 pass
@@ -153,7 +183,7 @@ def discard_empty_checkpoint(path):
     if path is None or not path.exists():
         return
 
-    from .document_batches import lock_checkpoint, remove_checkpoint
+    from .checkpoints import lock_checkpoint, remove_checkpoint
 
     try:
         with lock_checkpoint(path):
@@ -168,13 +198,18 @@ def discard_empty_checkpoint(path):
 
 
 def cancel_batches(path):
-    """Request cancellation of the batches in a checkpoint."""
+    """Request cancellation of the batches in a checkpoint.
+
+    Returns ``False`` if there are no batches, ``'cancelled'`` if at least one batch is (being) cancelled, and
+    ``'finished'`` if all batches had already finished.
+    """
 
     with connect(path, create=False) as db:
         if db is None:
             click.echo('No submitted batches found for this command.')
             return False
 
+        # Group batches by the credentials and endpoint that submitted them.
         routes = defaultdict(list)
         for batch_id, key_file, url in db.execute('SELECT id, api_key_file, endpoint FROM api_batches'):
             routes[Path(key_file) if key_file else None, url].append(batch_id)
@@ -190,7 +225,7 @@ def cancel_batches(path):
                 with api_client(read_api_key(key_file), url) as client:
                     for batch_id in batch_ids:
                         batch = client.batches.retrieve(batch_id)
-                        if batch.status in {'completed', 'failed', 'expired', 'cancelled', 'cancelling'}:
+                        if batch.status in UNCANCELLABLE_STATUSES:
                             click.echo(f'Batch {batch_id} is already {batch.status}.')
                         else:
                             batch = client.batches.cancel(batch_id)

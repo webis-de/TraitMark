@@ -12,6 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Serve an embedding and a paraphrasing model locally behind one OpenAI-compatible endpoint.
+
+vLLM serves one model per process, so ``serve`` starts one backend per model and runs a small HTTP proxy that
+routes embedding requests to the embedding backend and everything else to the paraphrasing backend.
+"""
+
 import http.client
 import json
 import signal
@@ -24,22 +30,31 @@ from urllib.request import urlopen
 
 import click
 
+BACKEND_HOST = '127.0.0.1'
+# Generation requests can take long, so give backends ample time to respond.
+BACKEND_TIMEOUT_SECONDS = 3600
+MODEL_LIST_TIMEOUT_SECONDS = 10
+HEALTH_CHECK_TIMEOUT_SECONDS = 2
+STOP_TIMEOUT_SECONDS = 10
+STREAM_CHUNK_BYTES = 65536
+# Hop-by-hop headers apply to a single connection and must not be forwarded.
+REQUEST_HEADERS_NOT_FORWARDED = {'host', 'connection', 'transfer-encoding'}
+RESPONSE_HEADERS_NOT_FORWARDED = {'connection', 'transfer-encoding', 'content-length'}
+
 
 class ProxyHandler(BaseHTTPRequestHandler):
+    """Route API requests to the embedding or paraphrasing backend."""
+
     protocol_version = 'HTTP/1.1'
 
     def do_GET(self):
-        """Forward an incoming GET request."""
+        """Forward an incoming GET request, answering model listings from both backends."""
 
         if self.path.split('?', 1)[0] != '/v1/models':
             self.forward()
             return
         try:
-            models = []
-            for port in (self.server.embedding_port, self.server.paraphrase_port):
-                with urlopen(f'http://127.0.0.1:{port}/v1/models', timeout=10) as response:
-                    models.extend(json.load(response)['data'])
-            body = json.dumps({'object': 'list', 'data': models}).encode()
+            body = json.dumps({'object': 'list', 'data': self.list_models()}).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(body)))
@@ -49,36 +64,50 @@ class ProxyHandler(BaseHTTPRequestHandler):
             click.echo(f'Could not list backend models: {exc}', err=True)
             self.send_error(502, 'Backend unavailable')
 
-    def forward(self):
-        """Forward a request to the selected backend."""
+    def list_models(self) -> list[dict]:
+        """Collect the models served by both backends."""
+
+        models = []
+        for port in (self.server.embedding_port, self.server.paraphrase_port):
+            with urlopen(f'http://{BACKEND_HOST}:{port}/v1/models', timeout=MODEL_LIST_TIMEOUT_SECONDS) as response:
+                models.extend(json.load(response)['data'])
+        return models
+
+    def backend_port(self) -> int:
+        """Select the backend for the requested path."""
 
         path = self.path.split('?', 1)[0]
         if path == '/v1/embeddings':
-            port = self.server.embedding_port
-        else:
-            port = self.server.paraphrase_port
+            return self.server.embedding_port
+        return self.server.paraphrase_port
+
+    def forward(self):
+        """Forward a request to the selected backend and stream its response back."""
 
         length = int(self.headers.get('Content-Length', '0'))
         body = self.rfile.read(length) if length else None
         headers = {key: value for key, value in self.headers.items()
-                   if key.lower() not in {'host', 'connection', 'transfer-encoding'}}
-        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=3600)
+                   if key.lower() not in REQUEST_HEADERS_NOT_FORWARDED}
+        connection = http.client.HTTPConnection(BACKEND_HOST, self.backend_port(), timeout=BACKEND_TIMEOUT_SECONDS)
         headers_sent = False
         try:
             connection.request(self.command, self.path, body=body, headers=headers)
             response = connection.getresponse()
             self.send_response(response.status, response.reason)
             for key, value in response.getheaders():
-                if key.lower() not in {'connection', 'transfer-encoding', 'content-length'}:
+                if key.lower() not in RESPONSE_HEADERS_NOT_FORWARDED:
                     self.send_header(key, value)
+            # The body is relayed as it arrives (e.g. streamed tokens) without a known length, so its end is
+            # signalled by closing the connection.
             self.send_header('Connection', 'close')
             self.end_headers()
             headers_sent = True
             self.close_connection = True
-            while chunk := response.read1(65536):
+            while chunk := response.read1(STREAM_CHUNK_BYTES):
                 self.wfile.write(chunk)
                 self.wfile.flush()
         except OSError as exc:
+            # Once headers are out, an error response can no longer be sent; closing the connection is all we can do.
             if not headers_sent:
                 self.send_error(502, 'Backend unavailable')
             self.close_connection = True
@@ -91,6 +120,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
 
 class ProxyServer(ThreadingHTTPServer):
+    """Threaded proxy server that knows the ports of both backends."""
+
     daemon_threads = True
 
     def __init__(self, address, embedding_port, paraphrase_port):
@@ -108,14 +139,17 @@ def stop_process(process):
         return
     process.terminate()
     try:
-        process.wait(timeout=10)
+        process.wait(timeout=STOP_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
 
 
 def wait_for_servers(servers, timeout):
-    """Wait until both inference backends are ready."""
+    """Wait until the given inference backends are ready.
+
+    ``servers`` maps backend names to ``(process, port)``. Fails if a backend exits or the timeout passes.
+    """
 
     deadline = time.monotonic() + timeout
     pending = dict(servers)
@@ -124,41 +158,26 @@ def wait_for_servers(servers, timeout):
             if process.poll() is not None:
                 raise click.ClickException(f'{name} server exited with status {process.returncode}.')
             try:
-                with urlopen(f'http://127.0.0.1:{port}/health', timeout=2) as response:
+                with urlopen(f'http://{BACKEND_HOST}:{port}/health', timeout=HEALTH_CHECK_TIMEOUT_SECONDS) as response:
                     if response.status == 200:
                         del pending[name]
                         click.echo(f'{name} server ready.', err=True)
             except (OSError, URLError):
-                pass
+                pass  # Not accepting connections yet.
         if pending and time.monotonic() >= deadline:
             raise click.ClickException(f'Timed out waiting for {", ".join(pending)} server(s).')
         if pending:
             time.sleep(1)
 
 
-@click.command(context_settings={'help_option_names': ['-h', '--help']})
-@click.option('--embedding-model', required=True, help='Hugging Face embedding model or local path.')
-@click.option('--paraphrase-model', required=True, help='Hugging Face generative model or local path.')
-@click.option('--host', default='127.0.0.1', show_default=True, help='Address for the shared endpoint.')
-@click.option('--port', type=click.IntRange(1, 65535), default=8000, show_default=True)
-@click.option('--embedding-port', type=click.IntRange(1, 65535), default=8001, show_default=True)
-@click.option('--paraphrase-port', type=click.IntRange(1, 65535), default=8002, show_default=True)
-@click.option('--embedding-gpu-memory-utilization', type=click.FloatRange(min=0, max=1, min_open=True),
-              default=0.4, show_default=True)
-@click.option('--paraphrase-gpu-memory-utilization', type=click.FloatRange(min=0, max=1, min_open=True),
-              default=0.4, show_default=True)
-@click.option('--embedding-arg', multiple=True,
-              help='Additional vLLM argument for the embedding server. Repeat as needed.')
-@click.option('--paraphrase-arg', multiple=True,
-              help='Additional vLLM argument for the paraphrase server. Repeat as needed.')
-@click.option('--startup-timeout', type=click.IntRange(min=1), default=900, show_default=True)
-def main(embedding_model, paraphrase_model, host, port, embedding_port, paraphrase_port,
-         embedding_gpu_memory_utilization, paraphrase_gpu_memory_utilization,
-         embedding_arg, paraphrase_arg, startup_timeout):
-    """Serve an embedding model and a paraphrase model through one endpoint."""
+def serve(*, embedding_model: str, paraphrase_model: str, host: str, port: int, embedding_port: int,
+          paraphrase_port: int, embedding_gpu_memory_utilization: float, paraphrase_gpu_memory_utilization: float,
+          embedding_arg: tuple[str, ...], paraphrase_arg: tuple[str, ...], startup_timeout: int) -> None:
+    """Start one vLLM server per model and expose both through a single proxy endpoint.
 
-    if len({port, embedding_port, paraphrase_port}) != 3:
-        raise click.UsageError('The endpoint and backend ports must be distinct.')
+    Runs until interrupted or until a backend exits, and stops both backends on exit.
+    """
+
     commands = {
         'Embedding': (embedding_model, embedding_port, embedding_gpu_memory_utilization, embedding_arg),
         'Paraphrase': (paraphrase_model, paraphrase_port, paraphrase_gpu_memory_utilization, paraphrase_arg),
@@ -168,6 +187,7 @@ def main(embedding_model, paraphrase_model, host, port, embedding_port, paraphra
     def terminate(_signum, _frame):
         """Stop the inference server processes."""
 
+        # Handle SIGTERM like Ctrl+C, so that the exit stack below stops the backends.
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, terminate)
@@ -177,15 +197,18 @@ def main(embedding_model, paraphrase_model, host, port, embedding_port, paraphra
             stack.callback(proxy.server_close)
             servers = {}
             for name, (model, backend_port, memory, extra) in commands.items():
-                cmd = ['vllm', 'serve', model, '--host', '127.0.0.1', '--port', str(backend_port),
+                cmd = ['vllm', 'serve', model, '--host', BACKEND_HOST, '--port', str(backend_port),
                        '--gpu-memory-utilization', str(memory), *extra]
                 click.echo(f'Starting {name.lower()} model {model}.', err=True)
                 process = subprocess.Popen(cmd)
                 stack.callback(stop_process, process)
                 servers[name] = (process, backend_port)
+                # Start backends one at a time, so that each sizes its GPU memory share after the previous one
+                # has claimed its own.
                 wait_for_servers({name: (process, backend_port)}, startup_timeout)
             click.echo(f'OpenAI-compatible endpoint: http://{host}:{port}/v1', err=True)
             click.echo('Use immediate requests with the watermark CLI.', err=True)
+            # Handle requests with a short timeout, so that a backend that exits is noticed promptly.
             while all(process.poll() is None for process, _ in servers.values()):
                 proxy.timeout = 1
                 proxy.handle_request()
@@ -200,6 +223,3 @@ def main(embedding_model, paraphrase_model, host, port, embedding_port, paraphra
     finally:
         signal.signal(signal.SIGTERM, previous_sigterm)
 
-
-if __name__ == '__main__':
-    main()
