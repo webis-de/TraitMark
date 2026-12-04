@@ -64,8 +64,8 @@ while IFS= read -r -d '' source; do
         *contrastive-lsh*) run_detection "$source" "$report" --scoring contrastive --seeding lsh ;;
         *ordinary-lsh*) run_detection "$source" "$report" --scoring ordinary --seeding lsh ;;
         *contrastive-positional*)
-            run_detection "$source" "$report" --scoring contrastive --seeding positional
-            run_detection "$source" "${source%.jsonl}-aligned.csv" --scoring contrastive --seeding positional --align
+            run_detection "$source" "$report" --scoring contrastive --seeding positional --pairing overlapping
+            run_detection "$source" "${source%.jsonl}-aligned.csv" --scoring contrastive --seeding positional --pairing overlapping --align
             ;;
         *ordinary-positional*)
             run_detection "$source" "$report" --scoring ordinary --seeding positional

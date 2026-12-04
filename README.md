@@ -144,10 +144,10 @@ uv run posthoc-watermarking summarize-detection reports.csv
 ```
 
 Use `--align` with `detect` or `detect-many` to recover positional watermarks after sentence insertions or
-deletions. The search defaults to eight total edits, a maximum offset of five sentences, and 999 random comparison keys.
+deletions. The search defaults to five total edits, a maximum offset of five sentences, and 999 random comparison keys.
 Use `--alignment-edits 6 --alignment-drift 2` to allow six edits while keeping the alignment within two sentences
-of the original key positions. The reported p-value combines
-a fixed path and an edit search, with 80% of the significance budget assigned to the fixed path. Use the same seed,
+of the original key positions. The reported p-value calibrates the best edit-search score against the same search
+over random keys. Use the same seed,
 method, and pairing as when embedding.
 
 Directories are searched recursively for `.txt` files, preserving relative paths in the output directory. JSONL

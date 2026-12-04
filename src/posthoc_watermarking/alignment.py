@@ -24,11 +24,9 @@ from numba import config, get_num_threads, set_num_threads
 
 from .detection import detection_statistics, random_key_p_value
 from .numba_kernels import band_scores, comparison_hits, parallel_comparison_hits, warm_alignment
-from .scoring import contrast_null_variance, difference, grouped_scores, random_key_vector, score_vectors
+from .scoring import contrast_null_variance, difference, grouped_scores, random_key_vector
 
-FIXED_PATH_WEIGHT = .05
-EDIT_SEARCH_WEIGHT = .95
-DEFAULT_ALIGNMENT_EDITS = 8
+DEFAULT_ALIGNMENT_EDITS = 5
 DEFAULT_ALIGNMENT_DRIFT = 5
 
 
@@ -97,7 +95,7 @@ def trace_alignment(key, vectors, present, edits, drift, gap_cost, contrastive, 
     rng = random.Random(key)
     key_vectors = [random_key_vector(rng, dimensions) for _ in range(length + drift)]
     band = np.empty((length, 2 * drift + 1))
-    fixed_score = band_scores(vectors, present, np.asarray(key_vectors), band, drift, contrastive, overlapping)
+    band_scores(vectors, present, np.asarray(key_vectors), band, drift, contrastive, overlapping)
 
     # Reconstruct the observed path with native floats so the report and its
     # rejection decision use JSON-serializable scalar types.
@@ -109,11 +107,10 @@ def trace_alignment(key, vectors, present, edits, drift, gap_cost, contrastive, 
     # real key, so the empirical rank accounts for selecting the best path.
     result = best_path(scores, length, edits, gap_cost, 1, drift=drift, trace=True)
     if not one_sided:
-        fixed_score = abs(fixed_score)
         negative = best_path(scores, length, edits, gap_cost, -1, drift=drift, trace=True)
         if negative[0] > result[0]:
             result = negative
-    return *result, key_vectors, fixed_score
+    return *result, key_vectors
 
 
 def scoring_workers(n_jobs, task_count, *, alignment=False):
@@ -130,7 +127,7 @@ def scoring_workers(n_jobs, task_count, *, alignment=False):
 
 
 def calibrate_alignment(vectors, present, edits, drift, gap_cost, contrastive, overlapping, one_sided,
-                        score, fixed_score, resamples, n_jobs):
+                        score, resamples, n_jobs):
     """Generate and score comparison keys in bounded groups."""
 
     length, dimensions = vectors.shape
@@ -139,7 +136,7 @@ def calibrate_alignment(vectors, present, edits, drift, gap_cost, contrastive, o
     block_size = max(1, (1 << 20) // math.prod(key_shape))
     workers = min(n_jobs, resamples, block_size, config.NUMBA_NUM_THREADS)
     rng = np.random.default_rng()
-    fixed_hits = search_hits = 0
+    search_hits = 0
     previous_threads = None
     if workers > 1:
         previous_threads = get_num_threads()
@@ -151,17 +148,16 @@ def calibrate_alignment(vectors, present, edits, drift, gap_cost, contrastive, o
             # as the seeded generator used to produce observed key vectors.
             keys = rng.standard_normal((count, *key_shape))
             args = (vectors, present, keys, edits, drift, gap_cost, contrastive, overlapping, one_sided,
-                    score, fixed_score)
+                    score)
             if workers > 1 and count > 1:
-                fixed, search = parallel_comparison_hits(*args, min(workers, count))
+                search = parallel_comparison_hits(*args, min(workers, count))
             else:
-                fixed, search = comparison_hits(*args)
-            fixed_hits += fixed
+                search = comparison_hits(*args)
             search_hits += search
     finally:
         if previous_threads is not None:
             set_num_threads(previous_threads)
-    return fixed_hits, search_hits
+    return search_hits
 
 
 def detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided, edits, resamples, *,
@@ -191,7 +187,7 @@ def detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided
         if vector is not None:
             dense[i] = vector
             present[i] = True
-    score, (matches, gaps), key_vectors, fixed_score = trace_alignment(
+    score, (matches, gaps), key_vectors = trace_alignment(
         seed, dense, present, edits, drift, gap_cost, contrastive, overlapping, one_sided,
     )
     # Rebuild the chosen path for grouped_scores. Insert separators wherever a
@@ -212,31 +208,14 @@ def detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided
     observations, null_sd = grouped_scores(aligned, aligned_key_vectors, anchors, scoring, dimensions)
 
     statistics = detection_statistics(observations, null_sd, scoring, seed, alpha, one_sided=one_sided)
-    if scoring == 'contrastive' and not overlapping:
-        paired_length = length - length % 2
-        fixed_observations, fixed_sd = score_vectors(vectors[:paired_length], key_vectors[:paired_length],
-                                                     scoring, dimensions)
-    else:
-        fixed_observations, fixed_sd = grouped_scores(vectors, key_vectors[:length], range(length), scoring, dimensions)
-    fixed_statistics = detection_statistics(fixed_observations, fixed_sd, scoring, seed, alpha, one_sided=one_sided)
     search_estimable = statistics['z_score'] is not None
-    fixed_estimable = fixed_statistics['z_score'] is not None
-    if not search_estimable and fixed_estimable:
-        statistics = fixed_statistics
-
-    fixed_p = search_p = None
-    if search_estimable or fixed_estimable:
-        fixed_hits, search_hits = calibrate_alignment(
+    if search_estimable:
+        search_hits = calibrate_alignment(
             dense, present, edits, drift, gap_cost, contrastive, overlapping, one_sided,
-            score, fixed_score, resamples, n_jobs,
+            score, resamples, n_jobs,
         )
-        fixed_p = random_key_p_value(fixed_hits, resamples) if fixed_estimable else None
-        search_p = random_key_p_value(search_hits, resamples) if search_estimable else None
-        # Weighted Bonferroni keeps the combined false-positive rate at alpha.
-        p_value = min(1., (fixed_p or 1.) / FIXED_PATH_WEIGHT, (search_p or 1.) / EDIT_SEARCH_WEIGHT)
+        p_value = random_key_p_value(search_hits, resamples)
         statistics.update(p_value=p_value, rejected=p_value <= alpha)
     statistics.update(alignment_score=score, alignment_gaps=gaps, alignment_gap_cost=gap_cost,
-                      alignment_resamples=resamples,
-                      alignment_fixed_p_value=fixed_p, alignment_search_p_value=search_p,
-                      alignment_fixed_z_score=fixed_statistics['z_score'])
+                      alignment_resamples=resamples)
     return statistics

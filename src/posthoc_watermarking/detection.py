@@ -120,17 +120,10 @@ def render_detection(statistics: dict) -> str:
         ])
         if 'alignment_gap_cost' in statistics:
             lines.append(f'Gap cost = {statistics["alignment_gap_cost"]:.6g}')
-        for field, label in (('alignment_fixed_p_value', 'Fixed path'), ('alignment_search_p_value', 'Edit search')):
-            if (p_value := statistics.get(field)) is not None:
-                lines.append(f'{label} p-value before weighting = {p_value:.6g}')
-        if (z_score := statistics.get('alignment_fixed_z_score')) is not None:
-            lines.append(f'Fixed path z-score = {z_score:+.6f}')
     if statistics['p_value'] is not None:
         calibration = 'random-key calibration' if aligned or statistics.get('fourier_resamples') else 'normal approximation'
         if statistics['scoring'] == 'semfield':
             calibration = 'Gaussian random-key null'
-        if 'alignment_fixed_p_value' in statistics:
-            calibration = 'weighted random-key calibration'
         z_label = 'Z-score of selected alignment' if aligned else 'Z-score'
         if statistics.get('fourier_resamples'):
             if statistics.get('fourier_mc_method') == 'sign':
