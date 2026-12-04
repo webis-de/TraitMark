@@ -8,6 +8,21 @@ from tests import temporary_working_directory
 
 
 class AttackTests(unittest.TestCase):
+    def test_remove_first_sentence_single_and_many(self):
+        import json
+        from pathlib import Path
+
+        with temporary_working_directory():
+            Path('input.txt').write_text('First sentence. Second sentence. Third sentence.')
+            result = CliRunner().invoke(main, ['attack', 'remove-first-sentence', 'input.txt', 'output.txt'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(Path('output.txt').read_text().strip(), 'Second sentence. Third sentence.')
+
+            Path('input.jsonl').write_text(json.dumps({'id': 'a', 'text': 'Only sentence.', 'extra': 1}) + '\n')
+            result = CliRunner().invoke(main, ['attack-many', 'remove-first-sentence', 'input.jsonl', 'output.jsonl'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(json.loads(Path('output.jsonl').read_text()), {'id': 'a', 'text': '', 'extra': 1})
+
     def test_synonym_rate_targets_category_and_caps_at_usable_synonyms(self):
         import re
         from types import SimpleNamespace

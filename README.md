@@ -144,7 +144,7 @@ uv run posthoc-watermarking summarize-detection reports.csv
 ```
 
 Use `--align` with `detect` or `detect-many` to recover positional watermarks after sentence insertions or
-deletions. The search defaults to two total edits, a maximum offset of two sentences, and 999 random comparison keys.
+deletions. The search defaults to eight total edits, a maximum offset of five sentences, and 999 random comparison keys.
 Use `--alignment-edits 6 --alignment-drift 2` to allow six edits while keeping the alignment within two sentences
 of the original key positions. The reported p-value combines
 a fixed path and an edit search, with 80% of the significance budget assigned to the fixed path. Use the same seed,

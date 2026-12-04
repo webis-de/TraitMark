@@ -33,7 +33,7 @@ from tempfile import TemporaryDirectory
 import click
 from tqdm import tqdm
 
-from .alignment import DEFAULT_ALIGNMENT_DRIFT, scoring_workers
+from .alignment import DEFAULT_ALIGNMENT_DRIFT, DEFAULT_ALIGNMENT_EDITS, scoring_workers
 from .detection import PreparedDetection, complete_detection_statistics, render_detection
 
 type DocumentId = str | int
@@ -275,7 +275,7 @@ def checkpoint_signature(operation, source, output, options, documents):
             'weighted-fixed-and-search-contrast-gap-v2'
             if settings.get('scoring') == 'contrastive'
             else 'weighted-fixed-and-search-v1')
-        if drift < settings.get('alignment_edits', 2):
+        if drift < settings.get('alignment_edits', DEFAULT_ALIGNMENT_EDITS):
             settings['alignment_drift'] = drift
     else:
         for key in ('align', 'alignment_edits', 'alignment_resamples'):
