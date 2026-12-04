@@ -29,7 +29,7 @@ def warm_alignment():
     scores = np.empty((1, 3))
     present = np.ones(1, dtype=np.bool_)
     band_scores(vectors, present, np.ones((2, 1)), scores, 1, False, False)
-    comparison_hits(vectors, present, np.ones((1, 2, 1)), 1, 1, 1., False, False, False, 0., 0.)
+    comparison_hits(vectors, present, np.ones((1, 2, 1)), 1, 1, 1., False, False, False, 0.)
 
 
 @njit(cache=True, nogil=True)
@@ -192,12 +192,10 @@ def band_scores(vectors, present, key_vectors, scores, drift, contrastive, overl
     :param contrastive: Score adjacent differences of key vectors.
     :param overlapping: Include every adjacent pair when contrastive is true.
 
-    :return: Sum of scores at zero offset.
     """
 
     length, dimensions = vectors.shape
     scores.fill(0.)
-    fixed = 0.
     for i in range(length):
         if not present[i]:
             continue
@@ -211,9 +209,6 @@ def band_scores(vectors, present, key_vectors, scores, drift, contrastive, overl
                     component = component - key_vectors[j - 1, d]
                 score += vectors[i, d] * component
             scores[i, j - i + drift] = score
-            if j == i:
-                fixed += score
-    return fixed
 
 
 @njit(cache=True, nogil=True)
@@ -260,8 +255,7 @@ def best_band_score(scores, work, edits, drift, gap_cost, sign, contrastive):
 
 
 @njit(cache=True, nogil=True)
-def comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive, overlapping, one_sided, observed,
-                    fixed_observed):
+def comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive, overlapping, one_sided, observed):
     """Normalize and score a block of independent Gaussian comparison keys.
 
     :param vectors: Observed vectors, shape (length, dimensions).
@@ -275,15 +269,12 @@ def comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive,
     :param overlapping: Include every adjacent pair when contrastive is true.
     :param one_sided: Search only the positive score direction.
     :param observed: Real key's best penalized alignment score.
-    :param fixed_observed: Real key's fixed-path score, absolute if two-sided.
-
-    :return: Counts of comparison keys whose fixed-path and searched scores,
-             respectively, are at least as large as the observed scores.
+    :return: Count of searched scores at least as large as the observed score.
     """
 
     band = np.empty((len(vectors), 2 * drift + 1))
     work = np.empty((2, edits + 1, 2 * drift + 1, 2))
-    fixed_hits = search_hits = 0
+    search_hits = 0
     for key in keys:
         for key_vector in key:
             squared_norm = 0.
@@ -292,19 +283,17 @@ def comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive,
             norm = math.sqrt(squared_norm)
             for d in range(len(key_vector)):
                 key_vector[d] /= norm
-        fixed = band_scores(vectors, present, key, band, drift, contrastive, overlapping)
+        band_scores(vectors, present, key, band, drift, contrastive, overlapping)
         score = best_band_score(band, work, edits, drift, gap_cost, 1, contrastive)
         if not one_sided:
-            fixed = abs(fixed)
             score = max(score, best_band_score(band, work, edits, drift, gap_cost, -1, contrastive))
-        fixed_hits += fixed >= fixed_observed
         search_hits += score >= observed
-    return fixed_hits, search_hits
+    return search_hits
 
 
 @njit(cache=True, nogil=True, parallel=True)
 def parallel_comparison_hits(vectors, present, keys, edits, drift, gap_cost, contrastive, overlapping, one_sided,
-                             observed, fixed_observed, workers):
+                             observed, workers):
     """Score disjoint blocks of keys with independent scratch space.
 
     :param vectors: Observed vectors, shape (length, dimensions).
@@ -318,22 +307,18 @@ def parallel_comparison_hits(vectors, present, keys, edits, drift, gap_cost, con
     :param overlapping: Include every adjacent pair when contrastive is true.
     :param one_sided: Search only the positive score direction.
     :param observed: Real key's best penalized alignment score.
-    :param fixed_observed: Real key's fixed-path score, absolute if two-sided.
     :param workers: Number of disjoint blocks to distribute across Numba threads.
 
-    :return: Counts of comparison keys whose fixed-path and searched scores, respectively,
-             are at least as large as the observed scores.
+    :return: Count of searched scores at least as large as the observed score.
     """
 
-    fixed_hits = search_hits = 0
+    search_hits = 0
     for worker in prange(workers):
         start = worker * len(keys) // workers
         end = (worker + 1) * len(keys) // workers
-        fixed, search = comparison_hits(vectors, present, keys[start:end], edits, drift, gap_cost, contrastive,
-                                        overlapping, one_sided, observed, fixed_observed)
-        fixed_hits += fixed
-        search_hits += search
-    return fixed_hits, search_hits
+        search_hits += comparison_hits(vectors, present, keys[start:end], edits, drift, gap_cost, contrastive,
+                                       overlapping, one_sided, observed)
+    return search_hits
 
 
 @njit(inline='always')

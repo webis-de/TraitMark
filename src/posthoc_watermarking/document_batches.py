@@ -271,10 +271,7 @@ def checkpoint_signature(operation, source, output, options, documents):
         settings.pop('fourier_mc_method')
     drift = settings.pop('alignment_drift', DEFAULT_ALIGNMENT_DRIFT)
     if settings.get('align'):
-        settings['alignment_calibration'] = (
-            'weighted-fixed-and-search-contrast-gap-v2'
-            if settings.get('scoring') == 'contrastive'
-            else 'weighted-fixed-and-search-v1')
+        settings['alignment_calibration'] = 'edit-search-random-key-v1'
         if drift < settings.get('alignment_edits', DEFAULT_ALIGNMENT_EDITS):
             settings['alignment_drift'] = drift
     else:
