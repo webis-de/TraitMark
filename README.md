@@ -99,6 +99,16 @@ Each function takes the options of its command as keyword arguments, with the sa
 `candidates`, `beams` or `align`). The API functions are quiet by default. Pass `verbose=True` to see reports, summaries
 and progress bars.
 
+Every function also has an asynchronous variant ending in `_async`:
+
+```python
+detection = await posthoc_watermarking.detect_async(text, config, api=api, batch=True)
+```
+
+Pass `batch=True` to use the OpenAI Batch API. If a batch run is interrupted, calling the function again with the same
+arguments reconnects to the submitted batches. Cancelling an asynchronous batch run stops it at its next status check.
+The batches keep running on the server, and the next call with the same arguments picks them up.
+
 ## Processing collections
 
 `embed-many` and `detect-many` take a directory of `.txt` files or a JSONL file with one document per line:

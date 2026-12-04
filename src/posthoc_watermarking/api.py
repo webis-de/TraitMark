@@ -12,19 +12,61 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Python API, mirroring the ``embed``, ``detect``, ``embed-many``, ``detect-many`` and
-``fit-embedding-transform`` commands.
+"""Embed watermarks into texts and detect them.
 
-Every function runs the same code path as its command: arguments are checked
-exactly like command-line options, and collection runs keep the same resumable
-checkpoints. The functions never prompt; they raise instead.
+Watermark a text and test it later::
 
-This module is imported by the package itself, so like the CLI it must not import
-anything heavy at module level.
+    import posthoc_watermarking
+
+    result = posthoc_watermarking.embed(text)
+    print(result.text)
+
+    detection = posthoc_watermarking.detect(result.text)
+    if detection['rejected']:
+        print(f'Watermark detected (p = {detection["p_value"]:.3g})')
+
+Settings
+    :class:`WatermarkConfig` holds the watermark settings, such as the secret ``seed``, the
+    scoring method and the embedding model. Detection only works with the same settings
+    as embedding, so create the configuration once and pass it to both.
+    :class:`ApiConfig` holds the connection settings: the API key (``OPENAI_API_KEY`` by
+    default) and, for local or other OpenAI-compatible servers, the endpoint.
+
+Collections
+    :func:`embed_many` and :func:`detect_many` process a directory of ``.txt`` files or a
+    JSONL file with one ``{"id": ..., "text": ...}`` record per line. They write their
+    results as they go and return the statistics of every document. An interrupted run
+    resumes where it stopped when called again with the same arguments.
+
+Batch API
+    Pass ``batch=True`` to send requests through the OpenAI Batch API, which is cheaper
+    but can take hours. Interrupted batch runs reconnect to their submitted batches when
+    called again with the same arguments.
+
+Asynchronous use
+    Every function has an ``*_async`` variant, e.g. :func:`embed_async`, that can be
+    awaited without blocking the event loop. Cancelling one stops a batch run at its
+    next status check.
+
+Errors
+    Invalid settings raise ``ValueError``, failed runs (for example API errors) raise
+    :class:`WatermarkError`, and collection runs raise ``FileExistsError`` instead of
+    replacing existing outputs, unless called with ``overwrite=True``. Nothing is printed
+    unless a function is called with ``verbose=True``.
 """
 
+# Implementation note: every function runs the code path of the corresponding command in
+# cli.py, with its arguments checked like command-line options. The package imports this
+# module, so it must not import anything heavy at module level.
+
+import functools
+import hashlib
+import json
 import os
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import shutil
+import sys
+import threading
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,8 +78,22 @@ from .defaults import DEFAULT_ALIGNMENT_DRIFT, DEFAULT_ALIGNMENT_EDITS, DEFAULT_
 type PathLike = str | os.PathLike[str]
 type DocumentId = str | int
 
-__all__ = ['ApiConfig', 'Embedding', 'WatermarkConfig', 'WatermarkError', 'detect', 'detect_many', 'embed',
-           'embed_many', 'fit_embedding_transform']
+__all__ = [
+    'ApiConfig',
+    'Embedding',
+    'WatermarkConfig',
+    'WatermarkError',
+    'detect',
+    'detect_async',
+    'detect_many',
+    'detect_many_async',
+    'embed',
+    'embed_async',
+    'embed_many',
+    'embed_many_async',
+    'fit_embedding_transform',
+    'fit_embedding_transform_async'
+]
 
 
 class WatermarkError(Exception):
@@ -116,7 +172,10 @@ class ApiConfig:
             raise ValueError('Pass either api_key_embed or api_key_embed_file, not both.')
 
     def key(self, embedding: bool = False):
-        """The key option: a key file, a directly given key, or ``None``."""
+        """The key option: a key file, a directly given key, or ``None``.
+
+        :param embedding: Return the key for embedding requests instead of the main key.
+        """
 
         from .provider import ApiKey
 
@@ -148,19 +207,78 @@ class Embedding:
 
 
 # --------------------------------------------------------------------------------------------------
-# Running commands
+# Quiet output
 # --------------------------------------------------------------------------------------------------
+
+class ThreadFilteredStream:
+    """Stand-in for ``sys.stdout``/``sys.stderr`` that drops the output of quiet API calls.
+
+    Redirecting the streams globally would also silence (and race with) calls running
+    concurrently in other threads, as asynchronous calls do. Instead, each call registers
+    its thread as quiet or verbose.
+    """
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, text: str) -> int:
+        if not output_muted():
+            return self.stream.write(text)
+        # Reject bytes like a text stream would: click probes streams with a bytes write.
+        if not isinstance(text, str):
+            raise TypeError(f'write() argument must be str, not {type(text).__name__}')
+        return len(text)
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+output_lock = threading.Lock()
+quiet_threads: dict[int, int] = {}
+verbose_threads: dict[int, int] = {}
+
+
+def output_muted() -> bool:
+    """Whether output written by the current thread should be dropped."""
+
+    thread = threading.get_ident()
+    if thread in quiet_threads:
+        return True
+    if thread in verbose_threads or threading.current_thread() is threading.main_thread():
+        return False
+    # Helper threads started by a run cannot be traced back to it, so they are only
+    # silenced while every active run is quiet.
+    return bool(quiet_threads) and not verbose_threads
+
 
 @contextmanager
 def output_shown(verbose: bool):
-    """Hide reports and progress bars unless ``verbose`` is set."""
+    """Hide reports and progress bars of the current thread unless ``verbose`` is set."""
 
-    if verbose:
+    thread = threading.get_ident()
+    registry = verbose_threads if verbose else quiet_threads
+    with output_lock:
+        registry[thread] = registry.get(thread, 0) + 1
+        for name in ('stdout', 'stderr'):
+            if not isinstance(getattr(sys, name), ThreadFilteredStream):
+                setattr(sys, name, ThreadFilteredStream(getattr(sys, name)))
+    try:
         yield
-        return
-    with open(os.devnull, 'w') as devnull, redirect_stdout(devnull), redirect_stderr(devnull):
-        yield
+    finally:
+        with output_lock:
+            registry[thread] -= 1
+            if not registry[thread]:
+                del registry[thread]
+            if not quiet_threads and not verbose_threads:
+                for name in ('stdout', 'stderr'):
+                    stream = getattr(sys, name)
+                    if isinstance(stream, ThreadFilteredStream):
+                        setattr(sys, name, stream.stream)
 
+
+# --------------------------------------------------------------------------------------------------
+# Running commands
+# --------------------------------------------------------------------------------------------------
 
 def run_command(command: click.Command, values: dict, verbose: bool):
     """Run a CLI command with Python values instead of command-line arguments.
@@ -208,6 +326,62 @@ def watermark_options(config: WatermarkConfig, api: ApiConfig) -> dict:
     return {**asdict(config), **api.options()}
 
 
+# Options that do not change the result and must not be part of a checkpoint's name (the keys are secret).
+EXECUTION_OPTIONS = frozenset({'api_key_file', 'api_key_embed_file', 'n_jobs', 'embedding_batch_size', 'no_cache'})
+
+
+def default_checkpoint_dir() -> Path:
+    """Where single-text Batch API runs keep their checkpoints by default."""
+
+    cache = os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache'
+    return Path(cache) / 'posthoc-watermarking' / 'batches'
+
+
+def batch_directory(command: click.Command, text: str, values: dict, checkpoint_dir: PathLike | None) -> Path:
+    """Choose a stable checkpoint directory for a single-text Batch API run.
+
+    The directory is named after the text and settings, so calling the function again
+    after an interruption finds the checkpoint and reconnects to the submitted batches.
+    """
+
+    identity = {'command': command.name, 'text': text,
+                **{key: value for key, value in values.items() if key not in EXECUTION_OPTIONS}}
+    digest = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()[:32]
+    directory = Path(checkpoint_dir) if checkpoint_dir is not None else default_checkpoint_dir()
+    return directory / f'{command.name}-{digest}'
+
+
+def run_on_text(command: click.Command, text: str, values: dict, *, batch: bool, checkpoint_dir: PathLike | None,
+                verbose: bool):
+    """Run ``embed`` or ``detect`` on a text through temporary files.
+
+    Batch runs use a stable directory instead (see :func:`batch_directory`), which is
+    only removed once the run has completed.
+    """
+
+    def run(directory: Path):
+        input_file, output_file = directory / 'input.txt', directory / 'output.txt'
+        input_file.write_text(text, newline='')
+        # Detection writes a report only in batch mode, where the checkpoint is named after the output.
+        output = output_file if command.name == 'embed' or batch else None
+        statistics = run_command(command, {**values, 'input_file': input_file, 'output_file': output,
+                                           'batch': batch}, verbose)
+        if command.name != 'embed':
+            return statistics
+        with output_file.open(newline='') as stream:
+            return Embedding(stream.read(), statistics)
+
+    if not batch:
+        with TemporaryDirectory(prefix=f'watermark-{command.name}-') as directory:
+            return run(Path(directory))
+
+    directory = batch_directory(command, text, values, checkpoint_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    result = run(directory)
+    shutil.rmtree(directory, ignore_errors=True)
+    return result
+
+
 def check_collection_output(operation: str, source: PathLike, output: PathLike | None, *, batch: bool,
                             report: bool, overwrite: bool) -> None:
     """Refuse to replace existing outputs unless asked to, while still allowing resumes."""
@@ -235,7 +409,8 @@ def check_collection_output(operation: str, source: PathLike, output: PathLike |
 
 def embed(text: str, config: WatermarkConfig = WatermarkConfig(), *, api: ApiConfig = ApiConfig(),
           paraphrase_model: str = DEFAULT_MODEL, candidates: int = 10, max_candidate_sets: int = 1,
-          thinking_effort: str = 'low', beams: int = 16, n_jobs: int = 10, verbose: bool = False) -> Embedding:
+          thinking_effort: str = 'low', beams: int = 16, n_jobs: int = 10, batch: bool = False,
+          checkpoint_dir: PathLike | None = None, verbose: bool = False) -> Embedding:
     """Watermark a text.
 
     :param text: The text to watermark.
@@ -244,33 +419,33 @@ def embed(text: str, config: WatermarkConfig = WatermarkConfig(), *, api: ApiCon
     :param paraphrase_model: Paraphrase model with Structured Outputs support.
     :param candidates: Paraphrases requested per sentence.
     :param max_candidate_sets: Maximum candidate sets per sentence, for sentences without a usable paraphrase.
+        Cannot be combined with ``batch``.
     :param thinking_effort: Reasoning effort of the paraphrase model
         (``'none'``, ``'minimal'``, ``'low'``, ``'medium'``, ``'high'`` or ``'xhigh'``).
     :param beams: Beam width of the candidate search; 1 selects greedily.
     :param n_jobs: Maximum simultaneous API requests.
+    :param batch: Use the OpenAI Batch API: cheaper, but slower. If the run is interrupted, calling the
+        function again with the same arguments reconnects to the submitted batches.
+    :param checkpoint_dir: Directory for the checkpoints of ``batch`` runs.
+        Defaults to ``~/.cache/posthoc-watermarking/batches``.
     :param verbose: Print the embedding report and progress bars.
     :return: The watermarked text and its statistics.
     """
 
     from . import cli
 
-    with TemporaryDirectory(prefix='watermark-embed-') as directory:
-        input_file, output_file = Path(directory) / 'input.txt', Path(directory) / 'output.txt'
-        input_file.write_text(text, newline='')
-        statistics = run_command(cli.embed, {
-            **watermark_options(config, api), 'input_file': input_file, 'output_file': output_file,
-            'paraphrase_model': paraphrase_model, 'candidates': candidates, 'max_candidate_sets': max_candidate_sets,
-            'thinking_effort': thinking_effort, 'beams': beams, 'n_jobs': n_jobs,
-        }, verbose)
-        with output_file.open(newline='') as stream:
-            return Embedding(stream.read(), statistics)
+    return run_on_text(cli.embed, text, {
+        **watermark_options(config, api), 'paraphrase_model': paraphrase_model, 'candidates': candidates,
+        'max_candidate_sets': max_candidate_sets, 'thinking_effort': thinking_effort, 'beams': beams,
+        'n_jobs': n_jobs,
+    }, batch=batch, checkpoint_dir=checkpoint_dir, verbose=verbose)
 
 
 def detect(text: str, config: WatermarkConfig = WatermarkConfig(), *, api: ApiConfig = ApiConfig(),
            align: bool = False, alignment_edits: int = DEFAULT_ALIGNMENT_EDITS,
            alignment_drift: int = DEFAULT_ALIGNMENT_DRIFT, alignment_resamples: int = 999,
            fourier_resamples: int = 1, fourier_mc_method: str = 'key', n_jobs: int | None = None,
-           verbose: bool = False) -> dict:
+           batch: bool = False, checkpoint_dir: PathLike | None = None, verbose: bool = False) -> dict:
     """Test a text for a watermark.
 
     :param text: The text to test.
@@ -283,6 +458,10 @@ def detect(text: str, config: WatermarkConfig = WatermarkConfig(), *, api: ApiCo
     :param fourier_resamples: Monte Carlo draws for the Fourier-seeding p-value; 1 uses the normal approximation.
     :param fourier_mc_method: ``'key'`` draws random keys, ``'sign'`` flips feature signs.
     :param n_jobs: Worker processes for scoring; defaults to the number of CPUs.
+    :param batch: Use the OpenAI Batch API: cheaper, but slower. If the run is interrupted, calling the
+        function again with the same arguments reconnects to the submitted batches.
+    :param checkpoint_dir: Directory for the checkpoints of ``batch`` runs.
+        Defaults to ``~/.cache/posthoc-watermarking/batches``.
     :param verbose: Print the detection report.
     :return: Detection statistics. The most important keys are ``rejected`` (watermark detected
         at ``alpha``, or ``None`` if not testable), ``p_value``, ``z_score``, ``mean_score`` and ``count``.
@@ -290,15 +469,12 @@ def detect(text: str, config: WatermarkConfig = WatermarkConfig(), *, api: ApiCo
 
     from . import cli
 
-    with TemporaryDirectory(prefix='watermark-detect-') as directory:
-        input_file = Path(directory) / 'input.txt'
-        input_file.write_text(text, newline='')
-        return run_command(cli.detect, {
-            **watermark_options(config, api), 'input_file': input_file, 'output_file': None, 'align': align,
-            'alignment_edits': alignment_edits, 'alignment_drift': alignment_drift,
-            'alignment_resamples': alignment_resamples, 'fourier_resamples': fourier_resamples,
-            'fourier_mc_method': fourier_mc_method, 'n_jobs': n_jobs or cli.CPU_COUNT,
-        }, verbose)
+    return run_on_text(cli.detect, text, {
+        **watermark_options(config, api), 'align': align, 'alignment_edits': alignment_edits,
+        'alignment_drift': alignment_drift, 'alignment_resamples': alignment_resamples,
+        'fourier_resamples': fourier_resamples, 'fourier_mc_method': fourier_mc_method,
+        'n_jobs': n_jobs or cli.CPU_COUNT,
+    }, batch=batch, checkpoint_dir=checkpoint_dir, verbose=verbose)
 
 
 def embed_many(source: PathLike, output: PathLike, config: WatermarkConfig = WatermarkConfig(), *,
@@ -313,16 +489,21 @@ def embed_many(source: PathLike, output: PathLike, config: WatermarkConfig = Wat
 
     :param source: Input directory or JSONL file.
     :param output: Output JSONL file or directory.
-    :param config: Watermark settings.
+    :param config: Watermark settings. Use the same settings for :func:`detect_many`.
     :param api: API connection settings.
-    :param batch: Use the OpenAI Batch API. Requires a file output.
+    :param paraphrase_model: Paraphrase model with Structured Outputs support.
+    :param candidates: Paraphrases requested per sentence.
+    :param max_candidate_sets: Maximum candidate sets per sentence, for sentences without a usable paraphrase.
+        Cannot be combined with ``batch``.
+    :param thinking_effort: Reasoning effort of the paraphrase model
+        (``'none'``, ``'minimal'``, ``'low'``, ``'medium'``, ``'high'`` or ``'xhigh'``).
+    :param beams: Beam width of the candidate search; 1 selects greedily.
+    :param n_jobs: Maximum simultaneous API requests.
+    :param batch: Use the OpenAI Batch API, combining the requests of all documents. Requires a file output.
     :param report: Also write the blind-detection statistics as CSV next to ``output`` (needs the cache).
     :param overwrite: Replace existing outputs. Without it, existing outputs raise ``FileExistsError``,
         unless they belong to an interrupted run, which is resumed.
     :param verbose: Print reports, the summary and progress bars.
-
-    The remaining parameters are those of :func:`embed`.
-
     :return: Embedding statistics by document ID, in input order.
     """
 
@@ -348,13 +529,17 @@ def detect_many(source: PathLike, output: PathLike | None = None, config: Waterm
         or ``None`` to only return the results (no checkpoint is kept then).
     :param config: The settings used for embedding.
     :param api: API connection settings.
-    :param batch: Use the OpenAI Batch API. Requires a file output.
+    :param align: Search for sentence insertions and deletions (positional seeding only).
+    :param alignment_edits: Maximum total insertions and deletions with ``align``.
+    :param alignment_drift: Maximum offset between sentence and key positions with ``align``.
+    :param alignment_resamples: Random comparison keys for the ``align`` p-value.
+    :param fourier_resamples: Monte Carlo draws for the Fourier-seeding p-value; 1 uses the normal approximation.
+    :param fourier_mc_method: ``'key'`` draws random keys, ``'sign'`` flips feature signs.
+    :param n_jobs: Worker processes for scoring and simultaneous embedding requests; defaults to the number of CPUs.
+    :param batch: Use the OpenAI Batch API, combining the requests of all documents. Requires a file output.
     :param overwrite: Replace existing outputs. Without it, existing outputs raise ``FileExistsError``,
         unless they belong to an interrupted run, which is resumed.
     :param verbose: Print reports, the summary and progress bars.
-
-    The remaining parameters are those of :func:`detect`.
-
     :return: Detection statistics by document ID, in input order.
     """
 
@@ -382,7 +567,7 @@ def fit_embedding_transform(inputs: PathLike | list[PathLike], output: PathLike,
     :param output: Where to save the transform (JSON).
     :param mode: ``'whiten'`` (center and decorrelate) or ``'center'`` (subtract the mean only).
     :param config: Supplies ``embedding_model``, ``dimensions`` and ``language``.
-    :param api: API connection settings; ``endpoint_embed`` and ``api_key_embed_file`` are not used.
+    :param api: API connection settings; the separate embedding endpoint and key are not used.
     :param n_jobs: Maximum parallel sentence splitting workers and embedding requests.
     :param max_sentences: Maximum number of calibration sentences, sampled reproducibly.
     :param overwrite: Replace an existing output file instead of raising ``FileExistsError``.
@@ -400,3 +585,49 @@ def fit_embedding_transform(inputs: PathLike | list[PathLike], output: PathLike,
         'embedding_model': config.embedding_model, 'dimensions': config.dimensions, 'language': config.language,
         'n_jobs': n_jobs, 'embedding_batch_size': api.embedding_batch_size, 'max_sentences': max_sentences,
     }, verbose)
+
+
+# --------------------------------------------------------------------------------------------------
+# Asynchronous variants
+# --------------------------------------------------------------------------------------------------
+
+ASYNC_NOTE = '''
+
+    This is the asynchronous variant of :func:`{name}`. It runs in a worker thread, so it does not
+    block the event loop. Cancelling the task stops a Batch API run at its next status check
+    (immediate requests still run to completion). The submitted batches keep running, and
+    calling the function again with the same arguments reconnects to them.
+'''
+
+
+def asynchronous(function):
+    """Create the ``*_async`` variant of an API function."""
+
+    @functools.wraps(function)
+    async def wrapper(*args, **kwargs):
+        import asyncio
+
+        from .batches import cancel_requested
+
+        # asyncio.to_thread copies the context, so the worker thread sees this event.
+        stop = threading.Event()
+        token = cancel_requested.set(stop)
+        try:
+            return await asyncio.to_thread(function, *args, **kwargs)
+        except asyncio.CancelledError:
+            stop.set()
+            raise
+        finally:
+            cancel_requested.reset(token)
+
+    wrapper.__name__ = wrapper.__qualname__ = f'{function.__name__}_async'
+    summary, _, details = (function.__doc__ or '').partition('\n')
+    wrapper.__doc__ = summary + ASYNC_NOTE.format(name=function.__name__) + details
+    return wrapper
+
+
+embed_async = asynchronous(embed)
+detect_async = asynchronous(detect)
+embed_many_async = asynchronous(embed_many)
+detect_many_async = asynchronous(detect_many)
+fit_embedding_transform_async = asynchronous(fit_embedding_transform)

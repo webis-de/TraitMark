@@ -28,6 +28,8 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from tempfile import TemporaryFile
+from contextvars import ContextVar
+from threading import Event
 from time import sleep
 from typing import BinaryIO, Literal
 
@@ -42,6 +44,9 @@ from .batch_tracking import find_batch, remember_batch
 MAX_BATCH_INPUTS = 50_000
 MAX_BATCH_BYTES = 200_000_000
 POLL_SECONDS = 10
+
+# Set by the asynchronous Python API: once the event is set, the run stops at its next status check.
+cancel_requested: ContextVar[Event | None] = ContextVar('cancel_requested', default=None)
 TERMINAL_STATUSES = {'completed', 'failed', 'expired', 'cancelled'}
 # Terminal statuses after which an identical request file is submitted again instead of reconnected to.
 RESUBMIT_STATUSES = {'failed', 'expired', 'cancelled'}
@@ -148,6 +153,20 @@ def submit_or_reconnect(client: OpenAI, requests: BinaryIO, endpoint: Endpoint, 
     return batch
 
 
+def pause(seconds: float) -> None:
+    """Wait between status checks, stopping early if the asynchronous caller was cancelled.
+
+    A cancelled run stops like an interrupted one: the submitted batches keep running and
+    are tracked, so running the same command again reconnects to them.
+    """
+
+    event = cancel_requested.get()
+    if event is None:
+        sleep(seconds)
+    elif event.wait(seconds) or event.is_set():
+        raise KeyboardInterrupt
+
+
 def wait_for_batches(client: OpenAI, batches: list[Batch], stage: str, total: int) -> list[Batch]:
     """Poll API batches until they finish."""
 
@@ -165,7 +184,7 @@ def wait_for_batches(client: OpenAI, batches: list[Batch], stage: str, total: in
             })
             if all(status in TERMINAL_STATUSES for status in statuses):
                 return batches
-            sleep(POLL_SECONDS)
+            pause(POLL_SECONDS)
             # Only refresh batches that can still change.
             batches = [
                 batch if batch.status in TERMINAL_STATUSES else client.batches.retrieve(batch.id)

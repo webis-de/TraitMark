@@ -182,6 +182,99 @@ class ApiKeyTests(unittest.TestCase):
         self.assertEqual(resolve_key_reference('/keys/openai.key'), Path('/keys/openai.key'))
 
 
+class BatchTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = TemporaryDirectory()
+        self.checkpoints = Path(self.directory.name) / 'checkpoints'
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_single_text_batch_runs_match_immediate_runs(self):
+        """Batch mode gives the same result and cleans up its checkpoint afterwards."""
+
+        with mocked_api():
+            immediate = pw.embed(TEXT, CONFIG, candidates=3)
+            batched = pw.embed(TEXT, CONFIG, candidates=3, batch=True, checkpoint_dir=self.checkpoints)
+            detection = pw.detect(batched.text, CONFIG, batch=True, checkpoint_dir=self.checkpoints)
+        self.assertEqual(batched.text, immediate.text)
+        self.assertAlmostEqual(detection['z_score'], batched.statistics['blind_detection']['z_score'])
+        self.assertEqual(list(self.checkpoints.iterdir()), [])
+
+    def test_interrupted_batch_run_keeps_its_checkpoint_for_the_next_call(self):
+        """A failed batch run leaves its checkpoint, and the same call later resumes from it."""
+
+        with patch.object(watermarking, 'api_client', return_value=nullcontext(None)), \
+                patch.object(watermarking, 'generate_paraphrases', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                pw.embed(TEXT, CONFIG, batch=True, checkpoint_dir=self.checkpoints)
+        [checkpoint] = self.checkpoints.iterdir()
+        self.assertTrue(any(path.name.endswith('.sqlite3') for path in checkpoint.iterdir()))
+
+        with mocked_api():
+            # Other settings use another checkpoint; the same ones reuse it.
+            pw.embed(TEXT, dataclasses.replace(CONFIG, seed=1), batch=True, checkpoint_dir=self.checkpoints)
+            self.assertEqual(list(self.checkpoints.iterdir()), [checkpoint])
+            pw.embed(TEXT, CONFIG, batch=True, checkpoint_dir=self.checkpoints)
+        self.assertEqual(list(self.checkpoints.iterdir()), [])
+
+    def test_batch_cannot_replenish_candidates(self):
+        """Check that batch mode still rejects replenishing candidate sets."""
+
+        with self.assertRaisesRegex(ValueError, 'max-candidate-sets'):
+            pw.embed(TEXT, CONFIG, batch=True, max_candidate_sets=2, checkpoint_dir=self.checkpoints)
+
+
+class AsyncTests(unittest.TestCase):
+    def test_async_variants_match_the_synchronous_functions(self):
+        """Concurrent quiet calls give the same results and leave the output streams untouched."""
+
+        import asyncio
+        import sys
+
+        stdout, stderr = sys.stdout, sys.stderr
+
+        async def run():
+            return await asyncio.gather(pw.embed_async(TEXT, CONFIG, candidates=3),
+                                        pw.detect_async(TEXT, CONFIG), pw.detect_async(TEXT, CONFIG, verbose=True))
+
+        with mocked_api():
+            embedded, detected, verbose = asyncio.run(run())
+            self.assertEqual(embedded.text, pw.embed(TEXT, CONFIG, candidates=3).text)
+            self.assertEqual(detected['z_score'], verbose['z_score'])
+        self.assertIs(sys.stdout, stdout)
+        self.assertIs(sys.stderr, stderr)
+        self.assertEqual(pw.embed_async.__name__, 'embed_async')
+        self.assertEqual(inspect.signature(pw.embed_async), inspect.signature(pw.embed))
+
+    def test_cancelling_stops_waiting_for_batches(self):
+        """Cancelling the task makes the worker thread stop at its next batch status check."""
+
+        import asyncio
+        import threading
+
+        from posthoc_watermarking import api, batches
+
+        stopped = threading.Event()
+
+        def wait_for_batches():
+            try:
+                while True:
+                    batches.pause(.01)
+            except KeyboardInterrupt:
+                stopped.set()
+
+        async def run():
+            task = asyncio.create_task(api.asynchronous(wait_for_batches)())
+            await asyncio.sleep(.05)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(run())
+        self.assertTrue(stopped.wait(5))
+
+
 class CollectionTests(unittest.TestCase):
     def setUp(self):
         self.directory = TemporaryDirectory()
