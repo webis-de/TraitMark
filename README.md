@@ -157,7 +157,7 @@ the `inference` extra (Linux) and run:
 
 ```sh
 uv run --extra inference posthoc-watermarking serve \
-  --embedding-model google/embeddinggemma-300m --paraphrase-model Qwen/Qwen3-8B
+  Qwen/Qwen3-8B google/embeddinggemma-300m
 ```
 
 The endpoint is then available at `http://127.0.0.1:8000/v1`. Each model gets 40% of the GPU memory by default;
@@ -171,7 +171,7 @@ The server also runs in Docker:
 docker build -t watermark-inference .
 docker run --rm --gpus all --ipc=host -p 127.0.0.1:8000:8000 \
   -v ~/.cache/huggingface:/root/.cache/huggingface -e HF_TOKEN \
-  watermark-inference --embedding-model google/embeddinggemma-300m --paraphrase-model Qwen/Qwen3-8B
+  watermark-inference Qwen/Qwen3-8B google/embeddinggemma-300m
 ```
 
 ## Attacking watermarks

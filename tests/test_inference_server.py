@@ -56,10 +56,21 @@ class InferenceServerTests(unittest.TestCase):
         with patch('posthoc_watermarking.inference_server.ProxyServer'), \
              patch('posthoc_watermarking.inference_server.subprocess.Popen', side_effect=[process, FileNotFoundError]), \
              patch('posthoc_watermarking.inference_server.wait_for_servers'):
-            result = CliRunner().invoke(main, ['serve', '--embedding-model', 'embed', '--paraphrase-model', 'generate'])
+            result = CliRunner().invoke(main, ['serve', 'generate', 'embed'])
         self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('vLLM executable not found', result.output)
         process.terminate.assert_called_once()
         process.wait.assert_called_once()
+
+    def test_serve_arguments_are_forwarded(self):
+        with patch('posthoc_watermarking.inference_server.serve') as serve:
+            result = CliRunner().invoke(main, ['serve', 'generate', 'embed', '-p', '2',
+                                              '--vllm-arg=--max-model-len', '-a', '4096'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(serve.call_args.kwargs['paraphrase_model'], 'generate')
+        self.assertEqual(serve.call_args.kwargs['embedding_model'], 'embed')
+        self.assertEqual(serve.call_args.kwargs['tensor_parallel_size'], 2)
+        self.assertEqual(serve.call_args.kwargs['vllm_arg'], ('--max-model-len', '4096'))
 
 
 if __name__ == '__main__':
