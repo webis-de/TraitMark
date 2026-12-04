@@ -9,21 +9,28 @@ output_dir="$source_dir/attacked"
 # Only configurations with existing attacks are included in each list.
 paraphrase_configs=(
     news-contrastive-fourier news-contrastive-lsh news-contrastive-positional
-    news-ordinary-fourier news-ordinary-lsh news-ordinary-positional
+    news-ordinary-fourier news-ordinary-positional
+    news-ordinary-lsh news-contrastive-lsh
     news-semfield-16beams news-semstamp-16beams
     news-postmark-original news-semstamp-original
 )
 synonym_configs=(
     news-contrastive-fourier news-contrastive-positional
+    news-ordinary-fourier news-ordinary-positional
+    news-ordinary-lsh news-contrastive-lsh
     news-semfield-16beams news-semstamp-16beams
     news-postmark-original
 )
 merge_configs=(
     news-contrastive-fourier news-contrastive-positional
+    news-ordinary-fourier news-ordinary-positional
+    news-ordinary-lsh news-contrastive-lsh
     news-semfield-16beams news-semstamp-16beams
 )
 remove_first_sentence_configs=(
-    news-contrastive-fourier news-contrastive-positional news-ordinary-positional
+    news-contrastive-fourier news-contrastive-positional
+    news-ordinary-fourier news-ordinary-positional
+    news-ordinary-lsh news-contrastive-lsh
 )
 
 mkdir -p "$output_dir/full-paraphrase" "$output_dir/synonyms-content" "$output_dir/synonyms-all" "$output_dir/sentence-merges" "$output_dir/remove-first-sentence"
