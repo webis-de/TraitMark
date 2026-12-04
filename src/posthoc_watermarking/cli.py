@@ -442,7 +442,7 @@ def bertscore_many(reference: Path, candidate: tuple[Path, ...], output: Path | 
     inputs = [reference.resolve(), *(path.resolve() for path in candidate)]
     output = output.resolve() if output is not None else None
     if output is not None and (output in inputs or any(path.is_dir() and output.is_relative_to(path)
-                                                        for path in inputs)):
+                                                       for path in inputs)):
         raise click.ClickException('Output must be separate from the input collections.')
 
     from .bertscore import score_collections
@@ -546,8 +546,8 @@ for _name in ATTACKS:
 # --------------------------------------------------------------------------------------------------
 
 @main.command()
-@click.option('--embedding-model', required=True, help='Hugging Face embedding model or local path.')
-@click.option('--paraphrase-model', required=True, help='Hugging Face generative model or local path.')
+@click.option('-e', '--embedding-model', required=True, help='Hugging Face embedding model or local path.')
+@click.option('-p', '--paraphrase-model', required=True, help='Hugging Face generative model or local path.')
 @click.option('--host', default='127.0.0.1', show_default=True, help='Address for the shared endpoint.')
 @click.option('--port', type=click.IntRange(1, 65535), default=8000, show_default=True)
 @click.option('--embedding-port', type=click.IntRange(1, 65535), default=8001, show_default=True)
@@ -558,6 +558,9 @@ for _name in ATTACKS:
               default=0.4, show_default=True)
 @click.option('--embedding-arg', multiple=True, help='Additional vLLM argument for the embedding server. Repeatable.')
 @click.option('--paraphrase-arg', multiple=True, help='Additional vLLM argument for the paraphrase server. Repeatable.')
+@click.option('--vllm-arg', multiple=True, help='Additional argument for both vLLM servers. Repeat for each token.')
+@click.option('-t', '--tensor-parallel-size', type=click.IntRange(min=1), default=1, show_default=True,
+              help='Number of GPUs used for tensor parallelism by each vLLM server.')
 @click.option('--startup-timeout', type=click.IntRange(min=1), default=900, show_default=True)
 def serve(**options) -> None:
     """Serve an embedding model and a paraphrase model through one OpenAI-compatible endpoint."""
