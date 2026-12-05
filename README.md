@@ -165,6 +165,10 @@ see `serve --help` to change this. On Apple Silicon, install
 [vLLM Metal](https://github.com/vllm-project/vllm-metal#installation) so that `vllm` is on your `PATH`, then run
 `uv run posthoc-watermarking serve` without the extra.
 
+The embedding server enables vLLM's dimension parameter so shorter embeddings can be requested. For models without
+Matryoshka training, this truncates the native vector, which can reduce embedding quality. Requested dimensions cannot
+exceed the model's output size. A custom `--hf-overrides` can override this setting.
+
 The server also runs in Docker:
 
 ```sh
