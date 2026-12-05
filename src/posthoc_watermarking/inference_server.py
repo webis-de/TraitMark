@@ -208,6 +208,7 @@ def serve(*, embedding_model: str, paraphrase_model: str, host: str, port: int, 
                 cmd = ['vllm', 'serve', model, '--host', BACKEND_HOST, '--port', str(backend_port),
                        '--gpu-memory-utilization', str(memory), '--tensor-parallel-size', str(tensor_parallel_size),
                        *(['--device', 'cpu'] if device and device.lower() == 'cpu' else []),
+                       *(['--hf-overrides', '{"is_matryoshka":true}'] if name == 'Embedding' else []),
                        *(['--max-num-seqs', str(paraphrase_max_num_seqs), '--max-model-len',
                           str(paraphrase_max_model_len)] if name == 'Paraphrase' else []), *vllm_arg, *extra]
                 click.echo(f'Starting {name.lower()} model {model}.', err=True)

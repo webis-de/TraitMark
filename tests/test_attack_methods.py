@@ -165,6 +165,7 @@ class InferenceServerLifecycleTests(unittest.TestCase):
         self.assertIn('--device', popen.call_args_list[0].args[0])
         self.assertEqual(popen.call_args_list[1].kwargs['env']['CUDA_VISIBLE_DEVICES'], '2,3')
         embed_cmd, paraphrase_cmd = (call.args[0] for call in popen.call_args_list)
+        self.assertEqual(embed_cmd[embed_cmd.index('--hf-overrides') + 1], '{"is_matryoshka":true}')
         self.assertNotIn('--max-num-seqs', embed_cmd)
         self.assertEqual(paraphrase_cmd[paraphrase_cmd.index('--max-num-seqs') + 1], '32')
         self.assertEqual(paraphrase_cmd[paraphrase_cmd.index('--max-model-len') + 1], '16384')
