@@ -70,11 +70,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
         models = []
         for port in (self.server.embedding_port, self.server.paraphrase_port):
+            if port is None:
+                continue
             with urlopen(f'http://{BACKEND_HOST}:{port}/v1/models', timeout=MODEL_LIST_TIMEOUT_SECONDS) as response:
                 models.extend(json.load(response)['data'])
         return models
 
-    def backend_port(self) -> int:
+    def backend_port(self) -> int | None:
         """Select the backend for the requested path."""
 
         path = self.path.split('?', 1)[0]
@@ -85,11 +87,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
     def forward(self):
         """Forward a request to the selected backend and stream its response back."""
 
+        port = self.backend_port()
+        if port is None:
+            self.send_error(404, 'Requested model backend is not configured')
+            self.close_connection = True
+            return
         length = int(self.headers.get('Content-Length', '0'))
         body = self.rfile.read(length) if length else None
         headers = {key: value for key, value in self.headers.items()
                    if key.lower() not in REQUEST_HEADERS_NOT_FORWARDED}
-        connection = http.client.HTTPConnection(BACKEND_HOST, self.backend_port(), timeout=BACKEND_TIMEOUT_SECONDS)
+        connection = http.client.HTTPConnection(BACKEND_HOST, port, timeout=BACKEND_TIMEOUT_SECONDS)
         headers_sent = False
         try:
             connection.request(self.command, self.path, body=body, headers=headers)
@@ -171,7 +178,7 @@ def wait_for_servers(servers, timeout):
             time.sleep(1)
 
 
-def serve(*, embedding_model: str, paraphrase_model: str, host: str, port: int, embedding_port: int,
+def serve(*, embedding_model: str | None, paraphrase_model: str | None, host: str, port: int, embedding_port: int,
           paraphrase_port: int, embedding_gpu_memory_utilization: float, paraphrase_gpu_memory_utilization: float,
           embedding_arg: tuple[str, ...], paraphrase_arg: tuple[str, ...], startup_timeout: int,
           vllm_arg: tuple[str, ...] = (), tensor_parallel_size: int = 1,
@@ -186,6 +193,9 @@ def serve(*, embedding_model: str, paraphrase_model: str, host: str, port: int, 
         'Embedding': (embedding_model, embedding_port, embedding_gpu_memory_utilization, embedding_arg),
         'Paraphrase': (paraphrase_model, paraphrase_port, paraphrase_gpu_memory_utilization, paraphrase_arg),
     }
+    commands = {name: config for name, config in commands.items() if config[0]}
+    if not commands:
+        raise click.UsageError('Specify at least one model.')
     previous_sigterm = signal.getsignal(signal.SIGTERM)
 
     def terminate(_signum, _frame):
@@ -197,7 +207,8 @@ def serve(*, embedding_model: str, paraphrase_model: str, host: str, port: int, 
     signal.signal(signal.SIGTERM, terminate)
     try:
         with ExitStack() as stack:
-            proxy = ProxyServer((host, port), embedding_port, paraphrase_port)
+            proxy = ProxyServer((host, port), embedding_port if embedding_model else None,
+                                paraphrase_port if paraphrase_model else None)
             stack.callback(proxy.server_close)
             servers = {}
             for name, (model, backend_port, memory, extra) in commands.items():

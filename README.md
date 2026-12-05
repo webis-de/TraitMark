@@ -157,10 +157,11 @@ the `inference` extra (Linux) and run:
 
 ```sh
 uv run --extra inference posthoc-watermarking serve \
-  Qwen/Qwen3-8B google/embeddinggemma-300m
+  --paraphrase-model Qwen/Qwen3-8B --embedding-model google/embeddinggemma-300m
 ```
 
-The endpoint is then available at `http://127.0.0.1:8000/v1`. Each model gets 40% of the GPU memory by default;
+Specify either model option or both. The endpoint is then available at `http://127.0.0.1:8000/v1`.
+The embedding and paraphrase servers default to 10% and 80% of GPU memory, respectively;
 see `serve --help` to change this. On Apple Silicon, install
 [vLLM Metal](https://github.com/vllm-project/vllm-metal#installation) so that `vllm` is on your `PATH`, then run
 `uv run posthoc-watermarking serve` without the extra.
@@ -175,7 +176,7 @@ The server also runs in Docker:
 docker build -t watermark-inference .
 docker run --rm --gpus all --ipc=host -p 127.0.0.1:8000:8000 \
   -v ~/.cache/huggingface:/root/.cache/huggingface -e HF_TOKEN \
-  watermark-inference Qwen/Qwen3-8B google/embeddinggemma-300m
+  watermark-inference --paraphrase-model Qwen/Qwen3-8B --embedding-model google/embeddinggemma-300m
 ```
 
 ## Attacking watermarks

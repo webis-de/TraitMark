@@ -56,7 +56,7 @@ class InferenceServerTests(unittest.TestCase):
         with patch('posthoc_watermarking.inference_server.ProxyServer'), \
              patch('posthoc_watermarking.inference_server.subprocess.Popen', side_effect=[process, FileNotFoundError]), \
              patch('posthoc_watermarking.inference_server.wait_for_servers'):
-            result = CliRunner().invoke(main, ['serve', 'generate', 'embed'])
+            result = CliRunner().invoke(main, ['serve', '--paraphrase-model', 'generate', '--embedding-model', 'embed'])
         self.assertNotEqual(result.exit_code, 0)
         self.assertIn('vLLM executable not found', result.output)
         process.terminate.assert_called_once()
@@ -64,13 +64,48 @@ class InferenceServerTests(unittest.TestCase):
 
     def test_serve_arguments_are_forwarded(self):
         with patch('posthoc_watermarking.inference_server.serve') as serve:
-            result = CliRunner().invoke(main, ['serve', 'generate', 'embed', '-p', '2',
+            result = CliRunner().invoke(main, ['serve', '--paraphrase-model', 'generate', '--embedding-model', 'embed', '-p', '2',
                                               '--vllm-arg=--max-model-len', '-a', '4096'])
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(serve.call_args.kwargs['paraphrase_model'], 'generate')
         self.assertEqual(serve.call_args.kwargs['embedding_model'], 'embed')
         self.assertEqual(serve.call_args.kwargs['tensor_parallel_size'], 2)
         self.assertEqual(serve.call_args.kwargs['vllm_arg'], ('--max-model-len', '4096'))
+
+    def test_one_model_or_missing_model(self):
+        runner = CliRunner()
+        self.assertNotEqual(runner.invoke(main, ['serve']).exit_code, 0)
+        for option in ('--embedding-model', '--paraphrase-model'):
+            with self.subTest(option=option), patch('posthoc_watermarking.inference_server.serve') as serve:
+                result = runner.invoke(main, ['serve', option, 'model'])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(serve.call_args.kwargs[option[2:].replace('-', '_')], 'model')
+
+    def test_missing_backend_and_model_list(self):
+        handler = ProxyHandler.__new__(ProxyHandler)
+        handler.server = SimpleNamespace(embedding_port=8001, paraphrase_port=None)
+        handler.path, handler.command = '/v1/responses', 'POST'
+        handler.send_error = Mock()
+        handler.forward()
+        handler.send_error.assert_called_once_with(404, 'Requested model backend is not configured')
+        with patch('posthoc_watermarking.inference_server.urlopen',
+                   return_value=io.BytesIO(b'{"data":[{"id":"embed"}]}')) as request:
+            self.assertEqual(handler.list_models(), [{'id': 'embed'}])
+            self.assertEqual(request.call_count, 1)
+
+    def test_single_model_starts_only_its_backend(self):
+        for option, name, ports in (('--embedding-model', 'Embedding', (8001, None)),
+                                    ('--paraphrase-model', 'Paraphrase', (None, 8002))):
+            process = Mock()
+            process.poll.side_effect = [1, 1, 1]
+            with self.subTest(option=option), \
+                 patch('posthoc_watermarking.inference_server.ProxyServer') as proxy, \
+                 patch('posthoc_watermarking.inference_server.subprocess.Popen', return_value=process) as popen, \
+                 patch('posthoc_watermarking.inference_server.wait_for_servers'):
+                result = CliRunner().invoke(main, ['serve', option, 'model'])
+                self.assertIn(f'{name} server exited unexpectedly', result.output)
+                self.assertEqual(popen.call_count, 1)
+                self.assertEqual(proxy.call_args.args[1:], ports)
 
 
 if __name__ == '__main__':
