@@ -546,8 +546,8 @@ for _name in ATTACKS:
 # --------------------------------------------------------------------------------------------------
 
 @main.command()
-@click.argument('paraphrase_model')
-@click.argument('embedding_model')
+@click.option('--paraphrase-model', help='Hugging Face generative model or local path.')
+@click.option('--embedding-model', help='Hugging Face embedding model or local path.')
 @click.option('--host', default='127.0.0.1', show_default=True, help='Address for the shared endpoint.')
 @click.option('--port', type=click.IntRange(1, 65535), default=8000, show_default=True)
 @click.option('--embedding-port', type=click.IntRange(1, 65535), default=8001, show_default=True)
@@ -573,7 +573,11 @@ for _name in ATTACKS:
 def serve(**options) -> None:
     """Serve an embedding model and a paraphrase model through one OpenAI-compatible endpoint."""
 
-    if len({options['port'], options['embedding_port'], options['paraphrase_port']}) != 3:
+    if not options['embedding_model'] and not options['paraphrase_model']:
+        raise click.UsageError('Specify at least one of --embedding-model or --paraphrase-model.')
+    ports = [options['port']] + [options[f'{kind}_port'] for kind in ('embedding', 'paraphrase')
+                                 if options[f'{kind}_model']]
+    if len(set(ports)) != len(ports):
         raise click.UsageError('The endpoint and backend ports must be distinct.')
 
     from .inference_server import serve as run_server
