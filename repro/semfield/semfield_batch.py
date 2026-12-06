@@ -22,7 +22,11 @@ def main():
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--sentences', type=int, default=12)
     parser.add_argument('--candidates', type=int, default=64)
+    parser.add_argument('--max-new-tokens', type=int, default=128,
+                        help='Maximum tokens per generated sentence (default: 128).')
     args = parser.parse_args()
+    if not args.detect and args.max_new_tokens < 64:
+        parser.error('--max-new-tokens must be at least 64 for SemField catch-up generation')
     if args.input.resolve() == args.output.resolve():
         parser.error('input and output must differ')
     with args.input.open() as stream:
@@ -77,6 +81,7 @@ def main():
                    '--out-dir', str(temp), '--generator', args.generator, '--embedder', args.embedder,
                    '--documents', str(len(records)), '--sentences', str(args.sentences),
                    '--candidates', str(args.candidates), '--seed', str(args.seed), '--key-seed', str(args.key_seed),
+                   '--max-new-tokens', str(args.max_new_tokens),
                    '--polarity-locked', 'false' if args.one_sided else 'true']
             subprocess.run(cmd, check=True)
             output = json.loads((temp / f'{args.generator}_semfield.json').read_text())
