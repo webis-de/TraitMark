@@ -12,20 +12,21 @@ paraphrase_configs=(
     news-ordinary-fourier news-ordinary-positional
     news-ordinary-lsh news-contrastive-lsh
     news-semfield-16beams news-semstamp-16beams
-    news-postmark-original news-semstamp-original
+    news-postmark-original news-semstamp-original news-semfield-original
 )
 synonym_configs=(
     news-contrastive-fourier news-contrastive-positional
     news-ordinary-fourier news-ordinary-positional
     news-ordinary-lsh news-contrastive-lsh
     news-semfield-16beams news-semstamp-16beams
-    news-postmark-original
+    news-postmark-original news-semstamp-original news-semfield-original
 )
 merge_configs=(
     news-contrastive-fourier news-contrastive-positional
     news-ordinary-fourier news-ordinary-positional
     news-ordinary-lsh news-contrastive-lsh
     news-semfield-16beams news-semstamp-16beams
+    news-postmark-original news-semstamp-original news-semfield-original
 )
 remove_first_sentence_configs=(
     news-contrastive-fourier news-contrastive-positional
@@ -58,6 +59,7 @@ source_for() {
     case "$1" in
     news-postmark-original) printf '%s\n' "$root/repro/postmark/news-postmark.jsonl" ;;
     news-semstamp-original) printf '%s\n' "$root/repro/semstamp/news-semstamp.jsonl" ;;
+    news-semfield-original) printf '%s\n' "$root/repro/semfield/news-semfield.jsonl" ;;
     *) printf '%s\n' "$source_dir/$1.jsonl" ;;
     esac
 }
