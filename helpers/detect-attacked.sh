@@ -6,8 +6,10 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 input_root="$root/data/batch-openai/attacked"
 : "${POSTMARK_DIR:?Set POSTMARK_DIR to the PostMark checkout}"
 : "${SEMSTAMP_DIR:?Set SEMSTAMP_DIR to the SemStamp checkout}"
+: "${SEMFIELD_DIR:?Set SEMFIELD_DIR to the SemField checkout}"
 postmark_dir=$(cd "$POSTMARK_DIR" && pwd -P)
 semstamp_dir=$(cd "$SEMSTAMP_DIR" && pwd -P)
+semfield_dir=$(cd "$SEMFIELD_DIR" && pwd -P)
 checkout_python() {
     local directory=$1 label=$2
     if [[ -x "$directory/.venv/bin/python" ]]; then
@@ -21,9 +23,11 @@ checkout_python() {
 }
 postmark_python=${POSTMARK_PYTHON:-$(checkout_python "$postmark_dir" POSTMARK)}
 semstamp_python=${SEMSTAMP_PYTHON:-$(checkout_python "$semstamp_dir" SEMSTAMP)}
+semfield_python=${SEMFIELD_PYTHON:-$(checkout_python "$semfield_dir" SEMFIELD)}
 
 [[ -f "$postmark_dir/postmark/models.py" ]] || { echo 'Missing PostMark code in checkout.' >&2; exit 1; }
 [[ -f "$semstamp_dir/detection_utils.py" ]] || { echo 'Missing SemStamp code in checkout.' >&2; exit 1; }
+[[ -f "$semfield_dir/semfield/semfield.py" ]] || { echo 'Missing SemField code in checkout.' >&2; exit 1; }
 [[ -d "$input_root" ]] || { echo "Missing input directory: $input_root" >&2; exit 1; }
 
 detect=(uv run posthoc-watermarking detect-many)
@@ -49,9 +53,6 @@ while IFS= read -r -d '' source; do
     case "$name" in
         *semfield-original*)
             if [[ -e "$report" ]]; then echo "Skipping existing report: $report" >&2; continue; fi
-            : "${SEMFIELD_DIR:?Set SEMFIELD_DIR to the SemField checkout}"
-            semfield_dir=$(cd "$SEMFIELD_DIR" && pwd -P)
-            semfield_python=${SEMFIELD_PYTHON:-$(checkout_python "$semfield_dir" SEMFIELD)}
             echo "Scoring $source -> $report (SemField)" >&2
             (cd "$semfield_dir" && "$semfield_python" "$root/repro/semfield/semfield_batch.py" "$source" "$report" --detect)
             ;;
