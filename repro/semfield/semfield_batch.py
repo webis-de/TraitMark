@@ -54,6 +54,11 @@ def main():
                 writer.writerow([record['id'], result.z_score, result.analytic_pvalue, len(sentences)])
                 stream.flush()
     else:
+        try:
+            from vllm.v1.sample.logits_processor import AdapterLogitsProcessor  # noqa: F401
+        except ImportError as exc:
+            parser.error(f'SemField requires a vLLM version providing AdapterLogitsProcessor; '
+                         f'install a compatible version in this environment ({exc})')
         from nltk.tokenize import sent_tokenize
 
         prompts = []

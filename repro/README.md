@@ -37,7 +37,11 @@ Generation uses the first line of the input as the title in the prompt
 ## SemField
 
 Install the original [SemField](https://github.com/declare-lab/SemField) checkout with its embedding and generation
-dependencies. Run the wrapper from that checkout:
+dependencies (needs CUDA-Toolkit 13). Run the wrapper from that checkout:
+
+Generation requires a vLLM release providing `vllm.v1.sample.logits_processor.AdapterLogitsProcessor`;
+vLLM 0.34 does not. Version 0.27 provides this interface, but its complete compatibility with your CUDA and
+SemField setup must be verified before running the experiment. The wrapper checks the import before generation.
 
 ```sh
 python /path/to/posthoc-watermarking/repro/semfield/semfield_batch.py input.jsonl watermarked.jsonl
