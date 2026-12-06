@@ -26,7 +26,7 @@ merge_configs=(
     news-ordinary-fourier news-ordinary-positional
     news-ordinary-lsh news-contrastive-lsh
     news-semfield-16beams news-semstamp-16beams
-    news-postmark-original news-semstamp-original news-semfield-original
+    news-semstamp-original news-semfield-original
 )
 remove_first_sentence_configs=(
     news-contrastive-fourier news-contrastive-positional
