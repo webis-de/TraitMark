@@ -47,6 +47,14 @@ while IFS= read -r -d '' source; do
     name=${source##*/}
     report=${source%.jsonl}.csv
     case "$name" in
+        *semfield-original*)
+            if [[ -e "$report" ]]; then echo "Skipping existing report: $report" >&2; continue; fi
+            : "${SEMFIELD_DIR:?Set SEMFIELD_DIR to the SemField checkout}"
+            semfield_dir=$(cd "$SEMFIELD_DIR" && pwd -P)
+            semfield_python=${SEMFIELD_PYTHON:-$(checkout_python "$semfield_dir" SEMFIELD)}
+            echo "Scoring $source -> $report (SemField)" >&2
+            (cd "$semfield_dir" && "$semfield_python" "$root/repro/semfield/semfield_batch.py" "$source" "$report" --detect)
+            ;;
         *postmark-original*)
             if [[ -e "$report" ]]; then echo "Skipping existing report: $report" >&2; continue; fi
             echo "Scoring $source -> $report (PostMark)" >&2

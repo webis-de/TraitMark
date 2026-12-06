@@ -11,7 +11,8 @@ Set `POSTMARK_PYTHON` or `SEMSTAMP_PYTHON` to override the corresponding interpr
 ## PostMark
 
 Set up a separate [PostMark checkout](https://github.com/lilakk/PostMark) with its dependencies, spaCy model,
-precomputed data files, and API key. Run the wrapper from the PostMark checkout root (replace the path with this repository's path):
+precomputed data files, and API key. Run the wrapper from the PostMark checkout root (replace the path with this
+repository's path):
 
 ```sh
 python /path/to/posthoc-watermarking/repro/postmark/postmark_batch.py input.jsonl watermarked.jsonl
@@ -30,8 +31,23 @@ python /path/to/posthoc-watermarking/repro/semstamp/semstamp_batch.py input.json
 python /path/to/posthoc-watermarking/repro/semstamp/semstamp_batch.py --detect watermarked.jsonl scores.csv
 ```
 
-Add `--mode k-semstamp` to both commands for k-SemStamp. Generation uses the first line of the input as the title in
-the prompt `Archived news article:\nTITLE\n\nFIRST SENTENCE`.
+Generation uses the first line of the input as the title in the prompt
+`Archived news article:\nTITLE\n\nFIRST SENTENCE`.
+
+## SemField
+
+Install the original [SemField](https://github.com/declare-lab/SemField) checkout with its embedding and generation
+dependencies. Run the wrapper from that checkout:
+
+```sh
+python /path/to/posthoc-watermarking/repro/semfield/semfield_batch.py input.jsonl watermarked.jsonl
+python /path/to/posthoc-watermarking/repro/semfield/semfield_batch.py watermarked.jsonl scores.csv --detect
+```
+
+The default is polarity-locked SemField, with upstream benchmark key seed 0, MPNet embeddings, and 64 candidates.
+Use the same `--key-seed`, `--embedder`, and `--one-sided` settings for generation and detection. Generation uses
+the same title and first-sentence prompt as the SemStamp wrapper. Set `SEMFIELD_DIR` (and optionally `SEMFIELD_PYTHON`)
+for `helpers/detect-attacked.sh` to score original SemField attack files.
 
 ## References
 
