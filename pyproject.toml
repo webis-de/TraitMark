@@ -27,7 +27,7 @@ posthoc-watermarking = "posthoc_watermarking.cli:main"
 attack = ["torch>=2.7", "transformers>=4.41,<5", "bert-score>=0.3.13", "sentencepiece>=0.2", "nltk>=3.9"]
 bertscore = ["bert-score>=0.3.13", "transformers>=4.41,<5"]
 inference = ["vllm>=0.11; sys_platform == 'linux'"]
-notebook = ["jupyterlab>=4.6.6"]
+notebook = ["jupyterlab>=4.6.6", "matplotlib>=3.8", "pandas>=2.2", "seaborn>=0.13"]
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]
