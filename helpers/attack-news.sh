@@ -60,6 +60,8 @@ source_for() {
     news-postmark-original) printf '%s\n' "$root/repro/postmark/news-postmark.jsonl" ;;
     news-semstamp-original) printf '%s\n' "$root/repro/semstamp/news-semstamp.jsonl" ;;
     news-semfield-original) printf '%s\n' "$root/repro/semfield/news-semfield.jsonl" ;;
+    # Contrastive positional seeding uses non-overlapping pairs. Outputs keep the shorter name.
+    news-contrastive-positional) printf '%s\n' "$source_dir/news-contrastive-non-overlapping-positional.jsonl" ;;
     *) printf '%s\n' "$source_dir/$1.jsonl" ;;
     esac
 }
