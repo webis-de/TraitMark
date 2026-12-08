@@ -31,7 +31,7 @@ from statistics import fmean
 import numpy as np
 from numba import config, get_num_threads, set_num_threads
 
-from .defaults import DEFAULT_ALIGNMENT_DRIFT
+from .defaults import DEFAULT_ALIGNMENT_DRIFT, DEFAULT_ALIGNMENT_GAP_COST
 from .detection import detection_statistics, random_key_p_value
 from .numba_kernels import band_scores, comparison_hits, parallel_comparison_hits, warm_alignment
 from .scoring import contrast_null_variance, difference, grouped_scores, random_key_vector
@@ -196,7 +196,7 @@ def calibrate_alignment(vectors, present, edits, drift, gap_cost, contrastive, o
 
 
 def _contrastive_observations(vectors, dimensions):
-    """Return adjacent-pair embedding differences and the gap cost for contrastive scoring."""
+    """Return adjacent-pair embedding differences and their mean null SD for contrastive scoring."""
 
     # A contrastive observation is the difference of adjacent sentence
     # embeddings. Position zero has no preceding sentence to pair with.
@@ -204,8 +204,8 @@ def _contrastive_observations(vectors, dimensions):
                       for left, right in zip(vectors, vectors[1:])]
     # Any adjacent pair may become eligible after an alignment shift.
     variances = [contrast_null_variance(delta, dimensions) for delta in valid if delta is not None]
-    gap_cost = math.sqrt(fmean(variances)) if variances else None
-    return valid, gap_cost
+    null_sd = math.sqrt(fmean(variances)) if variances else None
+    return valid, null_sd
 
 
 def _dense_observations(observations, length, dimensions):
@@ -248,15 +248,16 @@ def detect_aligned(vectors, scoring, pairing, dimensions, seed, alpha, one_sided
     length = len(vectors)
     overlapping = pairing == 'overlapping'
     contrastive = scoring == 'contrastive'
-    # A gap costs one null SD of a single observation, so skipping an item only pays off if it
-    # gains at least that much score.
-    gap_cost = 1 / math.sqrt(dimensions)
+    # A gap costs DEFAULT_ALIGNMENT_GAP_COST null SDs of a single observation, so skipping an item
+    # only pays off if it gains at least that much score.
+    null_sd = 1 / math.sqrt(dimensions)
     if contrastive:
-        valid, contrastive_gap_cost = _contrastive_observations(vectors, dimensions)
-        if contrastive_gap_cost is not None:
-            gap_cost = contrastive_gap_cost
+        valid, contrastive_null_sd = _contrastive_observations(vectors, dimensions)
+        if contrastive_null_sd is not None:
+            null_sd = contrastive_null_sd
     else:
         valid = vectors
+    gap_cost = DEFAULT_ALIGNMENT_GAP_COST * null_sd
 
     drift = min(drift, edits)
     dense, present = _dense_observations(valid, length, dimensions)

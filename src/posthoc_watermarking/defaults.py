@@ -23,3 +23,6 @@ DEFAULT_EMBEDDING_MODEL = 'text-embedding-3-small'
 
 DEFAULT_ALIGNMENT_EDITS = 5
 DEFAULT_ALIGNMENT_DRIFT = 5
+
+# Alignment gap cost as multiples of the null standard deviation.
+DEFAULT_ALIGNMENT_GAP_COST = 3.
