@@ -1,0 +1,47 @@
+Method = PostMark (embedder = text-embedding-3-large, inserter = gpt-4o)
+Watermark word ratio = 0.12
+Text words = 300
+Watermark words = 36
+Word similarity threshold = 0.7
+Present watermark words = 20
+Presence score = 0.555556
+Detection threshold = > 0.3
+Watermark detected = yes
+
+Watermark word      Present  Match (nearest text word, similarity)
+allow               yes      exact
+anything            yes      nothing (0.771)
+approach            yes      exact
+assume              yes      exact
+belief              yes      exact
+coastal             yes      shore (0.719)
+continue            yes      exact
+entry               no       mouth (0.448)
+exist               yes      exists (0.932)
+fishing             no       sea (0.248)
+grave               yes      exact
+hypothesis          no       belief (0.390)
+inch                no       waves (0.213)
+industry            no       chapter (0.224)
+intent              no       mind (0.479)
+life                yes      exact
+magazine            no       publisher (0.298)
+mouth               yes      exact
+observation         no       narrative (0.389)
+poet                yes      exact
+pool                no       serial (0.325)
+publisher           yes      exact
+romance             no       like (0.433)
+romantic            no       feelings (0.372)
+scientific          yes      exact
+serial              yes      exact
+show                no       see (0.448)
+silent              yes      exact
+similar             yes      exact
+spiritual           yes      exact
+storyline           no       narrative (0.432)
+task                no       part (0.270)
+taste               no       feelings (0.367)
+travel              yes      voyage (0.870)
+tune                yes      exact
+visible             no       see (0.371)
