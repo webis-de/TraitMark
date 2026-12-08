@@ -1,0 +1,15 @@
+Blind detection (rewrite vs. theoretical null, two-sided one-sample z-test)
+Scoring = contrastive, seed = 42
+Seed synchronization = Fourier (bandwidth = 0.5)
+Scored adjacent pair count = 21
+Mean score = 0.195413
+Sample score SD = 0.102550
+Null mean score = 0
+Null SD of the mean = 0.031232
+Alpha = 0.01
+Z-score = +6.256800
+Two-sided p-value (normal approximation) = 3.92957e-10
+Reject the null hypothesis = yes
+Blind power estimates are unavailable for dependent scores.
+Candidates skipped to preserve sentence boundaries = 0
+
