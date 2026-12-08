@@ -11,11 +11,11 @@ from unittest.mock import patch
 import pysbd
 from click.testing import CliRunner
 
-from posthoc_watermarking import watermarking
-from posthoc_watermarking import cli as c
-from posthoc_watermarking import rewrites
-from posthoc_watermarking import scoring
-from posthoc_watermarking.detection import detection_statistics
+from traitmark import watermarking
+from traitmark import cli as c
+from traitmark import rewrites
+from traitmark import scoring
+from traitmark.detection import detection_statistics
 
 
 class BeamSearchTests(unittest.TestCase):

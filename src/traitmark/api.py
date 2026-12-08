@@ -16,12 +16,12 @@
 
 Watermark a text and test it later::
 
-    import posthoc_watermarking
+    import traitmark
 
-    result = posthoc_watermarking.embed(text)
+    result = traitmark.embed(text)
     print(result.text)
 
-    detection = posthoc_watermarking.detect(result.text)
+    detection = traitmark.detect(result.text)
     if detection['rejected']:
         print(f'Watermark detected (p = {detection["p_value"]:.3g})')
 

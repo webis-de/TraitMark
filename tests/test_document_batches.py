@@ -12,10 +12,10 @@ from unittest.mock import patch
 import click
 from click.testing import CliRunner
 
-from posthoc_watermarking import watermarking
-from posthoc_watermarking.cli import main
-from posthoc_watermarking.detection import detection_statistics, render_detection
-from posthoc_watermarking.collection import scored_documents
+from traitmark import watermarking
+from traitmark.cli import main
+from traitmark.detection import detection_statistics, render_detection
+from traitmark.collection import scored_documents
 
 
 def detection_result():
@@ -63,8 +63,8 @@ class DocumentBatchTests(unittest.TestCase):
             return detection_result()
 
         documents = list(enumerate([('first', 'a'), ('second', 'b'), ('third', 'c')]))
-        with patch('posthoc_watermarking.collection.detect_document_thread', side_effect=run_document), \
-                patch('posthoc_watermarking.collection.complete_detection_statistics', side_effect=lambda s, _: s):
+        with patch('traitmark.collection.detect_document_thread', side_effect=run_document), \
+                patch('traitmark.collection.complete_detection_statistics', side_effect=lambda s, _: s):
             results = scored_documents('detect', documents, None, None, {'batch': False}, {}, None, 2, 1)
             thread = threading.Thread(target=lambda: output.extend(results))
             thread.start()
@@ -179,7 +179,7 @@ class DocumentBatchTests(unittest.TestCase):
             # Simulate a torn export; the checkpoint remains authoritative.
             output.write_text('broken JSON')
             # Simulate interruption just before successful-run cleanup.
-            with patch('posthoc_watermarking.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
+            with patch('traitmark.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
                 result = self.invoke('embed-many', source, output, '-j', '2')
             self.assertNotEqual(result.exit_code, 0)
             self.assertEqual(calls, ['first\ntext', 'second café', 'second café'])
@@ -279,7 +279,7 @@ class DocumentBatchTests(unittest.TestCase):
             return statistics
 
         with patch.object(watermarking, 'detect_text', side_effect=callback), \
-                patch('posthoc_watermarking.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
+                patch('traitmark.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
             result = self.invoke('detect-many', source, output)
         self.assertNotEqual(result.exit_code, 0)
         before = self.records(output)
@@ -316,7 +316,7 @@ class DocumentBatchTests(unittest.TestCase):
         source = self.write_jsonl([{'id': 'x', 'text': 'Text.'}])
         output = self.root / 'results.jsonl'
         with patch.object(watermarking, 'detect_text', lambda **options: (click.echo('Report') or detection_result())):
-            with patch('posthoc_watermarking.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
+            with patch('traitmark.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
                 self.assertNotEqual(self.invoke('detect-many', source, output).exit_code, 0)
             result = self.invoke('detect-many', source, output, '--seed', '99', input='n\n')
             self.assertIn('Input or settings changed', result.output)
@@ -375,10 +375,10 @@ class DocumentBatchTests(unittest.TestCase):
 
             return [(1., 0.) if i % 2 == 0 else (0., 1.) for i in range(len(texts))]
 
-        with patch('posthoc_watermarking.watermarking.api_client', side_effect=lambda *args: nullcontext(None)), \
-                patch('posthoc_watermarking.watermarking.generate_paraphrases',
+        with patch('traitmark.watermarking.api_client', side_effect=lambda *args: nullcontext(None)), \
+                patch('traitmark.watermarking.generate_paraphrases',
                       side_effect=lambda client, texts, model, count, **kw: [[text] for text in texts]) as generate, \
-                patch('posthoc_watermarking.watermarking.embed_vectors', side_effect=vectors):
+                patch('traitmark.watermarking.embed_vectors', side_effect=vectors):
             result = self.invoke('embed-many', source, output, '-d', '2', '-c', '1', '-j', '2',
                                  '--seeding', 'positional')
             self.assertEqual(result.exit_code, 0, result.output)
@@ -483,7 +483,7 @@ class DocumentBatchTests(unittest.TestCase):
                     return embedding_result() if output_file else detection_result()
 
                 with patch.object(watermarking, command, callback):
-                    with patch('posthoc_watermarking.collection.remove_checkpoint',
+                    with patch('traitmark.collection.remove_checkpoint',
                                side_effect=KeyboardInterrupt):
                         result = self.invoke(operation + '-many', source, output)
                     self.assertNotEqual(result.exit_code, 0)
@@ -530,7 +530,7 @@ class DocumentBatchTests(unittest.TestCase):
         output.mkdir()
         with patch.object(watermarking, 'detect_text',
                           side_effect=lambda **kw: (click.echo('Report') or detection_result())) as callback:
-            with patch('posthoc_watermarking.documents.atomic_text', side_effect=OSError('disk full')):
+            with patch('traitmark.documents.atomic_text', side_effect=OSError('disk full')):
                 result = self.invoke('detect-many', source, output)
             self.assertIn('disk full', result.output)
             self.assertEqual(result.exit_code, 1)
@@ -565,7 +565,7 @@ class DocumentBatchTests(unittest.TestCase):
         output.mkdir()
         with patch.object(watermarking, 'detect_text',
                           side_effect=lambda **kw: (click.echo('Report') or detection_result())) as callback:
-            with patch('posthoc_watermarking.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
+            with patch('traitmark.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
                 result = self.invoke('detect-many', source, output)
             self.assertNotEqual(result.exit_code, 0)
             (output / 'nested' / 'one.txt').unlink()
@@ -629,7 +629,7 @@ class DocumentBatchTests(unittest.TestCase):
     def test_checkpoint_cleanup_removes_sqlite_auxiliary_files(self):
         """Check that checkpoint cleanup removes sqlite auxiliary files."""
 
-        from posthoc_watermarking.checkpoints import remove_checkpoint
+        from traitmark.checkpoints import remove_checkpoint
         state = self.root / '.~checkpoint.sqlite3'
         files = [Path(str(state) + suffix) for suffix in ('', '-journal', '-wal', '-shm')]
         for path in files:
@@ -697,7 +697,7 @@ class DocumentBatchTests(unittest.TestCase):
         for extra, reply in ((['-y'], None), ([], 'y\n')):
             with patch.object(watermarking, 'detect_text',
                               side_effect=lambda **kw: (click.echo('Old report') or detection_result())):
-                with patch('posthoc_watermarking.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
+                with patch('traitmark.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
                     result = self.invoke('detect-many', source, output, '-y')
                 self.assertNotEqual(result.exit_code, 0)
             with patch.object(watermarking, 'detect_text',
@@ -708,7 +708,7 @@ class DocumentBatchTests(unittest.TestCase):
                 self.assertEqual(self.records(output)[0]['mean_score'], .5)
         with patch.object(watermarking, 'detect_text',
                           side_effect=lambda **kw: (click.echo('Finished report') or detection_result())):
-            with patch('posthoc_watermarking.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
+            with patch('traitmark.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
                 self.invoke('detect-many', source, output, '-y')
         with patch.object(watermarking, 'detect_text') as callback:
             result = self.invoke('detect-many', source, output, '-y')
@@ -729,7 +729,7 @@ class DocumentBatchTests(unittest.TestCase):
     def test_detection_summary_counts_rejections_and_unavailable_tests(self):
         """Check that detection summary counts rejections and unavailable tests."""
 
-        from posthoc_watermarking.reporting import report_detection
+        from traitmark.reporting import report_detection
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('positive', 'negative', 'zero', 'unscored')])
         output = self.root / 'results.jsonl'
 
@@ -766,7 +766,7 @@ class DocumentBatchTests(unittest.TestCase):
     def test_resumed_detection_summary_includes_previously_completed_documents(self):
         """Check that resumed detection summary includes previously completed documents."""
 
-        from posthoc_watermarking.reporting import report_detection
+        from traitmark.reporting import report_detection
         source = self.write_jsonl([{'id': 'first', 'text': 'first'}, {'id': 'second', 'text': 'second'}])
         output = self.root / 'results.jsonl'
 
@@ -798,7 +798,7 @@ class DocumentBatchTests(unittest.TestCase):
 
         import io
         from contextlib import redirect_stdout
-        from posthoc_watermarking.summaries import report_detection_summary
+        from traitmark.summaries import report_detection_summary
         stream = io.StringIO()
         with redirect_stdout(stream):
             report_detection_summary([None, None], 'ordinary', .05)
@@ -845,7 +845,7 @@ class DocumentBatchTests(unittest.TestCase):
             return render_detection(result)
 
         with patch.object(watermarking, 'detect_text', return_value=statistics) as callback, \
-                patch('posthoc_watermarking.summaries.render_detection', side_effect=render_after_write):
+                patch('traitmark.summaries.render_detection', side_effect=render_after_write):
             result = self.invoke('detect-many', source, output, '--seeding', 'positional')
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIs(callback.call_args.kwargs['render'], False)
@@ -884,7 +884,7 @@ class DocumentBatchTests(unittest.TestCase):
         output = self.root / 'result.jsonl'
         statistics = detection_statistics([.123456789, .4], .5, 'contrastive', 42, .01)
         with patch.object(watermarking, 'detect_text', return_value=statistics), \
-                patch('posthoc_watermarking.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
+                patch('traitmark.collection.remove_checkpoint', side_effect=KeyboardInterrupt):
             result = self.invoke('detect-many', source, output)
         self.assertNotEqual(result.exit_code, 0)
         expected = self.records(output)
@@ -903,8 +903,8 @@ class DocumentBatchTests(unittest.TestCase):
     def test_embedding_summary_covers_both_tests_and_unscored_documents(self):
         """Check that embedding summary covers both tests and unscored documents."""
 
-        from posthoc_watermarking.reporting import report_embedding
-        from posthoc_watermarking.scoring import Selection
+        from traitmark.reporting import report_embedding
+        from traitmark.scoring import Selection
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('strong', 'weak', 'short')])
         output = self.root / 'watermarked.jsonl'
 
@@ -937,8 +937,8 @@ class DocumentBatchTests(unittest.TestCase):
     def test_embedding_summary_includes_resumed_results(self):
         """Check that embedding summary includes resumed results."""
 
-        from posthoc_watermarking.reporting import report_embedding
-        from posthoc_watermarking.scoring import Selection
+        from traitmark.reporting import report_embedding
+        from traitmark.scoring import Selection
         source = self.write_jsonl([{'id': key, 'text': key} for key in ('first', 'second')])
         output = self.root / 'watermarked.jsonl'
         fail = True
@@ -1025,7 +1025,7 @@ class DocumentBatchTests(unittest.TestCase):
                             return detection_result() if operation == 'detect' else embedding_result()
 
                         with patch.object(watermarking, command, side_effect=complete), \
-                                patch('posthoc_watermarking.collection.tqdm',
+                                patch('traitmark.collection.tqdm',
                                       side_effect=lambda items, **kwargs: items) as progress:
                             result = self.invoke(operation + '-many', source, output, '-j', '1', input=reply)
                         self.assertEqual(result.exit_code, 0, result.output)

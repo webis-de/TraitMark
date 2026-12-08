@@ -15,8 +15,8 @@ precomputed data files, and API key. Run the wrapper from the PostMark checkout 
 repository's path):
 
 ```sh
-python /path/to/posthoc-watermarking/repro/postmark/postmark_batch.py input.jsonl watermarked.jsonl
-python /path/to/posthoc-watermarking/repro/postmark/postmark_batch.py --detect watermarked.jsonl scores.csv
+python /path/to/traitmark/repro/postmark/postmark_batch.py input.jsonl watermarked.jsonl
+python /path/to/traitmark/repro/postmark/postmark_batch.py --detect watermarked.jsonl scores.csv
 ```
 
 Detection reports word-presence scores. The default OpenAI embedder and inserter use paid API requests.
@@ -27,8 +27,8 @@ Set up a separate [SemStamp checkout](https://github.com/abehou/SemStamp) with i
 data. Run the repository wrapper from the SemStamp checkout root with a CUDA GPU:
 
 ```sh
-python /path/to/posthoc-watermarking/repro/semstamp/semstamp_batch.py input.jsonl watermarked.jsonl
-python /path/to/posthoc-watermarking/repro/semstamp/semstamp_batch.py --detect watermarked.jsonl scores.csv
+python /path/to/traitmark/repro/semstamp/semstamp_batch.py input.jsonl watermarked.jsonl
+python /path/to/traitmark/repro/semstamp/semstamp_batch.py --detect watermarked.jsonl scores.csv
 ```
 
 Generation uses the first line of the input as the title in the prompt
@@ -44,8 +44,8 @@ vLLM 0.34 does not. Version 0.27 provides this interface, but its complete compa
 SemField setup must be verified before running the experiment. The wrapper checks the import before generation.
 
 ```sh
-python /path/to/posthoc-watermarking/repro/semfield/semfield_batch.py input.jsonl watermarked.jsonl
-python /path/to/posthoc-watermarking/repro/semfield/semfield_batch.py watermarked.jsonl scores.csv --detect
+python /path/to/traitmark/repro/semfield/semfield_batch.py input.jsonl watermarked.jsonl
+python /path/to/traitmark/repro/semfield/semfield_batch.py watermarked.jsonl scores.csv --detect
 ```
 
 The default is polarity-locked SemField, with upstream benchmark key seed 0, MPNet embeddings, and 64 candidates.

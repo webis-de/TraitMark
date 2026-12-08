@@ -9,8 +9,8 @@ from unittest.mock import MagicMock, patch
 from click.testing import CliRunner
 from openai import OpenAIError
 
-from posthoc_watermarking import watermarking
-from posthoc_watermarking import batch_tracking, batches, checkpoints, cli, collection, collection_batch, provider
+from traitmark import watermarking
+from traitmark import batch_tracking, batches, checkpoints, cli, collection, collection_batch, provider
 from tests import temporary_working_directory
 
 

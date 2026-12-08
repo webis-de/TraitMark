@@ -15,8 +15,8 @@ from pathlib import Path
 import click
 from tqdm import tqdm
 
-from posthoc_watermarking.documents import read_documents
-from posthoc_watermarking.defaults import DEFAULT_EMBEDDING_MODEL
+from traitmark.documents import read_documents
+from traitmark.defaults import DEFAULT_EMBEDDING_MODEL
 
 
 PROGRESS = re.compile(r'([^\r\n:]+):\s*\d+%\|[^\r\n]*?\|\s*(\d+)/(\d+)')
@@ -108,7 +108,7 @@ def main(input_file: Path, output_directory: Path, seed: int, endpoint: str | No
         raise click.ClickException('No input documents found.')
     output_directory.mkdir(parents=True, exist_ok=True)
 
-    common = ['posthoc-watermarking', 'detect-many', str(input_file),
+    common = ['traitmark', 'detect-many', str(input_file),
               '--seed', str(seed),
               '--embedding-batch-size', str(embedding_batch_size), '--n-jobs', str(n_jobs)]
     if endpoint:

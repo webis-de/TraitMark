@@ -6,8 +6,8 @@ from unittest.mock import Mock, patch
 
 from click.testing import CliRunner
 
-from posthoc_watermarking.cli import main
-from posthoc_watermarking.inference_server import ProxyHandler
+from traitmark.cli import main
+from traitmark.inference_server import ProxyHandler
 
 
 class InferenceServerTests(unittest.TestCase):
@@ -18,7 +18,7 @@ class InferenceServerTests(unittest.TestCase):
         handler.server = SimpleNamespace(embedding_port=8001, paraphrase_port=8002)
         handler.path, handler.wfile = '/v1/models', io.BytesIO()
         handler.send_response, handler.send_header, handler.end_headers = Mock(), Mock(), Mock()
-        with patch('posthoc_watermarking.inference_server.urlopen',
+        with patch('traitmark.inference_server.urlopen',
                    side_effect=[io.BytesIO(b'{"data":[{"id":"embed"}]}'),
                                 io.BytesIO(b'{"data":[{"id":"generate"}]}')]):
             handler.do_GET()
@@ -41,7 +41,7 @@ class InferenceServerTests(unittest.TestCase):
                 response.read1.side_effect = [b'{"ok":true}', b'']
                 connection = Mock()
                 connection.getresponse.return_value = response
-                with patch('posthoc_watermarking.inference_server.http.client.HTTPConnection', return_value=connection) as factory:
+                with patch('traitmark.inference_server.http.client.HTTPConnection', return_value=connection) as factory:
                     handler.forward()
                 factory.assert_called_once_with('127.0.0.1', port, timeout=3600)
                 connection.request.assert_called_once_with('POST', path, body=b'{}', headers=handler.headers)
@@ -53,9 +53,9 @@ class InferenceServerTests(unittest.TestCase):
 
         process = Mock()
         process.poll.return_value = None
-        with patch('posthoc_watermarking.inference_server.ProxyServer'), \
-             patch('posthoc_watermarking.inference_server.subprocess.Popen', side_effect=[process, FileNotFoundError]), \
-             patch('posthoc_watermarking.inference_server.wait_for_servers'):
+        with patch('traitmark.inference_server.ProxyServer'), \
+             patch('traitmark.inference_server.subprocess.Popen', side_effect=[process, FileNotFoundError]), \
+             patch('traitmark.inference_server.wait_for_servers'):
             result = CliRunner().invoke(main, ['serve', '--paraphrase-model', 'generate', '--embedding-model', 'embed'])
         self.assertNotEqual(result.exit_code, 0)
         self.assertIn('vLLM executable not found', result.output)
@@ -63,7 +63,7 @@ class InferenceServerTests(unittest.TestCase):
         process.wait.assert_called_once()
 
     def test_serve_arguments_are_forwarded(self):
-        with patch('posthoc_watermarking.inference_server.serve') as serve:
+        with patch('traitmark.inference_server.serve') as serve:
             result = CliRunner().invoke(main, ['serve', '--paraphrase-model', 'generate', '--embedding-model', 'embed', '-p', '2',
                                               '--vllm-arg=--max-model-len', '-a', '4096'])
         self.assertEqual(result.exit_code, 0, result.output)
@@ -76,7 +76,7 @@ class InferenceServerTests(unittest.TestCase):
         runner = CliRunner()
         self.assertNotEqual(runner.invoke(main, ['serve']).exit_code, 0)
         for option in ('--embedding-model', '--paraphrase-model'):
-            with self.subTest(option=option), patch('posthoc_watermarking.inference_server.serve') as serve:
+            with self.subTest(option=option), patch('traitmark.inference_server.serve') as serve:
                 result = runner.invoke(main, ['serve', option, 'model'])
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(serve.call_args.kwargs[option[2:].replace('-', '_')], 'model')
@@ -88,7 +88,7 @@ class InferenceServerTests(unittest.TestCase):
         handler.send_error = Mock()
         handler.forward()
         handler.send_error.assert_called_once_with(404, 'Requested model backend is not configured')
-        with patch('posthoc_watermarking.inference_server.urlopen',
+        with patch('traitmark.inference_server.urlopen',
                    return_value=io.BytesIO(b'{"data":[{"id":"embed"}]}')) as request:
             self.assertEqual(handler.list_models(), [{'id': 'embed'}])
             self.assertEqual(request.call_count, 1)
@@ -99,9 +99,9 @@ class InferenceServerTests(unittest.TestCase):
             process = Mock()
             process.poll.side_effect = [1, 1, 1]
             with self.subTest(option=option), \
-                 patch('posthoc_watermarking.inference_server.ProxyServer') as proxy, \
-                 patch('posthoc_watermarking.inference_server.subprocess.Popen', return_value=process) as popen, \
-                 patch('posthoc_watermarking.inference_server.wait_for_servers'):
+                 patch('traitmark.inference_server.ProxyServer') as proxy, \
+                 patch('traitmark.inference_server.subprocess.Popen', return_value=process) as popen, \
+                 patch('traitmark.inference_server.wait_for_servers'):
                 result = CliRunner().invoke(main, ['serve', option, 'model'])
                 self.assertIn(f'{name} server exited unexpectedly', result.output)
                 self.assertEqual(popen.call_count, 1)

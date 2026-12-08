@@ -1,5 +1,5 @@
 [project]
-name = "posthoc-watermarking"
+name = "traitmark"
 version = "0.1.0"
 description = "Embed, detect, and attack post-hoc text watermarks"
 readme = "README.md"
@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [project.scripts]
-posthoc-watermarking = "posthoc_watermarking.cli:main"
+traitmark = "traitmark.cli:main"
 
 [project.optional-dependencies]
 attack = ["torch>=2.7", "transformers>=4.41,<5", "bert-score>=0.3.13", "sentencepiece>=0.2", "nltk>=3.9"]

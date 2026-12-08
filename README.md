@@ -1,10 +1,13 @@
-# Post-hoc Watermarking
+# TraitMark: Post-Hoc Text Watermarking
 
 Embed a statistical watermark into existing text and detect it later, without needing the original.
 
 The tool paraphrases each sentence several times and picks the paraphrases whose sentence embeddings align with secret,
 seeded key vectors. A detector that knows the seed tests whether a text shows this alignment more strongly than chance
 would allow.
+
+This repository contains code and data for the paper *Leaving a Trait With TraitMark: Semantic Post-Hoc Text
+Watermarking*.
 
 ## Installation
 
@@ -20,8 +23,8 @@ export OPENAI_API_KEY='your-api-key'
 ## Quick start
 
 ```sh
-uv run posthoc-watermarking embed input.txt watermarked.txt
-uv run posthoc-watermarking detect watermarked.txt
+uv run traitmark embed input.txt watermarked.txt
+uv run traitmark detect watermarked.txt
 ```
 
 `embed` writes the watermarked text and reports how detectable it is. `detect` prints a z-score, a p-value, and whether
@@ -34,7 +37,7 @@ Sentence embeddings are cached in `embedding-cache.sqlite` in the current workin
 embedding requests and their cost, and preserves the same vectors across runs for reproducibility. Cache entries are
 specific to the endpoint, model, dimensions, and input text. Use `--no-cache` to disable the cache.
 
-Run `uv run posthoc-watermarking --help` for a list of commands and `<command> --help` for all their options.
+Run `uv run traitmark --help` for a list of commands and `<command> --help` for all their options.
 
 ## Choosing a method
 
@@ -60,13 +63,13 @@ directions. Pass `--one-sided` to both `embed` and `detect` to always use the po
 The watermarking functionality is also exposed as a Python API:
 
 ```python
-import posthoc_watermarking
+import traitmark
 
-api = posthoc_watermarking.ApiConfig(api_key='sk-...')
-result = posthoc_watermarking.embed('First sentence. Second sentence. Third sentence. Fourth sentence.', api=api)
+api = traitmark.ApiConfig(api_key='sk-...')
+result = traitmark.embed('First sentence. Second sentence. Third sentence. Fourth sentence.', api=api)
 print(result.text)  # The watermarked text
 
-detection = posthoc_watermarking.detect(result.text, api=api)
+detection = traitmark.detect(result.text, api=api)
 print(detection['rejected'], detection['p_value'])
 ```
 
@@ -76,11 +79,11 @@ shared by embedding and detection go into a `WatermarkConfig`. Pass the same one
 printed or saved:
 
 ```python
-config = posthoc_watermarking.WatermarkConfig(scoring='contrastive', seeding='fourier', seed=1234)
-api = posthoc_watermarking.ApiConfig(endpoint='http://localhost:8000/v1', api_key_file='openai.key')
+config = traitmark.WatermarkConfig(scoring='contrastive', seeding='fourier', seed=1234)
+api = traitmark.ApiConfig(endpoint='http://localhost:8000/v1', api_key_file='openai.key')
 
-result = posthoc_watermarking.embed(text, config, api=api, paraphrase_model='Qwen/Qwen3-8B', thinking_effort='none')
-detection = posthoc_watermarking.detect(result.text, config, api=api)
+result = traitmark.embed(text, config, api=api, paraphrase_model='Qwen/Qwen3-8B', thinking_effort='none')
+detection = traitmark.detect(result.text, config, api=api)
 ```
 
 **NOTE:** The default watermark key seed is `42`, which should definitely be changed with a custom `WatermarkConfig`.
@@ -102,7 +105,7 @@ and progress bars.
 Every function also has an asynchronous variant ending in `_async`:
 
 ```python
-detection = await posthoc_watermarking.detect_async(text, config, api=api, batch=True)
+detection = await traitmark.detect_async(text, config, api=api, batch=True)
 ```
 
 Pass `batch=True` to use the OpenAI Batch API. If a batch run is interrupted, calling the function again with the same
@@ -118,15 +121,15 @@ The batches keep running on the server, and the next call with the same argument
 ```
 
 ```sh
-uv run posthoc-watermarking embed-many texts.jsonl watermarked.jsonl
-uv run posthoc-watermarking detect-many watermarked.jsonl results.csv
+uv run traitmark embed-many texts.jsonl watermarked.jsonl
+uv run traitmark detect-many watermarked.jsonl results.csv
 ```
 
 - Embedding a JSONL file writes JSONL. `embed-many` also writes a blind-detection CSV next to it (`watermarked.csv`).
 - Detection writes one CSV row of statistics per document.
 - Directory input with an output directory writes one file per document, keeping the relative paths.
 - Both commands end with a summary across all documents. Omit the output of `detect-many` to only print the results.
-- To print the summary of a saved CSV again, run `uv run posthoc-watermarking summary results.csv`.
+- To print the summary of a saved CSV again, run `uv run traitmark summary results.csv`.
 
 Collection runs save their progress. If a run is interrupted, rerun the same command to resume it. Changing the input or
 settings starts over, after asking for confirmation.
@@ -144,7 +147,7 @@ Any OpenAI-compatible server works if it supports the Responses API with structu
 Point the tool to it with `--endpoint` and choose matching models:
 
 ```sh
-uv run posthoc-watermarking embed input.txt watermarked.txt \
+uv run traitmark embed input.txt watermarked.txt \
   --endpoint http://localhost:8000/v1/ \
   --paraphrase-model Qwen/Qwen3-8B --embedding-model google/embeddinggemma-300m \
   --thinking-effort none
@@ -156,7 +159,7 @@ To serve an embedding model and a paraphrase model on one endpoint with [vLLM](h
 the `inference` extra (Linux) and run:
 
 ```sh
-uv run --extra inference posthoc-watermarking serve \
+uv run --extra inference traitmark serve \
   --paraphrase-model Qwen/Qwen3-8B --embedding-model google/embeddinggemma-300m
 ```
 
@@ -164,7 +167,7 @@ Specify either model option or both. The endpoint is then available at `http://1
 The embedding and paraphrase servers default to 10% and 80% of GPU memory, respectively;
 see `serve --help` to change this. On Apple Silicon, install
 [vLLM Metal](https://github.com/vllm-project/vllm-metal#installation) so that `vllm` is on your `PATH`, then run
-`uv run posthoc-watermarking serve` without the extra.
+`uv run traitmark serve` without the extra.
 
 The embedding server enables vLLM's dimension parameter so shorter embeddings can be requested. For models without
 Matryoshka training, this truncates the native vector, which can reduce embedding quality. Requested dimensions cannot
@@ -184,9 +187,9 @@ docker run --rm --gpus all --ipc=host -p 127.0.0.1:8000:8000 \
 The `attack` and `attack-many` commands modify watermarked texts to test how robust the watermark is:
 
 ```sh
-uv run posthoc-watermarking attack synonyms watermarked.txt attacked.txt
-uv run posthoc-watermarking attack-many full-paraphrase watermarked.jsonl attacked.jsonl
-uv run --extra attack posthoc-watermarking attack-many bigram watermarked.jsonl attacked.jsonl
+uv run traitmark attack synonyms watermarked.txt attacked.txt
+uv run traitmark attack-many full-paraphrase watermarked.jsonl attacked.jsonl
+uv run --extra attack traitmark attack-many bigram watermarked.jsonl attacked.jsonl
 ```
 
 | Attack                  | What it does                                                                    |
@@ -208,8 +211,8 @@ uv run --extra attack posthoc-watermarking attack-many bigram watermarked.jsonl 
 BERTScore compares rewritten texts with their originals sentence by sentence (requires the `bertscore` extra):
 
 ```sh
-uv run --extra bertscore posthoc-watermarking bertscore original.txt watermarked.txt
-uv run --extra bertscore posthoc-watermarking bertscore-many originals.jsonl watermarked.jsonl -o scores.csv
+uv run --extra bertscore traitmark bertscore original.txt watermarked.txt
+uv run --extra bertscore traitmark bertscore-many originals.jsonl watermarked.jsonl -o scores.csv
 ```
 
 `bertscore-many` matches documents by ID. Give it several candidate collections to get the mean and standard deviation
@@ -232,9 +235,9 @@ Embedding spaces are often anisotropic. A transform fitted on separate calibrati
 the embeddings before scoring:
 
 ```sh
-uv run posthoc-watermarking fit-embedding-transform calibration.jsonl -o transform.json
-uv run posthoc-watermarking embed-many texts.jsonl watermarked.jsonl --embedding-transform transform.json
-uv run posthoc-watermarking detect-many watermarked.jsonl results.csv --embedding-transform transform.json
+uv run traitmark fit-embedding-transform calibration.jsonl -o transform.json
+uv run traitmark embed-many texts.jsonl watermarked.jsonl --embedding-transform transform.json
+uv run traitmark detect-many watermarked.jsonl results.csv --embedding-transform transform.json
 ```
 
 ## Development

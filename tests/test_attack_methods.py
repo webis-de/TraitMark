@@ -6,9 +6,9 @@ from unittest.mock import Mock, patch
 
 import click
 
-from posthoc_watermarking import attack as attacks
-from posthoc_watermarking import inference_server
-from posthoc_watermarking.attack import (ContentFiltered, FullParaphraseAttack, RemoveFirstSentenceAttack,
+from traitmark import attack as attacks
+from traitmark import inference_server
+from traitmark.attack import (ContentFiltered, FullParaphraseAttack, RemoveFirstSentenceAttack,
                                          SentenceMergeAttack, create_attack, parallel_paraphrases, run_attack)
 
 

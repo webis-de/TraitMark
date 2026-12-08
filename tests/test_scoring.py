@@ -12,9 +12,9 @@ from scipy.stats import norm, ttest_1samp
 from statsmodels.stats.power import TTestPower
 
 from pysbd.utils import TextSpan
-from posthoc_watermarking import reporting
-from posthoc_watermarking import rewrites
-from posthoc_watermarking import scoring
+from traitmark import reporting
+from traitmark import rewrites
+from traitmark import scoring
 
 
 def capture(function, *args):

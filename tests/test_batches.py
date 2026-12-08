@@ -5,7 +5,7 @@ from io import BytesIO, StringIO
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
 
-from posthoc_watermarking import batches as b
+from traitmark import batches as b
 
 
 def batch(**overrides):

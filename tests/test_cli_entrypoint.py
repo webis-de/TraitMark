@@ -6,7 +6,7 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
-from posthoc_watermarking.cli import main
+from traitmark.cli import main
 from tests import temporary_working_directory
 
 HEAVY_MODULES = ('numpy', 'numba', 'openai', 'scipy', 'statsmodels', 'torch', 'transformers', 'bert_score', 'nltk',
@@ -25,7 +25,7 @@ class LazyLoadingTests(unittest.TestCase):
     def test_importing_cli_loads_no_heavy_dependencies(self):
         """Importing the CLI must stay fast, so heavy libraries load only when a command runs."""
 
-        self.assertEqual(loaded_heavy_modules('import posthoc_watermarking.cli'), [])
+        self.assertEqual(loaded_heavy_modules('import traitmark.cli'), [])
 
     def test_help_of_every_command_loads_no_heavy_dependencies(self):
         """Showing help for any command must not import the command's implementation."""
@@ -33,7 +33,7 @@ class LazyLoadingTests(unittest.TestCase):
         commands = [[], *([name] for name in main.commands),
                     ['attack', 'bigram'], ['attack-many', 'full-paraphrase']]
         code = ('from click.testing import CliRunner\n'
-                'from posthoc_watermarking.cli import main\n'
+                'from traitmark.cli import main\n'
                 f'for args in {commands!r}:\n'
                 '    result = CliRunner().invoke(main, [*args, "--help"])\n'
                 '    assert result.exit_code == 0, (args, result.output)\n')

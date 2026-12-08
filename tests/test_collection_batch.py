@@ -9,10 +9,10 @@ from unittest.mock import patch
 from click.testing import CliRunner
 from openai import OpenAI
 
-from posthoc_watermarking import watermarking
-from posthoc_watermarking import cli, collection_batch
-from posthoc_watermarking import collection
-from posthoc_watermarking import provider
+from traitmark import watermarking
+from traitmark import cli, collection_batch
+from traitmark import collection
+from traitmark import provider
 from tests import temporary_working_directory
 
 
@@ -149,7 +149,7 @@ class CollectionBatchTests(unittest.TestCase):
 
         import random
 
-        from posthoc_watermarking.scoring import difference, random_key_vector, unit
+        from traitmark.scoring import difference, random_key_vector, unit
 
         rng = random.Random(42)
         key_vectors = [random_key_vector(rng, 128) for _ in range(8)]
@@ -238,7 +238,7 @@ class CollectionBatchTests(unittest.TestCase):
             """Provide candidates for the test."""
 
             self.assertFalse(options['batch'])
-            from posthoc_watermarking.scoring import Sentence
+            from traitmark.scoring import Sentence
             return [Sentence((1., 0.), [(1., 0.)], (1., 0.)) for _ in sentences], [[s] for s in sentences]
         with patch.object(watermarking, 'api_client', return_value=nullcontext(None)), \
                 patch.object(watermarking, 'load_candidates', side_effect=candidates) as load:

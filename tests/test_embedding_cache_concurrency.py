@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
-from posthoc_watermarking import provider
+from traitmark import provider
 from tests import temporary_working_directory
 
 

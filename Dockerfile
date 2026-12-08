@@ -8,4 +8,4 @@ COPY src /app/src
 RUN python3 -m pip install --no-deps /app
 
 EXPOSE 8000
-ENTRYPOINT ["posthoc-watermarking", "serve", "--host", "0.0.0.0"]
+ENTRYPOINT ["traitmark", "serve", "--host", "0.0.0.0"]

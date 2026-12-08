@@ -16,10 +16,10 @@ try:
 except ImportError:
     import httpx
 
-from posthoc_watermarking import watermarking
-from posthoc_watermarking import cli as c
-from posthoc_watermarking import provider
-from posthoc_watermarking import rewrites
+from traitmark import watermarking
+from traitmark import cli as c
+from traitmark import provider
+from traitmark import rewrites
 
 
 class CliTests(unittest.TestCase):
