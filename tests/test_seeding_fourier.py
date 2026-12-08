@@ -14,10 +14,10 @@ import numpy as np
 import pysbd
 from click.testing import CliRunner
 
-from posthoc_watermarking import watermarking
-from posthoc_watermarking import cli, rewrites, scoring
-from posthoc_watermarking.numba_kernels import fourier_comparison_hits, fourier_projected_hits, fourier_sign_hits
-from posthoc_watermarking.seeding import FourierSearch, FourierSeeding, normalized
+from traitmark import watermarking
+from traitmark import cli, rewrites, scoring
+from traitmark.numba_kernels import fourier_comparison_hits, fourier_projected_hits, fourier_sign_hits
+from traitmark.seeding import FourierSearch, FourierSeeding, normalized
 
 
 class FourierSeedingTests(unittest.TestCase):

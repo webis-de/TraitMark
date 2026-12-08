@@ -13,12 +13,12 @@ from unittest.mock import patch
 import pysbd
 from click.testing import CliRunner
 
-from posthoc_watermarking import watermarking
-from posthoc_watermarking import cli as c
-from posthoc_watermarking import rewrites
-from posthoc_watermarking import scoring as scoring_module
-from posthoc_watermarking.detection import complete_detection_statistics, detection_statistics
-from posthoc_watermarking.seeding import SemanticLSH, normalized, seeding_metadata
+from traitmark import watermarking
+from traitmark import cli as c
+from traitmark import rewrites
+from traitmark import scoring as scoring_module
+from traitmark.detection import complete_detection_statistics, detection_statistics
+from traitmark.seeding import SemanticLSH, normalized, seeding_metadata
 
 
 class SemanticLSHTests(unittest.TestCase):

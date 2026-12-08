@@ -2,7 +2,7 @@ import json
 import math
 import unittest
 
-from posthoc_watermarking.detection import detection_statistics, render_detection
+from traitmark.detection import detection_statistics, render_detection
 
 
 class DetectionTests(unittest.TestCase):

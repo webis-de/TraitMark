@@ -10,10 +10,10 @@ from unittest.mock import patch
 import numpy as np
 from click.testing import CliRunner
 
-from posthoc_watermarking import watermarking
-from posthoc_watermarking import cli, collection_batch
-from posthoc_watermarking.embedding_transform import fit_transform
-from posthoc_watermarking.seeding import FourierSeeding
+from traitmark import watermarking
+from traitmark import cli, collection_batch
+from traitmark.embedding_transform import fit_transform
+from traitmark.seeding import FourierSeeding
 
 
 class EmbeddingTransformTests(unittest.TestCase):

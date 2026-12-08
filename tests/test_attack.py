@@ -3,8 +3,8 @@ from unittest.mock import patch
 
 from click.testing import CliRunner
 
-from posthoc_watermarking.attack import select_candidate
-from posthoc_watermarking.cli import main
+from traitmark.attack import select_candidate
+from traitmark.cli import main
 from tests import temporary_working_directory
 
 
@@ -27,7 +27,7 @@ class AttackTests(unittest.TestCase):
     def test_synonym_rate_targets_category_and_caps_at_usable_synonyms(self):
         import re
         from types import SimpleNamespace
-        from posthoc_watermarking.attack import SynonymAttack
+        from traitmark.attack import SynonymAttack
 
         attack = SynonymAttack.__new__(SynonymAttack)
         attack.tokenizer = SimpleNamespace(span_tokenize=lambda text: (m.span() for m in re.finditer(r'\w+', text)))
@@ -46,7 +46,7 @@ class AttackTests(unittest.TestCase):
         import re
         from pathlib import Path
         from types import SimpleNamespace
-        from posthoc_watermarking.attack import SynonymAttack
+        from traitmark.attack import SynonymAttack
 
         attack = SynonymAttack.__new__(SynonymAttack)
         attack.tokenizer = SimpleNamespace(span_tokenize=lambda text: (m.span() for m in re.finditer(r'\w+', text)))
@@ -54,7 +54,7 @@ class AttackTests(unittest.TestCase):
         attack.synonyms = lambda word, tag: ['first'] if word == 'one' else []
         attack.seed, attack.replace, attack.rate = 42, 'all', .5
         attack.category_words = attack.replaced_words = 0
-        with temporary_working_directory(), patch('posthoc_watermarking.attack.SynonymAttack', return_value=attack):
+        with temporary_working_directory(), patch('traitmark.attack.SynonymAttack', return_value=attack):
             Path('in.jsonl').write_text('{"id": 1, "text": "one two"}\n{"id": 2, "text": "three four"}\n')
             result = CliRunner().invoke(main, ['attack-many', 'synonyms', 'in.jsonl', 'out.jsonl',
                                                '--rate', '.5', '--replace', 'all'])
@@ -64,7 +64,7 @@ class AttackTests(unittest.TestCase):
     def test_synonym_rates_use_selected_word_category(self):
         import re
         from types import SimpleNamespace
-        from posthoc_watermarking.attack import SynonymAttack
+        from traitmark.attack import SynonymAttack
 
         for category, expected_total, expected_replacements in [('all', 4, 2), ('content-words', 2, 1)]:
             with self.subTest(category=category):
@@ -86,7 +86,7 @@ class AttackTests(unittest.TestCase):
             Path('input.txt').write_text('First. Second.')
             for group in ('attack', 'attack-many'):
                 for method in ('synonyms', 'sentence-merges'):
-                    with self.subTest(group=group, method=method), patch('posthoc_watermarking.attack.process') as process:
+                    with self.subTest(group=group, method=method), patch('traitmark.attack.process') as process:
                         result = runner.invoke(main, [group, method, 'input.txt', 'output.txt',
                                                       '--rate', '0.1', '--rate', '0.25'])
                         self.assertEqual(result.exit_code, 0, result.output)
@@ -101,7 +101,7 @@ class AttackTests(unittest.TestCase):
         from threading import Lock
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from posthoc_watermarking.attack import BigramOpenAIAttack
+        from traitmark.attack import BigramOpenAIAttack
 
         attack = BigramOpenAIAttack.__new__(BigramOpenAIAttack)
         attack.client = Mock()
@@ -125,7 +125,7 @@ class AttackTests(unittest.TestCase):
         from contextlib import nullcontext
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from posthoc_watermarking.attack import BigramAttack
+        from traitmark.attack import BigramAttack
 
         attack = BigramAttack.__new__(BigramAttack)
         attack.torch = SimpleNamespace(inference_mode=nullcontext)
@@ -148,7 +148,7 @@ class AttackTests(unittest.TestCase):
     def test_long_sentence_chunks_preserve_all_text(self):
         """Check that long sentence chunks preserve all text."""
 
-        from posthoc_watermarking.attack import BigramAttack
+        from traitmark.attack import BigramAttack
 
         attack = BigramAttack.__new__(BigramAttack)
         attack.tokenizer = lambda text, **kwargs: {'input_ids': list(range(len(text.split()) + 1))}
@@ -183,7 +183,7 @@ class AttackTests(unittest.TestCase):
         with temporary_working_directory():
             with open('in.jsonl', 'w') as f:
                 f.write('{"id": 3, "text": "First."}\n{"id": "x", "text": "Second."}\n')
-            with patch('posthoc_watermarking.attack.BigramAttack') as attack:
+            with patch('traitmark.attack.BigramAttack') as attack:
                 attack.return_value.text.side_effect = lambda text: text.upper()
                 result = runner.invoke(main, ['attack-many', 'bigram', 'in.jsonl', 'out.jsonl'])
             self.assertEqual(result.exit_code, 0, result.output)
@@ -197,7 +197,7 @@ class AttackTests(unittest.TestCase):
 
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from posthoc_watermarking.attack import FullParaphraseAttack
+        from traitmark.attack import FullParaphraseAttack
         client = Mock()
         client.responses.create.return_value = SimpleNamespace(status='completed', output_text='Rewritten.')
         self.assertEqual(FullParaphraseAttack(client, 'gpt-6-luna').text('Source text.'), 'Rewritten.')
@@ -208,7 +208,7 @@ class AttackTests(unittest.TestCase):
 
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from posthoc_watermarking.attack import FullParaphraseAttack
+        from traitmark.attack import FullParaphraseAttack
         client = Mock()
         client.responses.create.return_value = SimpleNamespace(
             status='incomplete', output_text='partial',
@@ -222,7 +222,7 @@ class AttackTests(unittest.TestCase):
 
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from posthoc_watermarking.attack import FullParaphraseAttack
+        from traitmark.attack import FullParaphraseAttack
 
         client = Mock()
         client.responses.create.return_value = SimpleNamespace(
@@ -236,7 +236,7 @@ class AttackTests(unittest.TestCase):
 
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from posthoc_watermarking.attack import BigramOpenAIAttack
+        from traitmark.attack import BigramOpenAIAttack
 
         attack = BigramOpenAIAttack.__new__(BigramOpenAIAttack)
         attack.client = Mock()
@@ -251,7 +251,7 @@ class AttackTests(unittest.TestCase):
         """Check that parallel paraphrases and failure drain."""
 
         from threading import Barrier
-        from posthoc_watermarking.attack import parallel_paraphrases
+        from traitmark.attack import parallel_paraphrases
         barrier = Barrier(2, timeout=3)
 
         class Attack:
@@ -272,7 +272,7 @@ class AttackTests(unittest.TestCase):
     def test_content_filter_skips_record_and_continues(self):
         """Check that content filter skips record and continues."""
 
-        from posthoc_watermarking.attack import ContentFiltered, parallel_paraphrases
+        from traitmark.attack import ContentFiltered, parallel_paraphrases
 
         class Attack:
             def text(self, value):
@@ -292,7 +292,7 @@ class AttackTests(unittest.TestCase):
         runner = CliRunner()
         with temporary_working_directory():
             Path('in.jsonl').write_text('{"id": 1, "text": "first"}\n{"id": 2, "text": "second"}\n')
-            with patch('posthoc_watermarking.attack.BigramAttack') as attack:
+            with patch('traitmark.attack.BigramAttack') as attack:
                 attack.return_value.text.side_effect = ['FIRST', RuntimeError('interrupted')]
                 result = runner.invoke(main, ['attack-many', 'bigram', 'in.jsonl', 'out.jsonl'])
                 self.assertNotEqual(result.exit_code, 0)
@@ -312,7 +312,7 @@ class AttackTests(unittest.TestCase):
         with temporary_working_directory():
             Path('input/nested').mkdir(parents=True)
             Path('input/nested/a.txt').write_text('hello')
-            with patch('posthoc_watermarking.attack.BigramAttack') as attack:
+            with patch('traitmark.attack.BigramAttack') as attack:
                 attack.return_value.text.return_value = 'rewritten'
                 result = runner.invoke(main, ['attack-many', 'bigram', 'input', 'output'])
             self.assertEqual(result.exit_code, 0, result.output)
@@ -325,7 +325,7 @@ class AttackTests(unittest.TestCase):
         runner = CliRunner()
         with temporary_working_directory():
             Path('input').write_text('{"id":1,"text":"hello"}\n')
-            with patch('posthoc_watermarking.attack.BigramAttack') as attack:
+            with patch('traitmark.attack.BigramAttack') as attack:
                 attack.return_value.text.return_value = 'rewritten'
                 result = runner.invoke(main, ['attack-many', 'bigram', 'input', 'output'])
                 self.assertEqual(result.exit_code, 0, result.output)
@@ -342,7 +342,7 @@ class AttackTests(unittest.TestCase):
             records = [{'id': 1, 'text': 'first', 'prompt': 'original prompt'},
                        {'id': 2, 'text': 'second', 'prompt': 'another prompt'}]
             Path('in.jsonl').write_text(''.join(json.dumps(record) + '\n' for record in records))
-            with patch('posthoc_watermarking.attack.BigramAttack') as attack:
+            with patch('traitmark.attack.BigramAttack') as attack:
                 attack.return_value.text.side_effect = ['FIRST', RuntimeError('interrupted')]
                 result = runner.invoke(main, ['attack-many', 'bigram', 'in.jsonl', 'out.jsonl'])
                 self.assertNotEqual(result.exit_code, 0)
@@ -371,7 +371,7 @@ class AttackTests(unittest.TestCase):
         runner = CliRunner()
         with temporary_working_directory():
             Path('input.txt').write_text('Source text.')
-            with patch('posthoc_watermarking.attack.LocalFullParaphraseAttack') as attack:
+            with patch('traitmark.attack.LocalFullParaphraseAttack') as attack:
                 attack.return_value.text.return_value = 'Local rewrite.'
                 result = runner.invoke(main, [
                     'attack', 'full-paraphrase', 'input.txt', 'output.txt',

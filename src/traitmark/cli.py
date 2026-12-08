@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Command-line entry point: ``posthoc-watermarking <command>``.
+"""Command-line entry point: ``traitmark <command>``.
 
 This module only declares commands, parses and validates their options, and hands
 over to the library. To keep ``--help`` and argument errors fast, it must not

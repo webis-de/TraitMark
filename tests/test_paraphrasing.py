@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from openai import BadRequestError, OpenAIError
 import httpx2
-from posthoc_watermarking import paraphrasing as p
+from traitmark import paraphrasing as p
 
 
 def response(candidates, status='completed'):

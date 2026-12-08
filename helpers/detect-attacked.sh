@@ -30,7 +30,7 @@ semfield_python=${SEMFIELD_PYTHON:-$(checkout_python "$semfield_dir" SEMFIELD)}
 [[ -f "$semfield_dir/semfield/semfield.py" ]] || { echo 'Missing SemField code in checkout.' >&2; exit 1; }
 [[ -d "$input_root" ]] || { echo "Missing input directory: $input_root" >&2; exit 1; }
 
-detect=(uv run posthoc-watermarking detect-many)
+detect=(uv run traitmark detect-many)
 if [[ -f "$root/openai.key" ]]; then
     detect+=(--api-key "$root/openai.key")
 fi

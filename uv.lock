@@ -4077,72 +4077,6 @@ wheels = [
 ]
 
 [[package]]
-name = "posthoc-watermarking"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "click" },
-    { name = "numba" },
-    { name = "numpy", version = "2.3.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or sys_platform == 'emscripten' or sys_platform == 'win32'" },
-    { name = "openai" },
-    { name = "pysbd" },
-    { name = "scipy" },
-    { name = "scipy-stubs" },
-    { name = "statsmodels" },
-    { name = "tqdm" },
-]
-
-[package.optional-dependencies]
-attack = [
-    { name = "bert-score" },
-    { name = "nltk" },
-    { name = "sentencepiece" },
-    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or sys_platform == 'win32'" },
-    { name = "transformers" },
-]
-bertscore = [
-    { name = "bert-score" },
-    { name = "transformers" },
-]
-inference = [
-    { name = "vllm", marker = "sys_platform == 'linux'" },
-]
-notebook = [
-    { name = "jupyterlab" },
-    { name = "matplotlib" },
-    { name = "pandas" },
-    { name = "seaborn" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "bert-score", marker = "extra == 'attack'", specifier = ">=0.3.13" },
-    { name = "bert-score", marker = "extra == 'bertscore'", specifier = ">=0.3.13" },
-    { name = "click", specifier = ">=8.1" },
-    { name = "jupyterlab", marker = "extra == 'notebook'", specifier = ">=4.6.6" },
-    { name = "matplotlib", marker = "extra == 'notebook'", specifier = ">=3.8" },
-    { name = "nltk", marker = "extra == 'attack'", specifier = ">=3.9" },
-    { name = "numba", specifier = ">=0.62" },
-    { name = "numpy", specifier = ">=1.26" },
-    { name = "openai", specifier = ">=3.59.0,<4" },
-    { name = "pandas", marker = "extra == 'notebook'", specifier = ">=2.2" },
-    { name = "pysbd", specifier = ">=0.3.4" },
-    { name = "scipy", specifier = ">=1.11" },
-    { name = "scipy-stubs", specifier = "~=1.18.1" },
-    { name = "seaborn", marker = "extra == 'notebook'", specifier = ">=0.13" },
-    { name = "sentencepiece", marker = "extra == 'attack'", specifier = ">=0.2" },
-    { name = "statsmodels", specifier = ">=0.14" },
-    { name = "torch", marker = "extra == 'attack'", specifier = ">=2.7" },
-    { name = "tqdm", specifier = ">=4" },
-    { name = "transformers", marker = "extra == 'attack'", specifier = ">=4.41,<5" },
-    { name = "transformers", marker = "extra == 'bertscore'", specifier = ">=4.41,<5" },
-    { name = "vllm", marker = "sys_platform == 'linux' and extra == 'inference'", specifier = ">=0.11" },
-]
-provides-extras = ["attack", "bertscore", "inference", "notebook"]
-
-[[package]]
 name = "prometheus-client"
 version = "0.26.0"
 source = { registry = "https://pypi.org/simple" }
@@ -6030,6 +5964,72 @@ sdist = { url = "https://files.pythonhosted.org/packages/2c/2e/a7fbfe268c8a3b325
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ad/66/0d785f0bc5e4315a96c989bb476d0fc07ea4f85132550c7b156ca2035d52/traitlets-5.16.1-py3-none-any.whl", hash = "sha256:f775618166caa0396c8e337099240f2bd3e5e917d203b2e6fbe21a58d3cb1f6b", size = 86211, upload-time = "2026-08-03T08:32:34.48Z" },
 ]
+
+[[package]]
+name = "traitmark"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "click" },
+    { name = "numba" },
+    { name = "numpy", version = "2.3.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or sys_platform == 'emscripten' or sys_platform == 'win32'" },
+    { name = "openai" },
+    { name = "pysbd" },
+    { name = "scipy" },
+    { name = "scipy-stubs" },
+    { name = "statsmodels" },
+    { name = "tqdm" },
+]
+
+[package.optional-dependencies]
+attack = [
+    { name = "bert-score" },
+    { name = "nltk" },
+    { name = "sentencepiece" },
+    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'emscripten' or sys_platform == 'win32'" },
+    { name = "transformers" },
+]
+bertscore = [
+    { name = "bert-score" },
+    { name = "transformers" },
+]
+inference = [
+    { name = "vllm", marker = "sys_platform == 'linux'" },
+]
+notebook = [
+    { name = "jupyterlab" },
+    { name = "matplotlib" },
+    { name = "pandas" },
+    { name = "seaborn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "bert-score", marker = "extra == 'attack'", specifier = ">=0.3.13" },
+    { name = "bert-score", marker = "extra == 'bertscore'", specifier = ">=0.3.13" },
+    { name = "click", specifier = ">=8.1" },
+    { name = "jupyterlab", marker = "extra == 'notebook'", specifier = ">=4.6.6" },
+    { name = "matplotlib", marker = "extra == 'notebook'", specifier = ">=3.8" },
+    { name = "nltk", marker = "extra == 'attack'", specifier = ">=3.9" },
+    { name = "numba", specifier = ">=0.62" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "openai", specifier = ">=3.59.0,<4" },
+    { name = "pandas", marker = "extra == 'notebook'", specifier = ">=2.2" },
+    { name = "pysbd", specifier = ">=0.3.4" },
+    { name = "scipy", specifier = ">=1.11" },
+    { name = "scipy-stubs", specifier = "~=1.18.1" },
+    { name = "seaborn", marker = "extra == 'notebook'", specifier = ">=0.13" },
+    { name = "sentencepiece", marker = "extra == 'attack'", specifier = ">=0.2" },
+    { name = "statsmodels", specifier = ">=0.14" },
+    { name = "torch", marker = "extra == 'attack'", specifier = ">=2.7" },
+    { name = "tqdm", specifier = ">=4" },
+    { name = "transformers", marker = "extra == 'attack'", specifier = ">=4.41,<5" },
+    { name = "transformers", marker = "extra == 'bertscore'", specifier = ">=4.41,<5" },
+    { name = "vllm", marker = "sys_platform == 'linux' and extra == 'inference'", specifier = ">=0.11" },
+]
+provides-extras = ["attack", "bertscore", "inference", "notebook"]
 
 [[package]]
 name = "transformers"

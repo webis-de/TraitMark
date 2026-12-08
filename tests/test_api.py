@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 import click
 
-import posthoc_watermarking as pw
-from posthoc_watermarking import cli, watermarking
+import traitmark as pw
+from traitmark import cli, watermarking
 from tests.test_cli_entrypoint import loaded_heavy_modules
 
 DIMENSIONS = 4
@@ -54,9 +54,9 @@ TEXT = ' '.join(f'Sentence number {index} is here.' for index in range(12))
 
 class InterfaceTests(unittest.TestCase):
     def test_package_exports_the_api_without_heavy_imports(self):
-        """``import posthoc_watermarking`` must stay as cheap as the CLI."""
+        """``import traitmark`` must stay as cheap as the CLI."""
 
-        self.assertEqual(loaded_heavy_modules('import posthoc_watermarking as pw; pw.embed, pw.detect'), [])
+        self.assertEqual(loaded_heavy_modules('import traitmark as pw; pw.embed, pw.detect'), [])
         self.assertTrue(set(pw.__all__) <= set(dir(pw)))
 
     def test_defaults_match_the_cli(self):
@@ -167,8 +167,8 @@ class ApiKeyTests(unittest.TestCase):
     def test_batch_tracking_stores_only_a_fingerprint(self):
         """Batches remember which direct key submitted them without saving the key itself."""
 
-        from posthoc_watermarking.batch_tracking import key_reference, resolve_key_reference
-        from posthoc_watermarking.provider import ApiKey
+        from traitmark.batch_tracking import key_reference, resolve_key_reference
+        from traitmark.provider import ApiKey
 
         key = ApiKey('main-secret')
         reference = key_reference(key)
@@ -253,7 +253,7 @@ class AsyncTests(unittest.TestCase):
         import asyncio
         import threading
 
-        from posthoc_watermarking import api, batches
+        from traitmark import api, batches
 
         stopped = threading.Event()
 

@@ -9,10 +9,10 @@ from unittest.mock import patch
 
 from click.testing import CliRunner
 
-from posthoc_watermarking import watermarking
-from posthoc_watermarking import cli, semstamp
-from posthoc_watermarking.scoring import Sentence
-from posthoc_watermarking.rewrites import read_sentences
+from traitmark import watermarking
+from traitmark import cli, semstamp
+from traitmark.scoring import Sentence
+from traitmark.rewrites import read_sentences
 
 
 class SemStampTests(unittest.TestCase):

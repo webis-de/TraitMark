@@ -12,12 +12,12 @@ import pysbd
 from click.testing import CliRunner
 from scipy.stats import norm
 
-from posthoc_watermarking import watermarking
-from posthoc_watermarking import cli as c
-from posthoc_watermarking import reporting
-from posthoc_watermarking import rewrites
-from posthoc_watermarking import scoring
-from posthoc_watermarking.detection import detection_statistics, render_detection
+from traitmark import watermarking
+from traitmark import cli as c
+from traitmark import reporting
+from traitmark import rewrites
+from traitmark import scoring
+from traitmark.detection import detection_statistics, render_detection
 
 
 class TwoSidedTests(unittest.TestCase):

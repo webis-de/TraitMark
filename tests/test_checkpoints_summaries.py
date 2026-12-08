@@ -7,8 +7,8 @@ from unittest.mock import patch
 import click
 from click.testing import CliRunner
 
-from posthoc_watermarking.checkpoints import checkpoint_signature, result_settings, run_with_batch_checkpoint
-from posthoc_watermarking.summaries import read_detection_csv, report_collection_summary
+from traitmark.checkpoints import checkpoint_signature, result_settings, run_with_batch_checkpoint
+from traitmark.summaries import read_detection_csv, report_collection_summary
 
 
 class ResultSettingsTests(unittest.TestCase):

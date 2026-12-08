@@ -5,7 +5,7 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
-from posthoc_watermarking.cli import main
+from traitmark.cli import main
 
 
 class DetectionSummaryTests(unittest.TestCase):
