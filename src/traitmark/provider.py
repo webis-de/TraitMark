@@ -42,6 +42,8 @@ EMBEDDING_BATCH_SIZE = 32
 EMBEDDING_CACHE_FILE = 'embedding-cache.sqlite'
 # Several processes may share the cache, so wait generously for SQLite's writer lock.
 EMBEDDING_CACHE_TIMEOUT = 60
+# Cache entries stored under this endpoint match any endpoint, e.g. for vectors from interchangeable local servers.
+ANY_ENDPOINT = '*'
 MAX_ERROR_DETAIL_CHARS = 1000
 
 
@@ -140,8 +142,10 @@ def embed_cached(
 ) -> list[Vector | None]:
     """Embed texts through the embedding cache, requesting only texts missing from it.
 
-    Entries are keyed by endpoint, model, dimensions and the SHA-256 hash of the text. Each distinct text is
-    requested once, and unavailable (rejected) embeddings are not cached, so they are retried on the next run.
+    Entries are keyed by endpoint, model, dimensions and the SHA-256 hash of the text. Entries stored under the
+    endpoint ``ANY_ENDPOINT`` match any endpoint, but an entry for the specific endpoint takes precedence. New
+    entries are always stored under the specific endpoint. Each distinct text is requested once, and unavailable
+    (rejected) embeddings are not cached, so they are retried on the next run.
     """
 
     endpoint = str(client.base_url).rstrip('/')
@@ -150,8 +154,9 @@ def embed_cached(
     with closing(open_embedding_cache(cache_path)) as db:
         found = {}
         for digest in set(hashes):
-            row = db.execute('SELECT vector FROM embeddings WHERE endpoint=? AND model=? AND dimensions=? '
-                             'AND hash=?', (endpoint, model, dimensions, digest)).fetchone()
+            row = db.execute('SELECT vector FROM embeddings WHERE endpoint IN (?, ?) AND model=? AND dimensions=? '
+                             'AND hash=? ORDER BY endpoint = ? LIMIT 1',
+                             (endpoint, ANY_ENDPOINT, model, dimensions, digest, ANY_ENDPOINT)).fetchone()
             if row:
                 found[digest] = tuple(json.loads(row[0]))
 

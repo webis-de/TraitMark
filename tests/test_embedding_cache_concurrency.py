@@ -80,6 +80,27 @@ class EmbeddingCacheConcurrencyTests(unittest.TestCase):
             with sqlite3.connect('embedding-cache.sqlite') as db:
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM embeddings').fetchone()[0], 3)
 
+    def test_wildcard_endpoint_matches_any_endpoint_but_specific_endpoint_wins(self):
+        import hashlib
+
+        with TemporaryDirectory() as directory, temporary_working_directory(Path(directory)):
+            client = MagicMock()
+            client._embedding_cache_enabled = True
+            client.base_url = 'https://example.test/v1/'
+            digest = {text: hashlib.sha256(text.encode()).hexdigest() for text in ('one', 'two')}
+            provider.open_embedding_cache(Path('embedding-cache.sqlite')).close()
+            with sqlite3.connect('embedding-cache.sqlite') as db:
+                db.executemany('INSERT INTO embeddings VALUES (?, ?, ?, ?, ?)', [
+                    (provider.ANY_ENDPOINT, 'model', 2, digest['one'], '[1.0, 0.0]'),
+                    (provider.ANY_ENDPOINT, 'model', 2, digest['two'], '[1.0, 0.0]'),
+                    ('https://example.test/v1', 'model', 2, digest['two'], '[0.0, 1.0]'),
+                ])
+
+            vectors = provider.embed_vectors(client, ['one', 'two'], 'model', 2, progress=False)
+
+            self.assertEqual(vectors, [(1., 0.), (0., 1.)])
+            client.embeddings.create.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
