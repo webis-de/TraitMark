@@ -66,7 +66,8 @@ The watermarking functionality is also exposed as a Python API:
 import traitmark
 
 api = traitmark.ApiConfig(api_key='sk-...')
-result = traitmark.embed('First sentence. Second sentence. Third sentence. Fourth sentence.', api=api)
+result = traitmark.embed(
+    'First sentence. Second sentence. Third sentence. Fourth sentence.', api=api)
 print(result.text)  # The watermarked text
 
 detection = traitmark.detect(result.text, api=api)
@@ -82,7 +83,8 @@ printed or saved:
 config = traitmark.WatermarkConfig(scoring='contrastive', seeding='fourier', seed=1234)
 api = traitmark.ApiConfig(endpoint='http://localhost:8000/v1', api_key_file='openai.key')
 
-result = traitmark.embed(text, config, api=api, paraphrase_model='Qwen/Qwen3-8B', thinking_effort='none')
+result = traitmark.embed(text, config, api=api, paraphrase_model='Qwen/Qwen3-8B',
+                         thinking_effort='none')
 detection = traitmark.detect(result.text, config, api=api)
 ```
 
