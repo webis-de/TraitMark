@@ -6,8 +6,8 @@ The tool paraphrases each sentence several times and picks the paraphrases whose
 seeded key vectors. A detector that knows the seed tests whether a text shows this alignment more strongly than chance
 would allow.
 
-This repository contains code and data for the paper *Leaving a Trait With TraitMark: Semantic Post-Hoc Text
-Watermarking*.
+This repository contains code and data for the paper **Leaving a Trait With TraitMark: Semantic Post-Hoc Text
+Watermarking** (Bevendorff et al., 2026).
 
 ## Installation
 
@@ -20,18 +20,21 @@ The default models are served by OpenAI. Set your API key:
 export OPENAI_API_KEY='your-api-key'
 ```
 
-## Quick start
+## Quick Start
 
 ```sh
 uv run traitmark embed input.txt watermarked.txt
 uv run traitmark detect watermarked.txt
 ```
 
-`embed` writes the watermarked text and reports how detectable it is. `detect` prints a z-score, a p-value, and whether
-the watermark was detected at the chosen significance level (`--alpha`, default 0.01).
+`embed` writes the watermarked text and reports how detectable it is. `detect` prints a Z-score, a p-value, and whether
+the watermark was detected at the chosen significance level (`--alpha`, default: 0.01) for a set key (`--seed`, default:
+`42`).
 
 Detection must use the same settings as embedding. In particular, `--seed`, `--scoring`, `--seeding`,
 `--embedding-model`, `--dimensions` and `--language` must match.
+
+**NOTE:** You should always set a strong and randomly chosen key via `--seed` for any sort of production use.
 
 Sentence embeddings are cached in `embedding-cache.sqlite` in the current working directory. Reusing the cache reduces
 embedding requests and their cost, and preserves the same vectors across runs for reproducibility. Cache entries are
@@ -39,7 +42,7 @@ specific to the endpoint, model, dimensions, and input text. Use `--no-cache` to
 
 Run `uv run traitmark --help` for a list of commands and `<command> --help` for all their options.
 
-## Choosing a method
+## Choosing a Method
 
 Two options decide how the watermark works. The defaults suit most uses.
 
@@ -88,7 +91,8 @@ result = traitmark.embed(text, config, api=api, paraphrase_model='Qwen/Qwen3-8B'
 detection = traitmark.detect(result.text, config, api=api)
 ```
 
-**NOTE:** The default watermark key seed is `42`, which should definitely be changed with a custom `WatermarkConfig`.
+**NOTE:** As for the CLI, the default watermark key seed here is also `42`, which should definitely be changed with a
+custom `WatermarkConfig`.
 
 The API calls map to the CLI endpoints as follows:
 
@@ -114,7 +118,7 @@ Pass `batch=True` to use the OpenAI Batch API. If a batch run is interrupted, ca
 arguments reconnects to the submitted batches. Cancelling an asynchronous batch run stops it at its next status check.
 The batches keep running on the server, and the next call with the same arguments picks them up.
 
-## Processing collections
+## Processing Collections
 
 `embed-many` and `detect-many` take a directory of `.txt` files or a JSONL file with one document per line:
 
@@ -127,8 +131,7 @@ uv run traitmark embed-many texts.jsonl watermarked.jsonl
 uv run traitmark detect-many watermarked.jsonl results.csv
 ```
 
-- Embedding a JSONL file writes JSONL. `embed-many` also writes a blind-detection CSV next to it (`watermarked.csv`).
-- Detection writes one CSV row of statistics per document.
+- `embed-many` also writes a blind-detection CSV report next to the watermarked output file (`watermarked.csv`).
 - Directory input with an output directory writes one file per document, keeping the relative paths.
 - Both commands end with a summary across all documents. Omit the output of `detect-many` to only print the results.
 - To print the summary of a saved CSV again, run `uv run traitmark summary results.csv`.
@@ -138,12 +141,12 @@ settings starts over, after asking for confirmation.
 
 Use `-j` to set how many requests (or, for detection, worker processes) run in parallel.
 
-## Using the OpenAI Batch API
+### Using the OpenAI Batch API
 
 Add `--batch` to submit requests through the cheaper, slower Batch API. This needs an output file. Rerunning the same
 command reconnects to batches that were already submitted, and adding `--cancel` cancels them.
 
-## Using local models
+## Using Local Models
 
 Any OpenAI-compatible server works if it supports the Responses API with structured outputs and the embeddings API.
 Point the tool to it with `--endpoint` and choose matching models:
@@ -151,25 +154,23 @@ Point the tool to it with `--endpoint` and choose matching models:
 ```sh
 uv run traitmark embed input.txt watermarked.txt \
   --endpoint http://localhost:8000/v1/ \
-  --paraphrase-model Qwen/Qwen3-8B --embedding-model google/embeddinggemma-300m \
-  --thinking-effort none
+  --paraphrase-model Qwen/Qwen3-8B --embedding-model google/embeddinggemma-300m
 ```
 
-Qwen models usually need `--thinking-effort none`, as they tend to overthink the task.
+If the model exceeds the output token limit due to overthinking the task, try setting `--thinking-effort none`.
 
-To serve an embedding model and a paraphrase model on one endpoint with [vLLM](https://docs.vllm.ai/), install
-the `inference` extra (Linux) and run:
+To serve an embedding model and a paraphrase model on one endpoint with [vLLM](https://docs.vllm.ai/), install the
+`inference` extra (Linux) and run:
 
 ```sh
 uv run --extra inference traitmark serve \
   --paraphrase-model Qwen/Qwen3-8B --embedding-model google/embeddinggemma-300m
 ```
 
-Specify either model option or both. The endpoint is then available at `http://127.0.0.1:8000/v1`.
-The embedding and paraphrase servers default to 10% and 80% of GPU memory, respectively;
-see `serve --help` to change this. On Apple Silicon, install
-[vLLM Metal](https://github.com/vllm-project/vllm-metal#installation) so that `vllm` is on your `PATH`, then run
-`uv run traitmark serve` without the extra.
+Specify either model option or both. The endpoint is then available at `http://127.0.0.1:8000/v1`. The embedding and
+paraphrase servers default to 10% and 80% of GPU memory, respectively. See `serve --help` to change this. On Apple
+Silicon, install [vLLM Metal](https://github.com/vllm-project/vllm-metal#installation) so that `vllm` is on your `PATH`,
+then run `uv run traitmark serve` without the extra.
 
 The embedding server enables vLLM's dimension parameter so shorter embeddings can be requested. For models without
 Matryoshka training, this truncates the native vector, which can reduce embedding quality. Requested dimensions cannot
@@ -184,7 +185,7 @@ docker run --rm --gpus all --ipc=host -p 127.0.0.1:8000:8000 \
   watermark-inference --paraphrase-model Qwen/Qwen3-8B --embedding-model google/embeddinggemma-300m
 ```
 
-## Attacking watermarks
+## Attacking Watermarks
 
 The `attack` and `attack-many` commands modify watermarked texts to test how robust the watermark is:
 
@@ -208,7 +209,7 @@ uv run --extra attack traitmark attack-many bigram watermarked.jsonl attacked.js
   `--rate 0.1 --rate 0.25` writes `attacked-10.jsonl` and `attacked-25.jsonl`.
 - Interrupted `attack-many` runs resume by skipping documents that are already in the output.
 
-## Measuring text quality
+## Measuring Semantic Similarity
 
 BERTScore compares rewritten texts with their originals sentence by sentence (requires the `bertscore` extra):
 
@@ -220,21 +221,10 @@ uv run --extra bertscore traitmark bertscore-many originals.jsonl watermarked.js
 `bertscore-many` matches documents by ID. Give it several candidate collections to get the mean and standard deviation
 per document.
 
-## Reading the results
-
-- **Detection** reports the mean alignment score, a z-score, and a p-value. A p-value at or below `--alpha` means the
-  watermark was detected.
-- **Embedding** additionally reports whether the rewritten text is detectable without its original (blind detection).
-  For positional seeding, it also reports how much the scores improved over the original text.
-
-Detection gets more reliable with longer texts and more diverse paraphrases. The p-values are approximations. Before
-relying on them, check how often unwatermarked texts are detected. For Fourier seeding, `--fourier-resamples 999`
-calibrates the p-value against 999 random keys instead.
-
-## Advanced: centering and whitening embeddings
+## Advanced: Centering and Whitening Embeddings
 
 Embedding spaces are often anisotropic. A transform fitted on separate calibration texts can center or center and whiten
-the embeddings before scoring:
+the embeddings before scoring. This is needed especially for Fourier seeding with ordinary scoring.
 
 ```sh
 uv run traitmark fit-embedding-transform calibration.jsonl -o transform.json
@@ -242,10 +232,33 @@ uv run traitmark embed-many texts.jsonl watermarked.jsonl --embedding-transform 
 uv run traitmark detect-many watermarked.jsonl results.csv --embedding-transform transform.json
 ```
 
-## Development
+## Datasets and Cached Embeddings
 
-```sh
-uv run python -m unittest discover -s tests -t .
+The News dataset and Brown corpus sample used in the paper can be found unter `data/news.jsonl` and `data/brown.jsonl`.
+The other larger datasets, as well as the experimental results and cached embeddings can be found
+on [Zenodo](https://doi.org/10.5281/zenodo.24984589).
+
+Download the provided datasets and result batches and extract them to `data`. To reproduce the detection experiments,
+download `embedding-cache.sqlite`, and put it in the current working directory. Experiments using the OpenAI API
+need an OpenAI API key. However, as long as no paraphrases are requested and all sentences match a locally cached
+embedding, no actual API requests will be made. For reproducing the detection experiments only, a dummy API key is
+sufficient, therefore.
+
+The OpenAI embedding cache is bound to the OpenAI API endpoint. The `embeddinggemma-300m` embeddings can be used with
+any custom endpoint URL (including fake ones) as long as the model name is `embeddinggemma-300m`.
+
+## Cite
+
+If you TraitMark and / or our software, please consider citing the TraitMark paper as follows:
+
+```bibtex
+@InProceedings{bevendorff:2026e,
+  author =                   {Janek Bevendorff and Alexandra Kublikova and Henry Plutz and Benno Stein},
+  doi =                      {10.48550/arXiv.2612.14891},
+  journal =                  {CoRR},
+  month =                    jan,
+  title =                    {{Leaving a Trait With TraitMark: Semantic Post-Hoc Text Watermarking}},
+  volume =                   {abs/2612.14891},
+  year =                     2026
+}
 ```
-
-The tests mock all API calls, so they need neither API keys nor model servers.
