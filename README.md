@@ -256,7 +256,7 @@ If you use TraitMark and / or our software, please consider citing the TraitMark
   author =                   {Janek Bevendorff and Alexandra Kublikova and Henry Plutz and Benno Stein},
   doi =                      {10.48550/arXiv.2612.14891},
   journal =                  {CoRR},
-  month =                    jan,
+  month =                    dec,
   title =                    {{Leaving a Trait With TraitMark: Semantic Post-Hoc Text Watermarking}},
   volume =                   {abs/2612.14891},
   year =                     2026
