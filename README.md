@@ -249,7 +249,7 @@ any custom endpoint URL (including fake ones) as long as the model name is `embe
 
 ## Cite
 
-If you TraitMark and / or our software, please consider citing the TraitMark paper as follows:
+If you use TraitMark and / or our software, please consider citing the TraitMark paper as follows:
 
 ```bibtex
 @InProceedings{bevendorff:2026e,
