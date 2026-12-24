@@ -37,8 +37,10 @@ from .scoring import (Selection, Sentence, Vector, select_contrastive, select_or
                       select_semfield)
 
 
-# --resplit-long-sentences: the segmentation language then carries this suffix, so that it is recorded with every
-# setting and report that records the language, and detection segments like embedding.
+# --segmenter and --resplit-long-sentences: the segmentation language then carries these suffixes (in this order,
+# e.g. "en+yasbd+resplit"), so that they are recorded with every setting and report that records the language, and
+# detection segments like embedding. PySBD, the default, has no suffix.
+SEGMENTERS = ('pysbd', 'yasbd')
 RESPLIT_SUFFIX = '+resplit'
 # Sentences longer than this (in characters) are split again with quotation marks, brackets and dashes masked.
 RESPLIT_LENGTH = 500
@@ -46,6 +48,9 @@ RESPLIT_LENGTH = 500
 # marks (e.g. of quotations over several paragraphs) and apostrophes it takes for single quotes thus merge many
 # sentences into one.
 RESPLIT_MASK = re.compile('[' + re.escape('"\u201c\u201d\u201e\u00ab\u00bb\'\u2018\u2019()[]') + ']|-{2,}')
+# yasbd also pairs em and en dashes like brackets.
+YASBD_RESPLIT_MASK = re.compile(
+    '[' + re.escape('"\u201c\u201d\u201e\u00ab\u00bb\'\u2018\u2019()[]\u2014\u2013') + ']|-{2,}')
 
 
 # Hard-wrapped text: lines that a single line break continues are at most this long (in characters) ...
@@ -106,28 +111,53 @@ def rewrap(sentence: str, column: int, width: int) -> str:
     return ''.join(parts)
 
 
-def segmentation_language(language: str, resplit: bool) -> str:
-    """The segmentation language for ``--language`` and ``--resplit-long-sentences``."""
+def parse_segmentation_language(language: str) -> tuple[str, str, bool]:
+    """The language code, segmenter and whether to re-split long sentences of a segmentation language."""
 
-    return language + RESPLIT_SUFFIX if resplit and not language.endswith(RESPLIT_SUFFIX) else language
+    code, *options = language.split('+')
+    segmenter = next((option for option in options if option in SEGMENTERS), 'pysbd')
+    unknown = [option for option in options if option not in (*SEGMENTERS, RESPLIT_SUFFIX[1:])]
+    if unknown:
+        raise click.BadParameter(f'Unknown segmentation option: {"+".join(unknown)}.', param_hint='--language')
+    return code, segmenter, RESPLIT_SUFFIX[1:] in options
+
+
+def segmentation_language(language: str, resplit: bool, segmenter: str = 'pysbd') -> str:
+    """The segmentation language for ``--language``, ``--resplit-long-sentences`` and ``--segmenter``."""
+
+    code, current, current_resplit = parse_segmentation_language(language)
+    segmenter = segmenter if segmenter != 'pysbd' else current
+    return code + ('' if segmenter == 'pysbd' else f'+{segmenter}') + (RESPLIT_SUFFIX if resplit or current_resplit
+                                                                         else '')
 
 
 class Segmenter:
-    """PySBD sentence segmentation into character spans for a segmentation language (see
-    :func:`segmentation_language`).
+    """Sentence segmentation into character spans for a segmentation language (see :func:`segmentation_language`),
+    with PySBD or `yasbd <https://github.com/speedyk-005/yasbd-lib>`_ (the ``yasbd`` extra).
 
     In hard-wrapped text, line breaks within paragraphs are taken for spaces (see :func:`join_wrapped_lines`):
     the spans' offsets refer to the text, but their sentences have spaces in place of these line breaks.
 
     With re-splitting, each sentence longer than :data:`RESPLIT_LENGTH` characters that contains a character of
-    :data:`RESPLIT_MASK` is segmented again with those characters replaced by spaces. The spans still cover the
-    original text, quotation marks included.
+    :data:`RESPLIT_MASK` (with yasbd :data:`YASBD_RESPLIT_MASK`) is segmented again with those characters replaced
+    by spaces. The spans still cover the original text, quotation marks included.
     """
 
     def __init__(self, language: str):
-        self.resplit = language.endswith(RESPLIT_SUFFIX)
+        code, self.name, self.resplit = parse_segmentation_language(language)
+        self.mask = YASBD_RESPLIT_MASK if self.name == 'yasbd' else RESPLIT_MASK
+        if self.name == 'yasbd':
+            try:
+                from yasbd.utils.pysbd_adapter import Segmenter as YasbdSegmenter
+            except ImportError as exc:
+                raise click.UsageError('The yasbd segmenter needs the yasbd extra: install traitmark[yasbd].') from exc
+            try:
+                self.segmenter = YasbdSegmenter(language=code, char_span=True)
+            except Exception as exc:  # yasbd's UnsupportedLanguageError
+                raise click.BadParameter(str(exc), param_hint='--language') from exc
+            return
         try:
-            self.segmenter = pysbd.Segmenter(language=language.removesuffix(RESPLIT_SUFFIX), char_span=True)
+            self.segmenter = pysbd.Segmenter(language=code, char_span=True)
         except ValueError as exc:
             raise click.BadParameter(str(exc), param_hint='--language') from exc
 
@@ -137,10 +167,10 @@ class Segmenter:
             return spans
         result = []
         for span in spans:
-            if len(span.sent.strip()) <= RESPLIT_LENGTH or not RESPLIT_MASK.search(span.sent):
+            if len(span.sent.strip()) <= RESPLIT_LENGTH or not self.mask.search(span.sent):
                 result.append(span)
                 continue
-            masked = RESPLIT_MASK.sub(lambda match: ' ' * len(match.group()), span.sent)
+            masked = self.mask.sub(lambda match: ' ' * len(match.group()), span.sent)
             result.extend(TextSpan(span.sent[part.start:part.end], span.start + part.start, span.start + part.end)
                           for part in self.segmenter.segment(masked))
         return result

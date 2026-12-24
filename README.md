@@ -32,12 +32,18 @@ the watermark was detected at the chosen significance level (`--alpha`, default:
 `42`).
 
 Detection must use the same settings as embedding. In particular, `--seed`, `--scoring`, `--seeding`,
-`--embedding-model`, `--dimensions`, `--language` and `--resplit-long-sentences` must match.
+`--embedding-model`, `--dimensions`, `--language`, `--segmenter` and `--resplit-long-sentences` must match.
 
 Sentences are split with [PySBD](https://github.com/nipunsadvilkar/pySBD), which does not split inside quotations,
 brackets or around double hyphens. In texts with unpaired quotation marks, such as quotations over several
 paragraphs in older books, many sentences can thus be merged into one. `--resplit-long-sentences` splits sentences
 of more than 500 characters again while ignoring these characters.
+
+`--segmenter yasbd` splits sentences with [yasbd](https://github.com/speedyk-005/yasbd-lib) instead (requires the
+`yasbd` extra, e.g. `uv run --extra yasbd traitmark ...`). It is several times faster than PySBD, especially on long
+books, but splits differently, so texts must be detected with the segmenter they were embedded with. It merges
+sentences for the same reasons and also between em and en dashes, which `--resplit-long-sentences` then ignores
+as well. Reports record the segmenter and re-splitting with the language, e.g. `en+yasbd+resplit`.
 
 In hard-wrapped text (most lines continued by a single line break and at most 100 characters long), line breaks
 within paragraphs are taken for spaces, so that they do not end sentences. Rewritten sentences are wrapped to the

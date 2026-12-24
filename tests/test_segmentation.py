@@ -1,3 +1,4 @@
+import importlib.util
 import unittest
 import warnings
 from pathlib import Path
@@ -69,6 +70,42 @@ class SegmentationTests(unittest.TestCase):
         with self.assertRaises(click.BadParameter):
             Segmenter('xx+resplit')
 
+    def test_segmenter_is_part_of_the_language(self):
+        from traitmark.rewrites import parse_segmentation_language
+
+        self.assertEqual(segmentation_language('en', False, 'yasbd'), 'en+yasbd')
+        self.assertEqual(segmentation_language('en', True, 'yasbd'), 'en+yasbd+resplit')
+        self.assertEqual(segmentation_language('en+yasbd+resplit', True, 'pysbd'), 'en+yasbd+resplit')
+        self.assertEqual(segmentation_language('de', True), 'de+resplit')
+        self.assertEqual(parse_segmentation_language('en+yasbd+resplit'), ('en', 'yasbd', True))
+        self.assertEqual(parse_segmentation_language('en'), ('en', 'pysbd', False))
+        with self.assertRaises(click.BadParameter):
+            parse_segmentation_language('en+nonsense')
+
+    @unittest.skipUnless(importlib.util.find_spec('yasbd'), 'needs the yasbd extra')
+    def test_yasbd_segments_with_offsets_and_resplits_at_dashes(self):
+        text = 'He came home. "Yes," she said. Then it ended.'
+        spans = segment_text(text, 'en+yasbd')
+        self.assertEqual([span.sent.strip() for span in spans], ['He came home.', '"Yes," she said.', 'Then it ended.'])
+        for span in spans:
+            self.assertEqual(text[span.start:span.end], span.sent)
+        # yasbd also pairs em dashes, which only its re-split masks.
+        dashed = 'It lives in water\u2014which is rare\u2014and builds tubes. ' + ' '.join(
+            f'It eats plants number {index} and small animals of the stream\u2014mostly.' for index in range(20))
+        plain = segment_text(dashed, 'en+yasbd')
+        resplit = segment_text(dashed, 'en+yasbd+resplit')
+        self.assertGreaterEqual(len(resplit), len(plain))
+        self.assertTrue(all(len(span.sent.strip()) <= RESPLIT_LENGTH for span in resplit))
+        for span in resplit:
+            self.assertEqual(dashed[span.start:span.end].replace('\n', ' '), span.sent)
+        with self.assertRaises(click.BadParameter):
+            Segmenter('xx+yasbd')
+
+    def test_missing_yasbd_extra_is_reported(self):
+        with patch.dict('sys.modules', {'yasbd': None, 'yasbd.utils': None, 'yasbd.utils.pysbd_adapter': None}):
+            with self.assertRaisesRegex(click.UsageError, 'yasbd extra'):
+                Segmenter('en+yasbd')
+
     def test_cli_and_api_pass_it_as_the_language(self):
         for command, arguments in ((cli.embed, ['in.txt', 'out.txt']), (cli.detect, ['in.txt'])):
             with self.subTest(command=command.name), CliRunner().isolated_filesystem():
@@ -80,9 +117,16 @@ class SegmentationTests(unittest.TestCase):
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(run.call_args.kwargs['language'], 'en+resplit')
                 self.assertNotIn('resplit_long_sentences', run.call_args.kwargs)
-        options = watermark_options(WatermarkConfig(resplit_long_sentences=True), type(
+                self.assertNotIn('segmenter', run.call_args.kwargs)
+                with patch(target, return_value={}) as run:
+                    result = CliRunner().invoke(command, [*arguments, '--segmenter', 'yasbd',
+                                                          '--resplit-long-sentences'])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(run.call_args.kwargs['language'], 'en+yasbd+resplit')
+        options = watermark_options(WatermarkConfig(resplit_long_sentences=True, segmenter='yasbd'), type(
             'Api', (), {'options': lambda self: {}})())
         self.assertTrue(options['resplit_long_sentences'])
+        self.assertEqual(options['segmenter'], 'yasbd')
 
     def test_checkpoints_record_the_setting_and_keep_old_signatures(self):
         from traitmark.checkpoints import result_settings
@@ -92,6 +136,10 @@ class SegmentationTests(unittest.TestCase):
         self.assertEqual(result_settings({**old, 'resplit_long_sentences': True}),
                          result_settings({**old, 'language': 'en+resplit'}))
         self.assertNotEqual(result_settings({**old, 'language': 'en+resplit'}), result_settings(old))
+        self.assertEqual(result_settings({**old, 'resplit_long_sentences': False, 'segmenter': 'pysbd'}),
+                         result_settings(old))
+        self.assertEqual(result_settings({**old, 'resplit_long_sentences': True, 'segmenter': 'yasbd'}),
+                         result_settings({**old, 'language': 'en+yasbd+resplit'}))
 
 
 

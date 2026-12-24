@@ -117,6 +117,7 @@ class WatermarkConfig:
     :param language: Sentence segmentation language (PySBD language code).
     :param resplit_long_sentences: Split sentences over 500 characters again while ignoring quotation marks,
         brackets and double hyphens, which can merge many sentences into one.
+    :param segmenter: Sentence segmenter, ``pysbd`` or ``yasbd`` (needs the ``yasbd`` extra).
     :param lsh_bits: Number of hash hyperplanes for LSH seeding.
     :param lsh_margin: Minimum absolute cosine of rewrite candidates to the LSH hyperplanes.
     :param fourier_bandwidth: Embedding-space RBF bandwidth for Fourier seeding.
@@ -135,6 +136,7 @@ class WatermarkConfig:
     embedding_transform: PathLike | None = None
     language: str = 'en'
     resplit_long_sentences: bool = False
+    segmenter: str = 'pysbd'
     lsh_bits: int = 2
     lsh_margin: float = .01
     fourier_bandwidth: float = .5
@@ -587,7 +589,7 @@ def fit_embedding_transform(inputs: PathLike | list[PathLike], output: PathLike,
     return run_command(cli.fit_embedding_transform, {
         'inputs': inputs, 'output': output, 'mode': mode, 'api_key_file': api.key(), 'endpoint': api.endpoint,
         'embedding_model': config.embedding_model, 'dimensions': config.dimensions, 'language': config.language,
-        'resplit_long_sentences': config.resplit_long_sentences,
+        'resplit_long_sentences': config.resplit_long_sentences, 'segmenter': config.segmenter,
         'n_jobs': n_jobs, 'embedding_batch_size': api.embedding_batch_size, 'max_sentences': max_sentences,
     }, verbose)
 

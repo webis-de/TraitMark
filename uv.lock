@@ -4919,6 +4919,15 @@ wheels = [
 ]
 
 [[package]]
+name = "retrie"
+version = "0.3.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/51/bb/09905b04e64a992284d2e1b907be2f8ef293a3a0855a7db6948235493380/retrie-0.3.1.tar.gz", hash = "sha256:a18e7a3a75b2671e72a6ab5f76116ce8c2a7dabc61d683d796307d0909c122e3", size = 10409, upload-time = "2024-02-22T10:05:30.536Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bb/1a/0ab5362044d27c3639befa0ffb1c37bc6f1df0034cb7bd705aa4a8882264/retrie-0.3.1-py2.py3-none-any.whl", hash = "sha256:cb67a394f93e66d3ee35592c0c65192f8c1d7f36e6a98e73306e439e97bf8d9d", size = 9466, upload-time = "2024-02-22T10:05:28.149Z" },
+]
+
+[[package]]
 name = "rfc3339-validator"
 version = "0.1.4"
 source = { registry = "https://pypi.org/simple" }
@@ -6004,6 +6013,9 @@ notebook = [
     { name = "pandas" },
     { name = "seaborn" },
 ]
+yasbd = [
+    { name = "yasbd-lib" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -6028,8 +6040,9 @@ requires-dist = [
     { name = "transformers", marker = "extra == 'attack'", specifier = ">=4.41,<5" },
     { name = "transformers", marker = "extra == 'bertscore'", specifier = ">=4.41,<5" },
     { name = "vllm", marker = "sys_platform == 'linux' and extra == 'inference'", specifier = ">=0.11" },
+    { name = "yasbd-lib", marker = "extra == 'yasbd'", specifier = ">=1.1.1,<2" },
 ]
-provides-extras = ["attack", "bertscore", "inference", "notebook"]
+provides-extras = ["attack", "bertscore", "inference", "yasbd", "notebook"]
 
 [[package]]
 name = "transformers"
@@ -6656,6 +6669,19 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ef/30/93f5d471230c74ccd06255d0842739f86551f937f9e63a5e947853c6244a/yarl-1.25.1-cp315-cp315t-musllinux_1_2_s390x.whl", hash = "sha256:bdc8d8b8c22e9e43ac68316b5e6cf083dec537f4ec213cb4aa967b583bc3fa64", size = 116995, upload-time = "2026-09-15T19:34:49.972Z" },
     { url = "https://files.pythonhosted.org/packages/2b/80/c386593035ee3f9c6c6af0847b5578f2830c674794a9d7701b744a3ebd42/yarl-1.25.1-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:dfbf531053a0935f2e871bcd4753f90313688772ff8c017f5ea402e315a78c1f", size = 115570, upload-time = "2026-09-15T19:34:52.628Z" },
     { url = "https://files.pythonhosted.org/packages/54/22/318c7980066769c6bcd9221ed2248294f5698811da099013098c670565ed/yarl-1.25.1-py3-none-any.whl", hash = "sha256:681c758b0490f9e96b78e5fa8e8dc6e648e9185bb6eaebe73183c33ea0c445f3", size = 63617, upload-time = "2026-09-15T19:34:59.616Z" },
+]
+
+[[package]]
+name = "yasbd-lib"
+version = "1.1.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "regex" },
+    { name = "retrie" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/4a/19/25ff3b057a685886b4c5e3bf55360061e1d9f7467e08ff09f104ed242028/yasbd_lib-1.1.1.tar.gz", hash = "sha256:caf0807d0d35e2b1c233bd1495c1dc9905b650348f4a289741337f9973e7cc68", size = 119934, upload-time = "2026-12-17T15:00:27.428Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/26/60/8b4975547770ee45eb7edeb57b5c49acb01672e950154aaac48ddcabd3a6/yasbd_lib-1.1.1-py3-none-any.whl", hash = "sha256:370e5599dabcbc58a3de8cd04d60d460e26beb43b38f62490b9f1ebdc3f76b6b", size = 119551, upload-time = "2026-12-17T15:00:25.854Z" },
 ]
 
 [[package]]

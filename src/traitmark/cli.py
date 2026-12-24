@@ -177,6 +177,8 @@ watermark_options = apply_options(
                  callback=finite, help='Minimum cosine distance to partition boundaries for SemStamp candidates.'),
     click.option('-l', '--language', default='en', show_default=True,
                  help='PySBD sentence segmentation language code.'),
+    click.option('--segmenter', type=click.Choice(['pysbd', 'yasbd']), default='pysbd', show_default=True,
+                 help='Sentence segmenter. yasbd needs the yasbd extra. Detection must use the same.'),
     click.option('--resplit-long-sentences', is_flag=True,
                  help='Split sentences over 500 characters again while ignoring quotation marks, brackets and '
                       'double hyphens, which can merge many sentences into one. Detection must use it as well.'),
@@ -223,11 +225,12 @@ run_options = apply_options(
 
 
 def apply_segmentation(options: dict) -> None:
-    """Fold --resplit-long-sentences into the segmentation language, which records it wherever the language is
-    recorded (checkpoints, reports, detection statistics)."""
+    """Fold --segmenter and --resplit-long-sentences into the segmentation language, which records them wherever the
+    language is recorded (checkpoints, reports, detection statistics)."""
 
     from .rewrites import segmentation_language
-    options['language'] = segmentation_language(options['language'], options.pop('resplit_long_sentences', False))
+    options['language'] = segmentation_language(options['language'], options.pop('resplit_long_sentences', False),
+                                                options.pop('segmenter', 'pysbd'))
 
 
 def validate_watermark_options(options: dict, output: Path | None = None) -> None:
@@ -391,6 +394,8 @@ def summary(input_file: Path) -> None:
 @click.option('-e', '--embedding-model', default=DEFAULT_EMBEDDING_MODEL, show_default=True)
 @click.option('-d', '--dimensions', type=click.IntRange(min=1), default=128, show_default=True)
 @click.option('-l', '--language', default='en', show_default=True)
+@click.option('--segmenter', type=click.Choice(['pysbd', 'yasbd']), default='pysbd', show_default=True,
+              help='Sentence segmenter. Use the one of the watermark settings.')
 @click.option('--resplit-long-sentences', is_flag=True,
               help='Split sentences over 500 characters again while ignoring quotation marks, brackets and double '
                    'hyphens. Use it if the watermark settings use it.')
