@@ -410,6 +410,49 @@ def paraphrase_prefetcher(stack: ExitStack, pending, options: dict, n_jobs):
     return stack.enter_context(prefetching(prefetcher))
 
 
+class DocumentProgress:
+    """The progress bar of documents processed with paraphrase prefetching, which also counts the paraphrases
+    ready for documents not finished yet (see :meth:`.ParaphrasePrefetcher.progress`), so that it moves while the
+    next documents are paraphrased."""
+
+    def __init__(self, prefetcher, *, total: int, initial: int, interval: float = 1.):
+        from threading import Event, Lock, Thread
+
+        self.prefetcher, self.interval = prefetcher, interval
+        self.done = initial
+        self.lock = Lock()
+        self.stopped = Event()
+        self.bar = tqdm(total=total, initial=initial, desc='Processing', unit='document', position=0)
+        self.thread = Thread(target=self.run, daemon=True, name='document-progress')
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stopped.set()
+        self.thread.join()
+        with self.lock:
+            self.bar.n = self.done
+            self.bar.close()
+
+    def update(self) -> None:
+        with self.lock:
+            # One decimal, as the bar shows the count as it is.
+            self.bar.n = round(self.done + self.prefetcher.progress(), 1)
+            self.bar.refresh()
+
+    def finished(self, key) -> None:
+        self.prefetcher.finished(key)
+        with self.lock:
+            self.done += 1
+        self.update()
+
+    def run(self) -> None:
+        while not self.stopped.wait(self.interval):
+            self.update()
+
+
 def process_pending(db, operation, documents, done, output, directory, options):
     """Process the documents not yet in the checkpoint and commit their results."""
 
@@ -459,11 +502,17 @@ def process_pending(db, operation, documents, done, output, directory, options):
         results = scored_documents(operation, remaining, Path(temporary) / 'input.txt',
                                    Path(temporary) / 'rewritten.txt', options, prepared, pool,
                                    document_workers, chunk_size, prefetcher)
-        if pending:
+        progress = None
+        if pending and prefetcher is not None:
+            progress = stack.enter_context(DocumentProgress(prefetcher, total=len(documents),
+                                                            initial=len(documents) - len(pending)))
+        elif pending:
             results = tqdm(results, total=len(documents), initial=len(documents) - len(pending),
                            desc='Scoring' if batch_mode else 'Processing', unit='document', position=0)
 
         for index, (key, text, report, statistics) in enumerate(results, start=1):
+            if progress is not None:
+                progress.finished(key)
             db.execute('INSERT INTO results (id, text, report, statistics) VALUES (?, ?, ?, ?)',
                        (json.dumps(key), text, report, json.dumps(statistics) if statistics is not None else None))
             if index % commit_every == 0:

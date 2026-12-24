@@ -194,6 +194,34 @@ class PrefetcherTests(unittest.TestCase):
         self.assertEqual(sorted(client.sentences), sorted(s for _, group in documents for s in group))
         self.assertIsNone(paraphrasing.ACTIVE_PREFETCHER)
 
+    def test_progress_counts_ready_paraphrases_of_unfinished_documents(self):
+        client = FakeClient(delay=0)
+        documents = [('a', ['A1.', 'A2.']), ('b', ['B1.', 'B2.', 'B3.', 'B4.'])]
+        with prefetching(self.prefetcher(client, documents, limit=8)) as prefetcher:
+            deadline = time.monotonic() + 5
+            while prefetcher.progress() < 2 * paraphrasing.PREFETCH_PROGRESS_CAP and time.monotonic() < deadline:
+                time.sleep(.01)
+            # Both documents are ready, but neither counts as finished before the caller finished it.
+            self.assertAlmostEqual(prefetcher.progress(), 2 * paraphrasing.PREFETCH_PROGRESS_CAP)
+            prefetcher.begin('a')
+            generate_paraphrases(None, ['A1.', 'A2.'], 'm', 2, thinking_effort='none', progress=False)
+            prefetcher.finished('a')
+            self.assertAlmostEqual(prefetcher.progress(), paraphrasing.PREFETCH_PROGRESS_CAP)
+
+    def test_document_progress_bar_moves_before_documents_finish(self):
+        from traitmark.collection import DocumentProgress
+
+        prefetcher = SimpleNamespace(progress=lambda: .5, finished=lambda key: None)
+        with patch('traitmark.collection.tqdm') as bar_type:
+            with DocumentProgress(prefetcher, total=10, initial=3, interval=.01) as progress:
+                time.sleep(.05)
+                self.assertEqual(bar_type.return_value.n, 3.5)
+                progress.finished('a')
+                self.assertEqual(bar_type.return_value.n, 4.5)
+        # A finished bar shows whole documents.
+        self.assertEqual(bar_type.return_value.n, 4)
+        bar_type.return_value.close.assert_called_once()
+
     def test_other_requests_bypass_the_prefetches(self):
         client, direct = FakeClient(), FakeClient(delay=0)
         documents = [('a', ['A1.', 'A2.']), ('b', ['B1.', 'B2.'])]

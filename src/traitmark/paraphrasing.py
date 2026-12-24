@@ -49,6 +49,8 @@ PREFETCH_POLL_SECONDS = .5
 # with long documents. Prefetched paraphrases take little memory but are lost if the run is interrupted.
 PREFETCH_LOOKAHEAD = 4
 PREFETCH_MIN_LOOKAHEAD = 2048
+# A document whose paraphrases are all ready still needs selecting rewrites, so it counts as almost finished.
+PREFETCH_PROGRESS_CAP = .99
 
 
 # Output tokens a paraphrase may take per input character (about four characters make a token, and a paraphrase may
@@ -403,6 +405,8 @@ class ParaphrasePrefetcher:
         self.requester = ParaphraseRequester(client, count, self.stopped)
         self.documents: Iterator[tuple[object, list[str]]] = iter(documents)
         self.queued: deque[PrefetchedDocument] = deque()
+        # Documents fed and not yet finished by the caller (see progress).
+        self.tracked: list[PrefetchedDocument] = []
         self.condition = Condition()
         self.in_flight = 0
         # Requests submitted for documents that are not processed yet.
@@ -439,6 +443,7 @@ class ParaphrasePrefetcher:
                     if self.stopped.is_set():
                         return
                     self.queued.append(document)
+                    self.tracked.append(document)
                     self.condition.notify_all()
                 for index, (sentence, future) in enumerate(zip(sentences, document.futures), start=1):
                     with self.condition:
@@ -479,6 +484,21 @@ class ParaphrasePrefetcher:
             future.set_result(result)
         else:
             self.embedder.submit([sentence, *result], lambda: future.set_result(result))
+
+    def progress(self) -> float:
+        """How many documents' worth of paraphrases are ready, of those fed and not finished: each counts its share
+        of completed sentences, at most :data:`PREFETCH_PROGRESS_CAP` until it is finished."""
+
+        with self.condition:
+            documents = [document for document in self.tracked if document.futures and not document.dropped]
+        return sum(min(PREFETCH_PROGRESS_CAP, sum(future.done() for future in document.futures) / len(document.futures))
+                   for document in documents)
+
+    def finished(self, key) -> None:
+        """Stop counting the progress of document ``key``, which the caller has finished."""
+
+        with self.condition:
+            self.tracked = [document for document in self.tracked if document.key != key]
 
     def begin(self, key) -> None:
         """Mark ``key`` as the document processed next, dropping the prefetches of documents before it."""
