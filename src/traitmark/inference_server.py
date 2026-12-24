@@ -43,6 +43,8 @@ BACKEND_HOST = '127.0.0.1'
 # Generation requests can take long, so give backends ample time to respond.
 BACKEND_TIMEOUT_SECONDS = 3600
 MODEL_LIST_TIMEOUT_SECONDS = 10
+# Metrics are read every few seconds, so an unresponsive backend must not hold them up for long.
+METRICS_TIMEOUT_SECONDS = 2
 HEALTH_CHECK_TIMEOUT_SECONDS = 2
 STOP_TIMEOUT_SECONDS = 10
 STREAM_CHUNK_BYTES = 65536
@@ -64,21 +66,44 @@ class ProxyHandler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
     def do_GET(self):
-        """Forward an incoming GET request, answering model listings from both backends."""
+        """Forward an incoming GET request, answering model listings and metrics from both backends."""
 
-        if self.path.split('?', 1)[0] != '/v1/models':
+        path = self.path.split('?', 1)[0]
+        if path not in ('/v1/models', '/metrics'):
             self.forward()
             return
         try:
-            body = json.dumps({'object': 'list', 'data': self.list_models()}).encode()
+            if path == '/metrics':
+                body, content_type = self.collect_metrics().encode(), 'text/plain; version=0.0.4; charset=utf-8'
+            else:
+                body, content_type = json.dumps({'object': 'list', 'data': self.list_models()}).encode(), \
+                    'application/json'
             self.send_response(200)
-            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
         except (OSError, ValueError, KeyError) as exc:
-            click.echo(f'Could not list backend models: {exc}', err=True)
+            click.echo(f'Could not query the backends for {path}: {exc}', err=True)
             self.send_error(502, 'Backend unavailable')
+
+    def collect_metrics(self) -> str:
+        """The Prometheus metrics of the backends that answer, one after the other. vLLM labels them with
+        ``model_name``. Fails only if no backend answers, so that one unresponsive backend leaves the other's."""
+
+        texts, error = [], None
+        for port in (self.server.paraphrase_port, self.server.embedding_port):
+            if port is None:
+                continue
+            try:
+                with urlopen(f'http://{BACKEND_HOST}:{port}/metrics', timeout=METRICS_TIMEOUT_SECONDS) as response:
+                    texts.append(response.read().decode('utf-8', errors='replace').rstrip('\n') + '\n')
+            except OSError as exc:
+                error = exc
+                click.echo(f'Could not read the metrics of the backend on port {port}: {exc}', err=True)
+        if not texts and error is not None:
+            raise error
+        return ''.join(texts)
 
     def list_models(self) -> list[dict]:
         """Collect the models served by both backends."""
@@ -261,13 +286,14 @@ def start_backend(name: str, build, env: dict, port: int, timeout: int, max_num_
         process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    start_new_session=True)
         stack.callback(stop_process, process)
-        monitor = OutputMonitor(process.stdout) if max_num_seqs is not None else None
+        # The output is always read, or vLLM blocks once the pipe is full.
+        monitor = OutputMonitor(process.stdout)
         try:
-            wait_for_backend(name, process, port, timeout, monitor)
+            wait_for_backend(name, process, port, timeout, monitor if max_num_seqs is not None else None)
             return process
         except click.ClickException:
             stop_process(process)
-            if monitor is None:
+            if max_num_seqs is None:
                 raise
             monitor.thread.join(timeout=STOP_TIMEOUT_SECONDS)
             if monitor.failure is None:

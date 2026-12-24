@@ -29,6 +29,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from itertools import batched, chain
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Condition, Event, Thread
 
 import click
 from openai import APIStatusError, DefaultHttpxClient, OpenAI, OpenAIError
@@ -185,6 +187,84 @@ def embed_cached(
                   leave=False) as progress_bar:
             progress_bar.update(len(texts))
     return [found[digest] for digest in hashes]
+
+
+class EmbeddingCacheWarmer:
+    """Embed texts into the embedding cache in the background, coalescing many small submissions.
+
+    Worker threads each take up to ``coalesce`` texts of queued submissions at a time and embed them with one
+    :func:`embed_vectors` call, i.e. one cache lookup and one cache write, in requests of ``embedding_batch_size``
+    texts. At most ``concurrency.limit`` requests are in flight (see :mod:`.concurrency`), so that they can follow
+    the embedding server's metrics; ``workers`` bounds the calls running at once. Each submission's ``done``
+    callback runs once its texts were embedded or failed to be: failures are left to whoever embeds the texts later,
+    which then requests them again.
+    """
+
+    def __init__(self, client: OpenAI, model: str, dimensions: int, *, embedding_batch_size: int = EMBEDDING_BATCH_SIZE,
+                 concurrency=None, workers: int = 64, coalesce: int | None = None):
+        from .concurrency import FixedConcurrency
+
+        self.client, self.model, self.dimensions = client, model, dimensions
+        self.embedding_batch_size = embedding_batch_size
+        self.coalesce = coalesce or 4 * embedding_batch_size
+        self.concurrency = concurrency or FixedConcurrency(4)
+        self.queue: Queue = Queue()
+        self.stopped = Event()
+        self.condition = Condition()
+        self.in_flight = 0
+        self.concurrency.start(lambda: self.in_flight)
+        for _ in range(workers):
+            Thread(target=self.work, daemon=True, name='embedding-cache-warmer').start()
+
+    def submit(self, texts: Sequence[str], done: Callable[[], None]) -> None:
+        self.queue.put((list(texts), done))
+
+    def close(self) -> None:
+        self.stopped.set()
+        self.concurrency.stop()
+        with self.condition:
+            self.condition.notify_all()
+
+    def take(self) -> list | None:
+        """Queued submissions of up to ``coalesce`` texts, or ``None`` if none is queued."""
+
+        try:
+            items = [self.queue.get(timeout=.5)]
+        except Empty:
+            return None
+        count = len(items[0][0])
+        while count < self.coalesce:
+            try:
+                items.append(self.queue.get_nowait())
+            except Empty:
+                break
+            count += len(items[-1][0])
+        return items
+
+    def work(self):
+        while not self.stopped.is_set():
+            items = self.take()
+            if items is None:
+                continue
+            texts = [text for texts, _ in items for text in texts]
+            requests = max(1, -(-len(texts) // self.embedding_batch_size))
+            with self.condition:
+                # Wait for room for at least one request; a call may then exceed the limit by its others.
+                while not self.stopped.is_set() and self.in_flight >= self.concurrency.limit:
+                    self.condition.wait(.5)
+                self.in_flight += requests
+            try:
+                if not self.stopped.is_set():
+                    embed_vectors(self.client, texts, self.model, self.dimensions, progress=False,
+                                  n_jobs=requests, embedding_batch_size=self.embedding_batch_size)
+            except Exception:
+                pass  # Requested again, and reported, when the document is embedded.
+            finally:
+                with self.condition:
+                    self.in_flight -= requests
+                    self.condition.notify_all()
+            for _, done in items:
+                done()
 
 
 def map_in_threads[T](

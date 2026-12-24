@@ -33,6 +33,20 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(metrics_url('http://gpu1:8000/v1'), 'http://gpu1:8000/metrics')
         self.assertEqual(metrics_url('https://host/v1/'), 'https://host/metrics')
 
+    def test_metrics_of_one_model(self):
+        """An endpoint with several models reports each separately, and other models never stand in."""
+
+        merged = ('vllm:num_requests_running{engine="0",model_name="/w/qwen/"} 30.0\n'
+                  'vllm:kv_cache_usage_perc{engine="0",model_name="/w/qwen/"} 0.6\n'
+                  'vllm:num_requests_running{engine="0",model_name="/w/gemma/"} 3.0\n'
+                  'vllm:kv_cache_usage_perc{engine="0",model_name="/w/gemma/"} 0.1\n')
+        self.assertEqual(parse_metrics(merged, '/w/qwen/'), ServerLoad(30, 0, .6, 0))
+        self.assertEqual(parse_metrics(merged, '/w/gemma/'), ServerLoad(3, 0, .1, 0))
+        self.assertIsNone(parse_metrics(merged, 'other'))
+        self.assertIsNone(parse_metrics(METRICS, 'embedding-model'))
+        self.assertEqual(parse_metrics(METRICS, 'qwen').running, 15)
+        self.assertEqual(concurrency_for(AUTO, 'http://gpu:8000/v1', 'e', label='embedding').model, 'e')
+
     def test_choice_of_concurrency(self):
         with patch.dict('os.environ', {}, clear=True):
             controller = concurrency_for(AUTO, 'http://127.0.0.1:8000/v1')
@@ -218,6 +232,29 @@ class PrefetcherTests(unittest.TestCase):
             self.assertEqual(prefetcher.outstanding, 30)
             release.set()
 
+    def test_results_wait_for_their_embeddings(self):
+        """With an embedder, each sentence and its paraphrases are embedded before the result is handed over."""
+
+        class Embedder:
+            def __init__(self):
+                self.texts, self.closed = [], False
+
+            def submit(self, texts, done):
+                self.texts.append(texts)
+                done()
+
+            def close(self):
+                self.closed = True
+
+        embedder = Embedder()
+        prefetcher = ParaphrasePrefetcher(FakeClient(delay=0), [('a', ['A1.', 'A2.'])], model='m', count=2,
+                                          thinking_effort='none', concurrency=FixedConcurrency(2), embedder=embedder)
+        with prefetching(prefetcher):
+            prefetcher.begin('a')
+            generate_paraphrases(None, ['A1.', 'A2.'], 'm', 2, thinking_effort='none', progress=False)
+        self.assertEqual(sorted(embedder.texts), [['A1.', 'A1. #0', 'A1. #1'], ['A2.', 'A2. #0', 'A2. #1']])
+        self.assertTrue(embedder.closed)
+
     def test_skipped_documents_are_dropped(self):
         client = FakeClient(delay=0)
         documents = [('a', ['A1.']), ('b', ['B1.']), ('c', ['C1.'])]
@@ -234,6 +271,70 @@ class PrefetcherTests(unittest.TestCase):
             prefetcher.begin('a')
             with self.assertRaisesRegex(ValueError, 'broken'):
                 generate_paraphrases(None, ['A1.'], 'm', 2, thinking_effort='none', progress=False)
+
+
+class CacheWarmerTests(unittest.TestCase):
+    def test_coalesces_submissions_and_reports_each(self):
+        from traitmark import provider
+
+        calls, done = [], []
+        gate = threading.Event()
+
+        def embed(client, texts, *args, **kwargs):
+            gate.wait(5)
+            calls.append(list(texts))
+
+        with patch.object(provider, 'embed_vectors', side_effect=embed):
+            warmer = provider.EmbeddingCacheWarmer(None, 'e', 2, workers=1, coalesce=6)
+            for index in range(4):
+                warmer.submit([f'S{index}', f'P{index}'], lambda index=index: done.append(index))
+            gate.set()
+            deadline = time.monotonic() + 5
+            while len(done) < 4 and time.monotonic() < deadline:
+                time.sleep(.01)
+            warmer.close()
+        self.assertEqual(sorted(done), [0, 1, 2, 3])
+        # Submissions were combined, up to 6 texts a call, and every text was embedded once.
+        self.assertLess(len(calls), 4)
+        self.assertTrue(all(len(texts) <= 6 for texts in calls))
+        self.assertEqual(sorted(text for texts in calls for text in texts),
+                         sorted(f'{kind}{index}' for index in range(4) for kind in 'SP'))
+
+    def test_requests_follow_the_concurrency_limit(self):
+        from traitmark import provider
+
+        lock, active, peak = threading.Lock(), [0], [0]
+
+        def embed(client, texts, *args, n_jobs, **kwargs):
+            with lock:
+                active[0] += n_jobs
+                peak[0] = max(peak[0], active[0])
+            time.sleep(.02)
+            with lock:
+                active[0] -= n_jobs
+
+        done = []
+        with patch.object(provider, 'embed_vectors', side_effect=embed):
+            warmer = provider.EmbeddingCacheWarmer(None, 'e', 2, embedding_batch_size=1, coalesce=1,
+                                                   concurrency=FixedConcurrency(3))
+            for index in range(30):
+                warmer.submit([f'S{index}'], lambda: done.append(1))
+            deadline = time.monotonic() + 5
+            while len(done) < 30 and time.monotonic() < deadline:
+                time.sleep(.01)
+            warmer.close()
+        self.assertEqual(len(done), 30)
+        self.assertEqual(peak[0], 3)
+
+    def test_failures_still_report(self):
+        from traitmark import provider
+
+        done = threading.Event()
+        with patch.object(provider, 'embed_vectors', side_effect=ValueError('down')):
+            warmer = provider.EmbeddingCacheWarmer(None, 'e', 2, workers=1)
+            warmer.submit(['S'], done.set)
+            self.assertTrue(done.wait(5))
+            warmer.close()
 
 
 if __name__ == '__main__':

@@ -273,14 +273,19 @@ class ParaphrasePrefetcher:
     ``lookahead`` (by default :data:`PREFETCH_LOOKAHEAD` times as many, but at least :data:`PREFETCH_MIN_LOOKAHEAD`)
     requested for documents not yet processed.
 
+    With an ``embedder`` (an :class:`~.provider.EmbeddingCacheWarmer`), each sentence and its paraphrases are also
+    embedded into the embedding cache before its result is handed over, so that embedding the document only reads
+    the cache.
+
     ``documents`` yields ``(key, sentences)`` in processing order, computed lazily. Before processing a document,
     call :meth:`begin` with its key; :func:`generate_paraphrases` then takes its paraphrases from here (see
     :meth:`claim`) if it asks for exactly that document's sentences with this model, count and thinking effort.
     """
 
     def __init__(self, client: OpenAI, documents: Iterable[tuple[object, list[str]]], *, model: str, count: int,
-                 thinking_effort: str, concurrency, min_lookahead: int = PREFETCH_MIN_LOOKAHEAD):
+                 thinking_effort: str, concurrency, min_lookahead: int = PREFETCH_MIN_LOOKAHEAD, embedder=None):
         self.model, self.count, self.thinking_effort = model, count, thinking_effort
+        self.embedder = embedder
         self.min_lookahead = min_lookahead
         self.concurrency = concurrency
         self.stopped = Event()
@@ -303,6 +308,8 @@ class ParaphrasePrefetcher:
     def __exit__(self, *_):
         self.stopped.set()
         self.concurrency.stop()
+        if self.embedder is not None:
+            self.embedder.close()
         with self.condition:
             self.condition.notify_all()
         self.requester.report_counts()
@@ -351,12 +358,16 @@ class ParaphrasePrefetcher:
             result = self.requester.request(index, body)
         except BaseException as exc:
             future.set_exception(exc)
-        else:
-            future.set_result(result)
+            return
         finally:
+            # Embedding takes no paraphrase request slot.
             with self.condition:
                 self.in_flight -= 1
                 self.condition.notify_all()
+        if self.embedder is None:
+            future.set_result(result)
+        else:
+            self.embedder.submit([sentence, *result], lambda: future.set_result(result))
 
     def begin(self, key) -> None:
         """Mark ``key`` as the document processed next, dropping the prefetches of documents before it."""

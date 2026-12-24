@@ -387,9 +387,26 @@ def paraphrase_prefetcher(stack: ExitStack, pending, options: dict, n_jobs):
         return None  # E.g. no API key: processing the first document reports the error.
     if not isinstance(client, OpenAI):
         return None
-    prefetcher = ParaphrasePrefetcher(client, chain(skipped, segmented), model=options['paraphrase_model'],
-                                      count=options['candidates'], thinking_effort=options['thinking_effort'],
-                                      concurrency=concurrency_for(n_jobs, options['endpoint']))
+    embedder = None
+    if not options.get('no_cache'):
+        # Embed into the cache through the same endpoint as the documents, which then read it.
+        from .provider import EmbeddingCacheWarmer
+        embedding_client = client
+        if options.get('endpoint_embed') is not None or options.get('api_key_embed_file') is not None:
+            embedding_client = stack.enter_context(watermarking.api_client(
+                watermarking.read_api_key(options.get('api_key_embed_file') or options['api_key_file']),
+                options.get('endpoint_embed') or options['endpoint']))
+        if isinstance(embedding_client, OpenAI):
+            watermarking.enable_embedding_cache(embedding_client, True)
+            embedder = EmbeddingCacheWarmer(
+                embedding_client, options['embedding_model'], options['dimensions'],
+                embedding_batch_size=options['embedding_batch_size'],
+                concurrency=concurrency_for(n_jobs, options.get('endpoint_embed') or options['endpoint'],
+                                            options['embedding_model'], label='embedding', initial=4, maximum=64))
+    prefetcher = ParaphrasePrefetcher(
+        client, chain(skipped, segmented), model=options['paraphrase_model'], count=options['candidates'],
+        thinking_effort=options['thinking_effort'], embedder=embedder,
+        concurrency=concurrency_for(n_jobs, options['endpoint'], options['paraphrase_model']))
     return stack.enter_context(prefetching(prefetcher))
 
 

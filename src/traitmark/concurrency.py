@@ -23,6 +23,7 @@ they queue up.
 
 import math
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Event, Thread
@@ -36,6 +37,7 @@ AUTO = 'auto'
 # embedding requests.
 DEFAULT_CONCURRENCY = 10
 METRICS_TIMEOUT_SECONDS = 10
+MODEL_LABEL = re.compile(r'model_name="((?:[^"\\]|\\.)*)"')
 # Hosted APIs without vLLM metrics, which are never probed for them.
 HOSTED_API_HOSTS = {'api.openai.com'}
 
@@ -88,14 +90,23 @@ class ServerLoad:
     preemptions: float
 
 
-def parse_metrics(text: str) -> ServerLoad | None:
-    """Read the load from vLLM's Prometheus metrics, summed over engines (the cache usage of the fullest), or
-    ``None`` if they are not vLLM's."""
+def model_lines(text: str, model: str | None) -> list[str]:
+    """The vLLM metric lines of ``model``, which an endpoint serving several models (such as ``traitmark serve``)
+    labels with ``model_name``, the name requests use. Metrics of other models, e.g. of the paraphrase model where
+    an older ``traitmark serve`` exposes only those, never stand in for ``model``'s."""
+
+    lines = [line for line in text.splitlines() if line.startswith('vllm:')]
+    if model is None:
+        return lines
+    return [line for line in lines if (match := MODEL_LABEL.search(line)) and match.group(1) == model]
+
+
+def parse_metrics(text: str, model: str | None = None) -> ServerLoad | None:
+    """Read the load of ``model`` (by default of any) from vLLM's Prometheus metrics, summed over engines (the
+    cache usage of the fullest), or ``None`` if they are not vLLM's or name other models only."""
 
     values: dict[str, list[float]] = {}
-    for line in text.splitlines():
-        if not line or line.startswith('#'):
-            continue
+    for line in model_lines(text, model):
         name = line.split('{', 1)[0].split(' ', 1)[0]
         rest = line.rsplit('}', 1)[1] if '{' in line else line[len(name):]
         try:
@@ -129,10 +140,10 @@ class VLLMConcurrency:
 
     adaptive = True
 
-    def __init__(self, url: str, *, initial: int = 8, maximum: int = 1024,
-                 interval: float = 5., target_usage: float = .8, cooldown: int = 4, ceiling_checks: int = 20,
-                 fallback: int = DEFAULT_CONCURRENCY):
-        self.url = url
+    def __init__(self, url: str, *, model: str | None = None, label: str = 'paraphrase', initial: int = 8,
+                 maximum: int = 1024, interval: float = 5., target_usage: float = .8, cooldown: int = 4,
+                 ceiling_checks: int = 20, fallback: int = DEFAULT_CONCURRENCY):
+        self.url, self.model, self.label = url, model, label
         self.limit, self.maximum, self.interval = initial, maximum, interval
         self.target_usage, self.cooldown_checks, self.ceiling_checks = target_usage, cooldown, ceiling_checks
         self.fallback = fallback
@@ -146,7 +157,7 @@ class VLLMConcurrency:
         # vLLM serves its metrics without authentication, so no API key is ever sent with this request.
         try:
             with urlopen(Request(self.url), timeout=METRICS_TIMEOUT_SECONDS) as response:
-                return parse_metrics(response.read().decode('utf-8', errors='replace'))
+                return parse_metrics(response.read().decode('utf-8', errors='replace'), self.model)
         except (OSError, ValueError):
             return None
 
@@ -179,8 +190,9 @@ class VLLMConcurrency:
 
         load = self.read()
         if load is None:
-            click.echo(f'No vLLM metrics at {self.url}: sending {self.fallback} paraphrase requests at a time. '
-                       'Pass -j to choose another number.', err=True)
+            model = f' for {self.model}' if self.model else ''
+            click.echo(f'No vLLM metrics{model} at {self.url}: sending {self.fallback} {self.label} requests at a '
+                       'time. Pass -j to choose another number.', err=True)
             self.limit, self.adaptive = self.fallback, False
             return
         self.preemptions = load.preemptions
@@ -191,15 +203,17 @@ class VLLMConcurrency:
                 if load is not None:
                     self.update(load, in_flight())
 
-        Thread(target=tune, daemon=True, name='vllm-concurrency').start()
+        Thread(target=tune, daemon=True, name=f'vllm-concurrency-{self.label}').start()
 
     def stop(self) -> None:
         self.stopped.set()
 
 
-def concurrency_for(n_jobs: int | str, endpoint: str | None) -> FixedConcurrency | VLLMConcurrency:
-    """Paraphrase concurrency for ``-j``: a number, or with ``auto`` a :class:`VLLMConcurrency` for a custom
-    endpoint such as a local inference server, else :data:`DEFAULT_CONCURRENCY`.
+def concurrency_for(n_jobs: int | str, endpoint: str | None, model: str | None = None, *, label: str = 'paraphrase',
+                    **tuning) -> FixedConcurrency | VLLMConcurrency:
+    """Concurrency of ``model``'s requests for ``-j``: a number, or with ``auto`` a :class:`VLLMConcurrency` for a
+    custom endpoint such as a local inference server, else :data:`DEFAULT_CONCURRENCY`. ``tuning`` goes to
+    :class:`VLLMConcurrency`.
 
     The OpenAI API (the default endpoint) is never probed for metrics. Other endpoints without vLLM metrics fall
     back to :data:`DEFAULT_CONCURRENCY` after one unauthenticated request.
@@ -210,4 +224,4 @@ def concurrency_for(n_jobs: int | str, endpoint: str | None) -> FixedConcurrency
     endpoint = endpoint or os.environ.get('OPENAI_BASE_URL')
     if not endpoint or (urlsplit(endpoint).hostname or '').lower() in HOSTED_API_HOSTS:
         return FixedConcurrency(DEFAULT_CONCURRENCY)
-    return VLLMConcurrency(metrics_url(endpoint))
+    return VLLMConcurrency(metrics_url(endpoint), model=model, label=label, **tuning)

@@ -2,6 +2,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -28,6 +29,42 @@ class InferenceServerTests(unittest.TestCase):
             handler.do_GET()
         self.assertEqual(json.loads(handler.wfile.getvalue()),
                          {'object': 'list', 'data': [{'id': 'embed'}, {'id': 'generate'}]})
+
+    def test_metrics_of_both_backends(self):
+        handler = ProxyHandler.__new__(ProxyHandler)
+        handler.server = SimpleNamespace(embedding_port=8001, paraphrase_port=8002)
+        handler.path, handler.wfile = '/metrics', io.BytesIO()
+        handler.send_response, handler.send_header, handler.end_headers = Mock(), Mock(), Mock()
+        with patch('traitmark.inference_server.urlopen',
+                   side_effect=[io.BytesIO(b'vllm:a{model_name="p"} 1.0\n'),
+                                io.BytesIO(b'vllm:a{model_name="e"} 2.0')]) as request:
+            handler.do_GET()
+        self.assertEqual(handler.wfile.getvalue(), b'vllm:a{model_name="p"} 1.0\nvllm:a{model_name="e"} 2.0\n')
+        self.assertEqual([call.args[0] for call in request.call_args_list],
+                         ['http://127.0.0.1:8002/metrics', 'http://127.0.0.1:8001/metrics'])
+
+    def test_metrics_survive_an_unresponsive_backend(self):
+        handler = ProxyHandler.__new__(ProxyHandler)
+        handler.server = SimpleNamespace(embedding_port=8001, paraphrase_port=8002)
+        with patch('traitmark.inference_server.urlopen',
+                   side_effect=[io.BytesIO(b'vllm:a{model_name="p"} 1.0\n'), TimeoutError('timed out')]):
+            self.assertEqual(handler.collect_metrics(), 'vllm:a{model_name="p"} 1.0\n')
+        with patch('traitmark.inference_server.urlopen', side_effect=TimeoutError('timed out')), \
+             self.assertRaises(TimeoutError):
+            handler.collect_metrics()
+
+    def test_backend_output_is_always_read(self):
+        """Also a backend without restarts has its output read, or vLLM blocks on a full pipe."""
+
+        process = Mock(stdout=io.BytesIO(b'log line\n' * 10000), pid=None)
+        with patch('traitmark.inference_server.subprocess.Popen', return_value=process), \
+             patch('traitmark.inference_server.wait_for_backend'), ExitStack() as stack:
+            start_backend('Embedding', lambda seqs: ['vllm'], {}, 8001, 5, None, stack)
+            deadline = time.monotonic() + 5
+            size = len(process.stdout.getvalue())
+            while process.stdout.tell() < size and time.monotonic() < deadline:
+                time.sleep(.01)
+        self.assertEqual(process.stdout.tell(), len(process.stdout.getvalue()))
 
     def test_proxy_routes_embeddings_and_responses(self):
         """Check that proxy routes embeddings and responses."""
