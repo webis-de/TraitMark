@@ -136,6 +136,33 @@ class HardWrapTests(unittest.TestCase):
         self.assertEqual([span.sent.strip() for span in sentence_spans(segmenter, rendered)], rewrites)
 
 
+class BoundaryCulpritTests(unittest.TestCase):
+    def test_only_rewrites_that_move_boundaries_alone_are_blamed(self):
+        from traitmark.rewrites import _render_and_resegment, boundary_culprits, sentence_spans
+
+        text = ('He wrote it. "She came. They left. We stayed. All was quiet." Then it ended. '
+                'Nobody knew. The night was long.')
+        segmenter = Segmenter('en')
+        spans = sentence_spans(segmenter, text)
+        originals = [span.sent.strip() for span in spans]
+        rewrites = list(originals)
+        # Dropping the opening quotation mark makes PySBD pair the closing one with nothing, which moves the
+        # boundaries of the sentences around it; the other rewrites are harmless.
+        quoted = next(index for index, sentence in enumerate(originals) if sentence.startswith('"'))
+        rewrites[quoted] = originals[quoted].lstrip('"')
+        harmless = [index for index in range(len(originals)) if index != quoted]
+        for index in harmless:
+            rewrites[index] = originals[index].replace('.', '!')
+        changed = list(range(len(originals)))
+        _, expected, actual = _render_and_resegment(segmenter, text, spans, rewrites)
+        if expected == actual:
+            self.skipTest('PySBD keeps these boundaries')
+        cache = {}
+        self.assertEqual(boundary_culprits(segmenter, text, spans, rewrites, originals, changed, expected, actual,
+                                           cache), {quoted})
+        self.assertTrue(cache)
+
+
 class SentenceEdgeTests(unittest.TestCase):
     def test_dropped_edge_marks_are_restored(self):
         from traitmark.paraphrasing import restore_sentence_edges as restore

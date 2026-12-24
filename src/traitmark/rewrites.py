@@ -215,6 +215,33 @@ def reselect_boundary_rewrites(
     return indexes_to_reselect
 
 
+def boundary_culprits(segmenter: Segmenter, text: str, spans: list[TextSpan], rewrites: list[str],
+                       originals: list[str], changed: list[int], expected: list[tuple[int, int]],
+                       actual: list[tuple[int, int]], cache: dict) -> set[int]:
+    """The replacements responsible for changed sentence boundaries (see :func:`reselect_boundary_rewrites`).
+
+    One replacement can move the boundaries of many sentences, e.g. when PySBD pairs quotation marks anew, and every
+    replacement among them would be blamed and lose its candidate. Of several, only those that change boundaries
+    on their own are therefore returned, unless none does, as boundaries may only change with several of them.
+    ``cache`` keeps the result of each tested replacement between calls for the same text.
+    """
+
+    blamed = reselect_boundary_rewrites(changed, expected, actual)
+    if len(blamed) < 2:
+        return blamed
+    culprits = set()
+    for index in blamed:
+        key = index, rewrites[index]
+        if key not in cache:
+            alone = list(originals)
+            alone[index] = rewrites[index]
+            _, alone_expected, alone_actual = _render_and_resegment(segmenter, text, spans, alone)
+            cache[key] = alone_expected != alone_actual
+        if cache[key]:
+            culprits.add(index)
+    return culprits or blamed
+
+
 def _choose_both_signs(text, spans, embedded, paraphrases, scoring, dimensions, language, beams, pairing):
     """Run a one-sided selection for each sign and keep the stronger one (two-sided watermarking)."""
 
@@ -258,11 +285,12 @@ def _select_positional(scored, embedded, scoring, pairing, dimensions, one_sided
     return select_contrastive(scored, dimensions, beams=beams)
 
 
-def _discard_boundary_failures(indexes, changed, expected, actual, paraphrases, available, originals) -> int:
-    """Remove chosen candidates that broke sentence boundaries and return how many were discarded."""
+def _discard_boundary_failures(indexes, changed, rewrite_indexes_to_reselect, paraphrases, available,
+                               originals) -> int:
+    """Remove chosen candidates that broke sentence boundaries (``rewrite_indexes_to_reselect``, see
+    :func:`boundary_culprits`) and return how many were discarded."""
 
     discarded = 0
-    rewrite_indexes_to_reselect = reselect_boundary_rewrites(changed, expected, actual)
     for index in rewrite_indexes_to_reselect:
         choice = indexes[index]
         # Remove the failed choice from both parallel lists before trying selection again.
@@ -316,6 +344,8 @@ def choose_rewrites(
 
     scored = list(available.values())
     discarded = 0
+    # Whether each replacement changes sentence boundaries on its own (see boundary_culprits).
+    tested: dict = {}
     while True:
         selection = _select_positional(scored, embedded, scoring, pairing, dimensions, one_sided, beams,
                                        semfield_key)
@@ -342,7 +372,9 @@ def choose_rewrites(
             selection.boundary_skipped = discarded
             return rendered, selection
 
-        discarded += _discard_boundary_failures(selection.indexes, changed, expected, actual,
+        culprits = boundary_culprits(segmenter, text, spans, rewrites + originals[len(rewrites):], originals,
+                                     changed, expected, actual, tested)
+        discarded += _discard_boundary_failures(selection.indexes, changed, culprits,
                                                 paraphrases, available, originals)
 
 
@@ -386,6 +418,8 @@ def choose_seeded_rewrites(
     fourier_search = (FourierSearch(seeder, candidate_vectors, scoring, beams, originals=original_vectors)
                       if isinstance(seeder, FourierSeeding) else None)
     choices = []
+    # Whether each replacement changes sentence boundaries on its own (see boundary_culprits), for both signs.
+    tested: dict = {}
     for sign in ((1,) if one_sided else (1, -1)):
         # Each direction gets independent candidate pools because boundary failures prune candidates.
         texts = [list(items) for items in paraphrases]
@@ -423,7 +457,8 @@ def choose_seeded_rewrites(
                 break
 
             # Re-run the search after excluding rewrites that changed segmentation.
-            for i in reselect_boundary_rewrites(changed, expected, actual) or changed:
+            for i in boundary_culprits(segmenter, text, spans, rewrites, originals, changed, expected, actual,
+                                       tested) or changed:
                 discarded += 1
                 if fourier_search is not None:
                     fourier_search.discard(i, indexes[i])
