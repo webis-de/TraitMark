@@ -178,6 +178,19 @@ def wait_for_servers(servers, timeout):
             time.sleep(1)
 
 
+def served_model_args(model: str, extra_args: tuple[str, ...]) -> list[str]:
+    """Serve a local model directory under its basename instead of its full path.
+
+    Hugging Face model IDs keep their ID. Returns no arguments if the extra vLLM arguments already set a name.
+    """
+
+    if any(arg == '--served-model-name' or arg.startswith('--served-model-name=') for arg in extra_args):
+        return []
+    if not os.path.isdir(model):
+        return []
+    return ['--served-model-name', os.path.basename(os.path.normpath(model))]
+
+
 def serve(*, embedding_model: str | None, paraphrase_model: str | None, host: str, port: int, embedding_port: int,
           paraphrase_port: int, embedding_gpu_memory_utilization: float, paraphrase_gpu_memory_utilization: float,
           embedding_arg: tuple[str, ...], paraphrase_arg: tuple[str, ...], startup_timeout: int,
@@ -220,6 +233,7 @@ def serve(*, embedding_model: str | None, paraphrase_model: str | None, host: st
                        '--gpu-memory-utilization', str(memory), '--tensor-parallel-size', str(tensor_parallel_size),
                        *(['--device', 'cpu'] if device and device.lower() == 'cpu' else []),
                        *(['--hf-overrides', '{"is_matryoshka":true}'] if name == 'Embedding' else []),
+                       *served_model_args(model, (*vllm_arg, *extra)),
                        *(['--max-num-seqs', str(paraphrase_max_num_seqs), '--max-model-len',
                           str(paraphrase_max_model_len)] if name == 'Paraphrase' else []), *vllm_arg, *extra]
                 click.echo(f'Starting {name.lower()} model {model}.', err=True)

@@ -1,5 +1,7 @@
 import io
 import json
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -7,7 +9,7 @@ from unittest.mock import Mock, patch
 from click.testing import CliRunner
 
 from traitmark.cli import main
-from traitmark.inference_server import ProxyHandler
+from traitmark.inference_server import ProxyHandler, served_model_args
 
 
 class InferenceServerTests(unittest.TestCase):
@@ -106,6 +108,19 @@ class InferenceServerTests(unittest.TestCase):
                 self.assertIn(f'{name} server exited unexpectedly', result.output)
                 self.assertEqual(popen.call_count, 1)
                 self.assertEqual(proxy.call_args.args[1:], ports)
+
+    def test_local_model_directory_is_served_under_basename(self):
+        """Check that local model directories are served under their basename and model IDs unchanged."""
+
+        with tempfile.TemporaryDirectory() as root:
+            model = os.path.join(root, 'qwen-3.8-27b')
+            os.mkdir(model)
+            for path in (model, model + '/'):
+                with self.subTest(path=path):
+                    self.assertEqual(served_model_args(path, ()), ['--served-model-name', 'qwen-3.8-27b'])
+            self.assertEqual(served_model_args(model, ('--served-model-name', 'custom')), [])
+            self.assertEqual(served_model_args(model, ('--served-model-name=custom',)), [])
+        self.assertEqual(served_model_args('Qwen/Qwen3-8B', ()), [])
 
 
 if __name__ == '__main__':
