@@ -116,7 +116,7 @@ class ParaphrasingTests(unittest.TestCase):
         bodies = [response(['too few']), response(['', 'invalid']), response([' a ', 'b'])]
         client.responses.create.side_effect = [NS(model_dump=lambda body=body: body) for body in bodies]
         with patch.object(p.click, 'echo') as log:
-            result = p.generate_paraphrases(client, ['Original.'], 'model', 2, batch=False, n_jobs=1)
+            result = p.generate_paraphrases(client, ['Original'], 'model', 2, batch=False, n_jobs=1)
         self.assertEqual(result, [['a', 'b']])
         self.assertEqual(client.responses.create.call_count, 3)
         self.assertIn('Paraphrasing retries = 2', log.call_args.args[0])

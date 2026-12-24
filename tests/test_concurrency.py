@@ -151,7 +151,7 @@ class ControllerTests(unittest.TestCase):
 
 
 def response(sentence, count):
-    text = json.dumps({'paraphrases': [f'{sentence} #{index}' for index in range(count)]})
+    text = json.dumps({'paraphrases': [f'{sentence} #{index}.' for index in range(count)]})
     body = {'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': text}]}]}
     return SimpleNamespace(model_dump=lambda: body)
 
@@ -188,7 +188,7 @@ class PrefetcherTests(unittest.TestCase):
             for key, sentences in documents:
                 prefetcher.begin(key)
                 result = generate_paraphrases(None, sentences, 'm', 2, thinking_effort='none', progress=False)
-                self.assertEqual(result, [[f'{sentence} #0', f'{sentence} #1'] for sentence in sentences])
+                self.assertEqual(result, [[f'{sentence} #0.', f'{sentence} #1.'] for sentence in sentences])
         # Three documents of three sentences ran at once, and every sentence was requested once.
         self.assertEqual(client.peak, 9)
         self.assertEqual(sorted(client.sentences), sorted(s for _, group in documents for s in group))
@@ -252,7 +252,7 @@ class PrefetcherTests(unittest.TestCase):
         with prefetching(prefetcher):
             prefetcher.begin('a')
             generate_paraphrases(None, ['A1.', 'A2.'], 'm', 2, thinking_effort='none', progress=False)
-        self.assertEqual(sorted(embedder.texts), [['A1.', 'A1. #0', 'A1. #1'], ['A2.', 'A2. #0', 'A2. #1']])
+        self.assertEqual(sorted(embedder.texts), [['A1.', 'A1. #0.', 'A1. #1.'], ['A2.', 'A2. #0.', 'A2. #1.']])
         self.assertTrue(embedder.closed)
 
     def test_skipped_documents_are_dropped(self):
@@ -261,7 +261,7 @@ class PrefetcherTests(unittest.TestCase):
         with prefetching(self.prefetcher(client, documents, limit=1)) as prefetcher:
             prefetcher.begin('c')
             self.assertEqual(generate_paraphrases(None, ['C1.'], 'm', 2, thinking_effort='none', progress=False),
-                             [['C1. #0', 'C1. #1']])
+                             [['C1. #0.', 'C1. #1.']])
             self.assertEqual(prefetcher.outstanding, 0)
 
     def test_request_errors_reach_the_document(self):

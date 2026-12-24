@@ -21,6 +21,7 @@ only candidate, so that a single refusal never aborts a whole collection.
 """
 
 import json
+import re
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import CancelledError, Future
@@ -120,6 +121,90 @@ def parse_paraphrases(body: dict, count: int) -> list[str]:
     if invalid:
         raise ValueError(f'Expected {count} nonempty paraphrases; invalid entries at positions {invalid}.')
     return [candidate.strip() for candidate in candidates]
+
+
+# Quotation marks and brackets at a sentence's edges usually belong to a quotation or parenthesis that spans several
+# sentences, or were attached to the sentence by the segmenter (e.g. the opening quotation mark of the next one).
+# Models tend to drop or change them, which moves sentence boundaries when the rewritten text is segmented again,
+# so that the candidate must be discarded. Single quotation marks only count if whitespace separates them from the
+# sentence, as they may otherwise be apostrophes (e.g. "'em", "dressin'").
+_EDGE_MARKS = '"\u201c\u201d\u201e\u00ab\u00bb()[]'
+_LEADING_EDGE = re.compile(rf"^(?:[{re.escape(_EDGE_MARKS)}\s]|['\u2018\u2019](?=\s))+")
+_TRAILING_EDGE = re.compile(rf"(?:[{re.escape(_EDGE_MARKS)}\s]|(?<=\s)['\u2018\u2019])+$")
+
+
+_MARK_STYLES = str.maketrans('\u201c\u201d\u201e\u00ab\u00bb\u2018\u2019', '"""""\'\'')
+_SPACED_SINGLE_QUOTE = re.compile(r"(?<=\s)'|'(?=\s)")
+
+
+def _marks(text: str) -> tuple:
+    """The quotation marks and brackets of ``text``, regardless of their style. Single quotation marks only count
+    if whitespace separates them from a word."""
+
+    text = text.strip().translate(_MARK_STYLES)
+    return (sorted(char for char in text if char in '"()[]'), len(_SPACED_SINGLE_QUOTE.findall(text)))
+
+
+_FINAL_PUNCTUATION = re.compile(r'[.!?\u2026]+$')
+
+
+def restore_final_punctuation(sentence: str, candidate: str) -> str:
+    """``candidate`` with the final punctuation of ``sentence`` if it has none, which would merge it with the next
+    sentence. Punctuation goes before trailing quotation marks and brackets."""
+
+    def split(text):
+        match = _TRAILING_EDGE.search(text)
+        return (text[:match.start()], text[match.start():]) if match else (text, '')
+
+    body, _ = split(sentence.strip())
+    final = _FINAL_PUNCTUATION.search(body)
+    candidate_body, marks = split(candidate)
+    if final is None or not candidate_body.strip() or candidate_body.rstrip()[-1] in '.!?\u2026,;:':
+        return candidate
+    return candidate_body.rstrip() + final.group() + marks
+
+
+def restore_edge_marks(sentence: str, candidate: str) -> str:
+    """``candidate`` with the quotation marks and brackets at the start and end of ``sentence`` in place of its own,
+    if it has other quotation marks or brackets than ``sentence`` and that gives it the same.
+
+    Candidates with the same marks, if perhaps in another style or place, are returned unchanged, as are those that
+    dropped or added marks inside the sentence.
+    """
+
+    if _marks(sentence) == _marks(candidate):
+        return candidate
+    original = candidate
+    for edge, attach in ((_LEADING_EDGE, lambda marks, text: marks + text),
+                         (_TRAILING_EDGE, lambda marks, text: text + marks)):
+        match = edge.search(sentence.strip())
+        marks = match.group().strip() if match else ''
+        own = edge.search(candidate)
+        own_marks = own.group().strip() if own else ''
+        if marks == own_marks:
+            continue
+        if own is None:
+            rest = candidate
+        else:
+            rest = candidate[:own.start()] if edge is _TRAILING_EDGE else candidate[own.end():]
+        if not rest.strip():
+            continue
+        # Keep the sentence's whitespace between the marks and the text, e.g. "lady. '".
+        if edge is _LEADING_EDGE:
+            marks = match.group().lstrip() if match else ''
+            candidate = attach(marks, rest.lstrip())
+        else:
+            marks = match.group().rstrip() if match else ''
+            candidate = attach(marks, rest.rstrip())
+    # Marks dropped or added inside the sentence cannot be restored: the boundary check decides.
+    return candidate if _marks(candidate) == _marks(sentence) else original
+
+
+def restore_sentence_edges(sentence: str, candidate: str) -> str:
+    """Repair a paraphrase ``candidate`` of ``sentence`` whose edges would move sentence boundaries: see
+    :func:`restore_edge_marks` and :func:`restore_final_punctuation`."""
+
+    return restore_final_punctuation(sentence, restore_edge_marks(sentence, candidate))
 
 
 def corrected_body(body: dict, count: int) -> dict:
@@ -243,7 +328,8 @@ class ParaphraseRequester:
                 if self.stopped.is_set():
                     raise CancelledError()
                 try:
-                    return parse_paraphrases(response.model_dump(), self.count)
+                    return [restore_sentence_edges(body['input'], candidate)
+                            for candidate in parse_paraphrases(response.model_dump(), self.count)]
                 except (KeyError, TypeError, ValueError) as exc:
                     failure = exc
 
@@ -493,4 +579,5 @@ def generate_paraphrases(
         ),
     )
     requester.report_counts()
-    return paraphrases
+    return [[restore_sentence_edges(sentence, candidate) for candidate in candidates]
+            for sentence, candidates in zip(sentences, paraphrases)]

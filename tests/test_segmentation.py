@@ -94,5 +94,55 @@ class SegmentationTests(unittest.TestCase):
         self.assertNotEqual(result_settings({**old, 'language': 'en+resplit'}), result_settings(old))
 
 
+
+class SentenceEdgeTests(unittest.TestCase):
+    def test_dropped_edge_marks_are_restored(self):
+        from traitmark.paraphrasing import restore_sentence_edges as restore
+
+        cases = [
+            # A quotation mark of the next sentence that the segmenter attached to this one.
+            ("His pretension to be the hero of his lady. '", "His claim to be the drama's hero with his lady.",
+             "His claim to be the drama's hero with his lady. '"),
+            ('" When the Zeriffe sent his sons.', 'When the Zeriffe sent his sons, people saw.',
+             '" When the Zeriffe sent his sons, people saw.'),
+            ('sanctity of life."', 'holiness of life.', 'holiness of life."'),
+            ('(See the note above.)', 'Refer to the note above.', '(Refer to the note above.)'),
+            ('Plain sentence.', '"A quoted paraphrase."', 'A quoted paraphrase.'),
+            # Final punctuation, without which the candidate merges with the next sentence.
+            ('He was the best son.', 'his best son', 'his best son.'),
+            ('sanctity of life."', 'holiness of life', 'holiness of life."'),
+        ]
+        for sentence, candidate, expected in cases:
+            with self.subTest(sentence=sentence, candidate=candidate):
+                self.assertEqual(restore(sentence, candidate), expected)
+
+    def test_candidates_with_the_same_marks_or_inner_changes_stay(self):
+        from traitmark.paraphrasing import restore_sentence_edges as restore
+
+        for sentence, candidate in [
+            ('\u201cIt is late,\u201d she said.', '"It is late," she remarked.'),
+            ('He said "it is so."', 'He stated, "so it is".'),
+            # A quotation dropped inside the sentence cannot be restored.
+            ('He said "it is so."', 'He stated that it is so.'),
+            ("'Em boys were dressin' by the right.", 'Those boys were dressing to the right.'),
+            ('A list follows:', 'Here is a list'),
+        ]:
+            with self.subTest(sentence=sentence, candidate=candidate):
+                self.assertEqual(restore(sentence, candidate), candidate)
+
+    def test_requests_return_repaired_candidates(self):
+        from unittest.mock import Mock
+        import json
+
+        from traitmark.paraphrasing import ParaphraseRequester, paraphrase_body
+
+        response = {'status': 'completed', 'output': [{'type': 'message', 'content': [
+            {'type': 'output_text', 'text': json.dumps({'paraphrases': ['holiness of life', 'a holy life.']})}]}]}
+        client = Mock()
+        client.responses.create.return_value.model_dump.return_value = response
+        result = ParaphraseRequester(client, 2).request(1, paraphrase_body('sanctity of life."', 'model', 2))
+        self.assertEqual(result, ['holiness of life."', 'a holy life."'])
+
+
 if __name__ == '__main__':
     unittest.main()
