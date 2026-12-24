@@ -48,6 +48,64 @@ RESPLIT_LENGTH = 500
 RESPLIT_MASK = re.compile('[' + re.escape('"\u201c\u201d\u201e\u00ab\u00bb\'\u2018\u2019()[]') + ']|-{2,}')
 
 
+# Hard-wrapped text: lines that a single line break continues are at most this long (in characters) ...
+WRAP_MAX_WIDTH = 100
+# ... nearly all of them, with at least this median length, and at least this many of them.
+WRAP_SHARE = .9
+WRAP_MIN_MEDIAN = 40
+WRAP_MIN_LINES = 3
+# A line break before a list item is kept.
+_LIST_ITEM = re.compile(r'\s*(?:[-*\u2022]|\d+[.)])\s')
+
+
+def wrap_width(text: str) -> int | None:
+    """The line width of hard-wrapped ``text``, or ``None`` if its single line breaks are deliberate (or it has
+    none), e.g. between paragraphs, list items or verses."""
+
+    lines = text.split('\n')
+    continued = [len(line) for line, following in zip(lines, lines[1:]) if line.strip() and following.strip()]
+    if len(continued) < WRAP_MIN_LINES:
+        return None
+    short = sorted(length for length in continued if length <= WRAP_MAX_WIDTH)
+    if len(short) < WRAP_SHARE * len(continued) or sorted(continued)[len(continued) // 2] < WRAP_MIN_MEDIAN:
+        return None
+    return short[-1]
+
+
+def join_wrapped_lines(text: str) -> str:
+    """``text`` with the single line breaks of hard-wrapped text replaced by spaces, which keeps every character's
+    offset. PySBD otherwise ends a sentence at each line break."""
+
+    if wrap_width(text) is None:
+        return text
+    chars = list(text)
+    position = text.find('\n')
+    while position != -1:
+        before, after = text.rfind('\n', 0, position), text.find('\n', position + 1)
+        line, following = text[before + 1:position], text[position + 1:None if after == -1 else after]
+        if line.strip() and following.strip() and not _LIST_ITEM.match(following):
+            chars[position] = ' '
+        position = text.find('\n', position + 1)
+    return ''.join(chars)
+
+
+def rewrap(sentence: str, column: int, width: int) -> str:
+    """``sentence`` wrapped greedily at ``width`` characters, starting at ``column`` of its first line. Only
+    replaces spaces by line breaks, so that the length stays the same."""
+
+    words = sentence.split(' ')
+    parts, current = [words[0]], column + len(words[0])
+    for word in words[1:]:
+        if current + 1 + len(word) > width and current > 0:
+            parts.append('\n')
+            current = len(word)
+        else:
+            parts.append(' ')
+            current += 1 + len(word)
+        parts.append(word)
+    return ''.join(parts)
+
+
 def segmentation_language(language: str, resplit: bool) -> str:
     """The segmentation language for ``--language`` and ``--resplit-long-sentences``."""
 
@@ -57,6 +115,9 @@ def segmentation_language(language: str, resplit: bool) -> str:
 class Segmenter:
     """PySBD sentence segmentation into character spans for a segmentation language (see
     :func:`segmentation_language`).
+
+    In hard-wrapped text, line breaks within paragraphs are taken for spaces (see :func:`join_wrapped_lines`):
+    the spans' offsets refer to the text, but their sentences have spaces in place of these line breaks.
 
     With re-splitting, each sentence longer than :data:`RESPLIT_LENGTH` characters that contains a character of
     :data:`RESPLIT_MASK` is segmented again with those characters replaced by spaces. The spans still cover the
@@ -71,7 +132,7 @@ class Segmenter:
             raise click.BadParameter(str(exc), param_hint='--language') from exc
 
     def segment(self, text: str) -> list[TextSpan]:
-        spans = self.segmenter.segment(text)
+        spans = self.segmenter.segment(join_wrapped_lines(text))
         if not self.resplit:
             return spans
         result = []
@@ -103,9 +164,19 @@ def render_rewrites(text: str, spans: list[TextSpan], rewrites: list[str]) -> tu
     parts = []
     bounds = []
     cursor = offset = 0
+    # Rewrites of hard-wrapped text are wrapped like it, so that it is still segmented the same way.
+    width = wrap_width(text)
+    column = 0
     for span, rewrite in zip(spans, rewrites, strict=True):
         start, end = sentence_bounds(span)
         separator = text[cursor:start]
+        if width is not None:
+            column = column + len(separator) if '\n' not in separator else len(separator) - separator.rfind('\n') - 1
+            original = text[start:end]
+            # An unchanged sentence that starts where it did keeps its lines.
+            unchanged = rewrite == span.sent.strip() and column == start - text.rfind('\n', 0, start) - 1
+            rewrite = original if unchanged else rewrap(rewrite, column, width)
+            column = column + len(rewrite) if '\n' not in rewrite else len(rewrite) - rewrite.rfind('\n') - 1
         parts.extend((separator, rewrite))
         # Recompute output offsets because each rewrite can change later character positions.
         offset += len(separator)

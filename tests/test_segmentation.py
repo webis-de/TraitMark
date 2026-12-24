@@ -95,6 +95,47 @@ class SegmentationTests(unittest.TestCase):
 
 
 
+WRAPPED = (Path(__file__).parent.parent / 'data' / 'examples' / 'original.txt').read_text()
+
+
+class HardWrapTests(unittest.TestCase):
+    def test_line_breaks_within_sentences_are_joined(self):
+        from traitmark.rewrites import wrap_width
+
+        self.assertEqual(wrap_width(WRAPPED), 71)
+        spans = segment_text(WRAPPED, 'en')
+        self.assertEqual(len(spans), 8)
+        self.assertTrue(all('\n' not in span.sent for span in spans))
+        # Offsets still refer to the text, which has line breaks where the sentences have spaces.
+        for span in spans:
+            self.assertEqual(WRAPPED[span.start:span.end].replace('\n', ' '), span.sent)
+
+    def test_deliberate_line_breaks_stay(self):
+        for text in ['Introduction\nThe study looks at things.\nResults\nWe found more.',
+                     'Roses are red,\nviolets are blue,\nsugar is sweet,\nand so are you.',
+                     '- item one is here\n- item two is here\n- item three is here\n- item four',
+                     ' '.join(['A sentence of a long paragraph.'] * 5) + '\n' + 'Next paragraph.\nAnd another one.']:
+            with self.subTest(text=text[:20]):
+                self.assertEqual([span.sent for span in segment_text(text, 'en')],
+                                 [span.sent for span in Segmenter('en').segmenter.segment(text)])
+
+    def test_rewrites_are_wrapped_like_the_text(self):
+        from traitmark.rewrites import _render_and_resegment, render_rewrites, sentence_spans
+
+        segmenter = Segmenter('en')
+        spans = sentence_spans(segmenter, WRAPPED)
+        originals = [span.sent.strip() for span in spans]
+        self.assertEqual(render_rewrites(WRAPPED, spans, originals)[0], WRAPPED)
+        rewrites = list(originals)
+        rewrites[1] = ('Years ago, it does not matter how long exactly, with hardly any money in my purse and nothing '
+                       'much to keep me ashore, I decided to sail about for a while and see the watery part of the '
+                       'world.')
+        rendered, expected, actual = _render_and_resegment(segmenter, WRAPPED, spans, rewrites)
+        self.assertEqual(expected, actual)
+        self.assertLessEqual(max(len(line) for line in rendered.split('\n')), 80)
+        self.assertEqual([span.sent.strip() for span in sentence_spans(segmenter, rendered)], rewrites)
+
+
 class SentenceEdgeTests(unittest.TestCase):
     def test_dropped_edge_marks_are_restored(self):
         from traitmark.paraphrasing import restore_sentence_edges as restore

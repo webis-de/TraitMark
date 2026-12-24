@@ -39,6 +39,11 @@ brackets or around double hyphens. In texts with unpaired quotation marks, such 
 paragraphs in older books, many sentences can thus be merged into one. `--resplit-long-sentences` splits sentences
 of more than 500 characters again while ignoring these characters.
 
+In hard-wrapped text (most lines continued by a single line break and at most 100 characters long), line breaks
+within paragraphs are taken for spaces, so that they do not end sentences. Rewritten sentences are wrapped to the
+same width. Line breaks before list items stay, as do all of them in text with short or long lines, such as verses,
+lists or paragraphs on separate lines.
+
 **NOTE:** You should always set a strong and randomly chosen key via `--seed` for any sort of production use.
 
 Sentence embeddings are cached in `embedding-cache.sqlite` in the current working directory. Reusing the cache reduces
