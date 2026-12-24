@@ -218,6 +218,7 @@ class PrefetcherTests(unittest.TestCase):
                 self.assertEqual(bar_type.return_value.n, 3.5)
                 progress.finished('a')
                 self.assertEqual(bar_type.return_value.n, 4.5)
+                bar_type.return_value.set_postfix_str.assert_called_with('4 finished', refresh=False)
         # A finished bar shows whole documents.
         self.assertEqual(bar_type.return_value.n, 4)
         bar_type.return_value.close.assert_called_once()

@@ -422,7 +422,8 @@ class DocumentProgress:
         self.done = initial
         self.lock = Lock()
         self.stopped = Event()
-        self.bar = tqdm(total=total, initial=initial, desc='Processing', unit='document', position=0)
+        self.bar = tqdm(total=total, initial=initial, desc='Processing', unit='document', position=0,
+                        postfix=f'{initial} finished')
         self.thread = Thread(target=self.run, daemon=True, name='document-progress')
 
     def __enter__(self):
@@ -440,6 +441,8 @@ class DocumentProgress:
         with self.lock:
             # One decimal, as the bar shows the count as it is.
             self.bar.n = round(self.done + self.prefetcher.progress(), 1)
+            # The count includes partly processed documents, so the finished ones are shown as well.
+            self.bar.set_postfix_str(f'{self.done} finished', refresh=False)
             self.bar.refresh()
 
     def finished(self, key) -> None:
