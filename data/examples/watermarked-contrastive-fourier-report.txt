@@ -1,13 +1,11 @@
 Scoring = contrastive, seed = 42
 Seed synchronization = Fourier (bandwidth = 0.5)
-Scored adjacent pair count = 21
-Mean score = 0.261023
-Sample score SD = 0.138564
+Scored adjacent pair count = 7
+Mean score = -0.289413
+Sample score SD = 0.083672
 Null mean score = 0
-Null SD of the mean = 0.041213
+Null SD of the mean = 0.071412
 Alpha = 0.01
-Z-score = +6.333508
-Two-sided p-value (normal approximation) = 2.39649e-10
+Z-score = -4.052694
+Two-sided p-value (normal approximation) = 5.06312e-05
 Reject the null hypothesis = yes
-Blind power estimates are unavailable for dependent scores.
-Candidates skipped to preserve sentence boundaries = 0
