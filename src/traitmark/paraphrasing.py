@@ -413,6 +413,8 @@ class ParaphrasePrefetcher:
         self.outstanding = 0
         self.exhausted = False
         self.current = None
+        # The key of the last claimed document, which later claims of it must not wait for.
+        self.claimed_key = None
         self.feeder = Thread(target=self.feed, daemon=True, name='paraphrase-prefetch')
 
     def __enter__(self):
@@ -523,6 +525,9 @@ class ParaphrasePrefetcher:
             return None
         with self.condition:
             while True:
+                if self.claimed_key == self.current:
+                    # Claimed by an earlier request for the document, e.g. of its first candidate set.
+                    return None
                 self.drop_before_current()
                 if self.queued and self.queued[0].key == self.current:
                     document = self.queued[0]
@@ -530,6 +535,7 @@ class ParaphrasePrefetcher:
                         return None
                     self.queued.popleft()
                     self.release(document, dropped=False)
+                    self.claimed_key = self.current
                     return document.futures
                 if self.exhausted or self.stopped.is_set():
                     return None

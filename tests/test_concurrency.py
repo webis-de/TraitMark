@@ -177,9 +177,9 @@ class FakeClient:
 
 
 class PrefetcherTests(unittest.TestCase):
-    def prefetcher(self, client, documents, limit):
+    def prefetcher(self, client, documents, limit, **options):
         return ParaphrasePrefetcher(client, documents, model='m', count=2, thinking_effort='none',
-                                    concurrency=FixedConcurrency(limit))
+                                    concurrency=FixedConcurrency(limit), **options)
 
     def test_requests_upcoming_documents_ahead(self):
         client = FakeClient()
@@ -222,6 +222,27 @@ class PrefetcherTests(unittest.TestCase):
         # A finished bar shows whole documents.
         self.assertEqual(bar_type.return_value.n, 4)
         bar_type.return_value.close.assert_called_once()
+
+    def test_later_requests_for_a_claimed_document_do_not_wait(self):
+        """A second candidate set, or replacements for discarded candidates, are requested directly."""
+
+        client, direct = FakeClient(delay=0), FakeClient(delay=0)
+        # Enough documents that the feeder stops at its lookahead before it runs out of them.
+        documents = [('a', ['A1.', 'A2.'])] + [(f'd{index}', [f'D{index}.']) for index in range(50)]
+        with prefetching(self.prefetcher(client, documents, limit=1, min_lookahead=1)) as prefetcher:
+            prefetcher.begin('a')
+            generate_paraphrases(None, ['A1.', 'A2.'], 'm', 2, thinking_effort='none', progress=False)
+            result = []
+            thread = threading.Thread(target=lambda: result.append(generate_paraphrases(
+                direct, ['A2.'], 'm', 2, thinking_effort='none', progress=False, n_jobs=1)), daemon=True)
+            thread.start()
+            thread.join(5)
+            self.assertFalse(thread.is_alive(), 'a later request for the claimed document waits')
+            self.assertEqual(result, [[['A2. #0.', 'A2. #1.']]])
+            self.assertEqual(direct.sentences, ['A2.'])
+            # Even the same sentences again are requested directly.
+            generate_paraphrases(direct, ['A1.', 'A2.'], 'm', 2, thinking_effort='none', progress=False, n_jobs=1)
+            self.assertEqual(direct.sentences, ['A2.', 'A1.', 'A2.'])
 
     def test_other_requests_bypass_the_prefetches(self):
         client, direct = FakeClient(), FakeClient(delay=0)
