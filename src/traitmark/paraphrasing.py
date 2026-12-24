@@ -21,6 +21,7 @@ only candidate, so that a single refusal never aborts a whole collection.
 """
 
 import json
+import math
 import re
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
@@ -50,10 +51,34 @@ PREFETCH_LOOKAHEAD = 4
 PREFETCH_MIN_LOOKAHEAD = 2048
 
 
+# Output tokens a paraphrase may take per input character (about four characters make a token, and a paraphrase may
+# be twice as long) and per paraphrase for its JSON string, plus those of the JSON object.
+PARAPHRASE_TOKENS_PER_CHARACTER = .5
+PARAPHRASE_TOKENS_PER_CANDIDATE = 32
+PARAPHRASE_TOKENS_OVERHEAD = 64
+# Reasoning tokens count as output; without a limit for an effort, requests have no output limit.
+REASONING_TOKEN_ALLOWANCE = {'none': 0, 'minimal': 1024, 'low': 4096}
+
+
+def paraphrase_token_limit(sentence: str, count: int, thinking_effort: str) -> int | None:
+    """The output token limit of a paraphrase request, or ``None`` for none.
+
+    Models occasionally repeat themselves until they reach the server's output limit, which takes minutes and holds
+    up the document; with this limit, such a response fails quickly and is requested again.
+    """
+
+    if thinking_effort not in REASONING_TOKEN_ALLOWANCE:
+        return None
+    per_candidate = math.ceil(len(sentence) * PARAPHRASE_TOKENS_PER_CHARACTER) + PARAPHRASE_TOKENS_PER_CANDIDATE
+    return count * per_candidate + PARAPHRASE_TOKENS_OVERHEAD + REASONING_TOKEN_ALLOWANCE[thinking_effort]
+
+
 def paraphrase_body(sentence: str, model: str, count: int, *, thinking_effort: str = 'low') -> dict:
     """Build an API request for sentence paraphrases."""
 
+    limit = paraphrase_token_limit(sentence, count, thinking_effort)
     return {
+        **({'max_output_tokens': limit} if limit is not None else {}),
         'model': model,
         'store': False,
         'reasoning': {'effort': thinking_effort},
