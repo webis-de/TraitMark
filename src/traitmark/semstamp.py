@@ -27,12 +27,11 @@ import random
 from heapq import nlargest
 
 import click
-import pysbd
 
 from .detection import detection_statistics, render_detection
 from .paraphrasing import generate_paraphrases
 from .provider import embed_vectors
-from .rewrites import add_candidate_set, render_rewrites, sentence_bounds, sentence_spans
+from .rewrites import Segmenter, add_candidate_set, render_rewrites, sentence_bounds, sentence_spans
 from .seeding import hyperplanes
 
 # One in this many partitions is green after each sentence.
@@ -151,7 +150,7 @@ def choose(text, spans, embedded, paraphrases, partitions, language, beams):
     if any(vector is None for vector in vectors):
         click.echo('An original embedding was unavailable. Keeping the original text.', err=True)
         return text, vectors, None
-    segmenter = pysbd.Segmenter(language=language, char_span=True)
+    segmenter = Segmenter(language)
     pools = _candidate_pools(text, spans, embedded, paraphrases, partitions, segmenter, originals, vectors)
     # Candidates were only checked individually, so verify each complete path in rank order.
     for _, _, path in _beam_search(pools, partitions, originals, beams):

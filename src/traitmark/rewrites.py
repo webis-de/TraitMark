@@ -20,6 +20,7 @@ used. Selections that break boundaries are retried after discarding the offendin
 """
 
 import math
+import re
 from bisect import bisect_left
 from itertools import islice
 from pathlib import Path
@@ -36,7 +37,55 @@ from .scoring import (Selection, Sentence, Vector, select_contrastive, select_or
                       select_semfield)
 
 
-def sentence_spans(segmenter: pysbd.Segmenter, text: str) -> list[TextSpan]:
+# --resplit-long-sentences: the segmentation language then carries this suffix, so that it is recorded with every
+# setting and report that records the language, and detection segments like embedding.
+RESPLIT_SUFFIX = '+resplit'
+# Sentences longer than this (in characters) are split again with quotation marks, brackets and dashes masked.
+RESPLIT_LENGTH = 500
+# PySBD does not split inside quotations or brackets, nor around Gutenberg-style double hyphens. Unpaired quotation
+# marks (e.g. of quotations over several paragraphs) and apostrophes it takes for single quotes thus merge many
+# sentences into one.
+RESPLIT_MASK = re.compile('[' + re.escape('"\u201c\u201d\u201e\u00ab\u00bb\'\u2018\u2019()[]') + ']|-{2,}')
+
+
+def segmentation_language(language: str, resplit: bool) -> str:
+    """The segmentation language for ``--language`` and ``--resplit-long-sentences``."""
+
+    return language + RESPLIT_SUFFIX if resplit and not language.endswith(RESPLIT_SUFFIX) else language
+
+
+class Segmenter:
+    """PySBD sentence segmentation into character spans for a segmentation language (see
+    :func:`segmentation_language`).
+
+    With re-splitting, each sentence longer than :data:`RESPLIT_LENGTH` characters that contains a character of
+    :data:`RESPLIT_MASK` is segmented again with those characters replaced by spaces. The spans still cover the
+    original text, quotation marks included.
+    """
+
+    def __init__(self, language: str):
+        self.resplit = language.endswith(RESPLIT_SUFFIX)
+        try:
+            self.segmenter = pysbd.Segmenter(language=language.removesuffix(RESPLIT_SUFFIX), char_span=True)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint='--language') from exc
+
+    def segment(self, text: str) -> list[TextSpan]:
+        spans = self.segmenter.segment(text)
+        if not self.resplit:
+            return spans
+        result = []
+        for span in spans:
+            if len(span.sent.strip()) <= RESPLIT_LENGTH or not RESPLIT_MASK.search(span.sent):
+                result.append(span)
+                continue
+            masked = RESPLIT_MASK.sub(lambda match: ' ' * len(match.group()), span.sent)
+            result.extend(TextSpan(span.sent[part.start:part.end], span.start + part.start, span.start + part.end)
+                          for part in self.segmenter.segment(masked))
+        return result
+
+
+def sentence_spans(segmenter: Segmenter, text: str) -> list[TextSpan]:
     """Segment text into sentence spans."""
 
     return [span for span in segmenter.segment(text) if span.sent.strip()]
@@ -67,7 +116,7 @@ def render_rewrites(text: str, spans: list[TextSpan], rewrites: list[str]) -> tu
     return ''.join(parts), bounds
 
 
-def _render_and_resegment(segmenter: pysbd.Segmenter, text: str, spans: list[TextSpan],
+def _render_and_resegment(segmenter: 'Segmenter', text: str, spans: list[TextSpan],
                           rewrites: list[str]) -> tuple[str, list[tuple[int, int]], list[tuple[int, int]]]:
     """Render rewrites and return the text with its expected and actual sentence bounds.
 
@@ -181,7 +230,7 @@ def choose_rewrites(
         # SemField handles both signs inside its own search.
         return _choose_both_signs(text, spans, embedded, paraphrases, scoring, dimensions, language, beams, pairing)
 
-    segmenter = pysbd.Segmenter(language=language, char_span=True)
+    segmenter = Segmenter(language)
     originals = [span.sent.strip() for span in spans]
     available = {index: sentence for index, sentence in enumerate(embedded) if sentence is not None}
 
@@ -249,7 +298,7 @@ def choose_seeded_rewrites(
 ) -> tuple[str, Selection]:
     """Select and render candidates using content-derived key synchronization."""
 
-    segmenter = pysbd.Segmenter(language=language, char_span=True)
+    segmenter = Segmenter(language)
     originals = [span.sent.strip() for span in spans]
     original_vectors = [item.original if item is not None else None for item in embedded]
     original_scores, null_sd = seeder.score(original_vectors, scoring)
@@ -367,7 +416,7 @@ def replenish_candidates(
     if batch and max_candidate_sets > 1:
         raise click.UsageError('--batch cannot be combined with --max-candidate-sets greater than 1.')
 
-    segmenter = pysbd.Segmenter(language=language, char_span=True)
+    segmenter = Segmenter(language)
     originals = [span.sent.strip() for span in spans]
     boundary_cache = {}
 
@@ -424,12 +473,7 @@ def read_sentences(input_file: Path, language: str) -> tuple[str, list[TextSpan]
 def segment_text(text: str, language: str) -> list[TextSpan]:
     """Segment an input string with the configured language."""
 
-    try:
-        segmenter = pysbd.Segmenter(language=language, char_span=True)
-    except ValueError as exc:
-        raise click.BadParameter(str(exc), param_hint='--language') from exc
-
-    spans = sentence_spans(segmenter, text)
+    spans = sentence_spans(Segmenter(language), text)
     if not spans:
         raise click.ClickException('The input contains no sentences.')
     return spans

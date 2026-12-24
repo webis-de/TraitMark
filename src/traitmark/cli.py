@@ -177,6 +177,9 @@ watermark_options = apply_options(
                  callback=finite, help='Minimum cosine distance to partition boundaries for SemStamp candidates.'),
     click.option('-l', '--language', default='en', show_default=True,
                  help='PySBD sentence segmentation language code.'),
+    click.option('--resplit-long-sentences', is_flag=True,
+                 help='Split sentences over 500 characters again while ignoring quotation marks, brackets and '
+                      'double hyphens, which can merge many sentences into one. Detection must use it as well.'),
 )
 
 embed_options = apply_options(
@@ -219,6 +222,14 @@ run_options = apply_options(
 )
 
 
+def apply_segmentation(options: dict) -> None:
+    """Fold --resplit-long-sentences into the segmentation language, which records it wherever the language is
+    recorded (checkpoints, reports, detection statistics)."""
+
+    from .rewrites import segmentation_language
+    options['language'] = segmentation_language(options['language'], options.pop('resplit_long_sentences', False))
+
+
 def validate_watermark_options(options: dict, output: Path | None = None) -> None:
     """Checks shared by all embed and detect commands."""
 
@@ -248,6 +259,7 @@ def main() -> None:
 def embed(cancel: bool, yes: bool, **options) -> dict | None:
     """Watermark INPUT_FILE and report the change in scores."""
 
+    apply_segmentation(options)
     if cancel:
         return cancel_batches(options['batch'])
     validate_watermark_options(options, options['output_file'])
@@ -280,6 +292,7 @@ def embed(cancel: bool, yes: bool, **options) -> dict | None:
 def detect(cancel: bool, yes: bool, **options) -> dict | None:
     """Measure watermark alignment in INPUT_FILE."""
 
+    apply_segmentation(options)
     output = options['output_file']
     if options['batch'] and output is None:
         raise click.UsageError('--batch requires an output file.')
@@ -310,6 +323,7 @@ def run_many(operation: str, input_path: Path, output: Path | None, options: dic
              no_report: bool = False) -> dict | None:
     """Validate and run ``embed-many`` or ``detect-many``."""
 
+    apply_segmentation(options)
     import sqlite3
 
     batch = options['batch']
@@ -377,6 +391,9 @@ def summary(input_file: Path) -> None:
 @click.option('-e', '--embedding-model', default=DEFAULT_EMBEDDING_MODEL, show_default=True)
 @click.option('-d', '--dimensions', type=click.IntRange(min=1), default=128, show_default=True)
 @click.option('-l', '--language', default='en', show_default=True)
+@click.option('--resplit-long-sentences', is_flag=True,
+              help='Split sentences over 500 characters again while ignoring quotation marks, brackets and double '
+                   'hyphens. Use it if the watermark settings use it.')
 @click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
               help='Maximum parallel sentence splitting workers and embedding requests.')
 @click.option('--embedding-batch-size', type=click.IntRange(min=1), default=8, show_default=True,
@@ -387,6 +404,7 @@ def summary(input_file: Path) -> None:
 def fit_embedding_transform(inputs: tuple[Path, ...], output: Path, yes: bool, **options) -> dict:
     """Fit a reusable transform from independent calibration JSONL files or text directories."""
 
+    apply_segmentation(options)
     output = output.resolve()
     # The output must not replace an input, the key file, or add a .txt file to an input directory.
     if any(output == path.resolve() or

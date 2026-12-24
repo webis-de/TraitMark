@@ -32,7 +32,12 @@ the watermark was detected at the chosen significance level (`--alpha`, default:
 `42`).
 
 Detection must use the same settings as embedding. In particular, `--seed`, `--scoring`, `--seeding`,
-`--embedding-model`, `--dimensions` and `--language` must match.
+`--embedding-model`, `--dimensions`, `--language` and `--resplit-long-sentences` must match.
+
+Sentences are split with [PySBD](https://github.com/nipunsadvilkar/pySBD), which does not split inside quotations,
+brackets or around double hyphens. In texts with unpaired quotation marks, such as quotations over several
+paragraphs in older books, many sentences can thus be merged into one. `--resplit-long-sentences` splits sentences
+of more than 500 characters again while ignoring these characters.
 
 **NOTE:** You should always set a strong and randomly chosen key via `--seed` for any sort of production use.
 

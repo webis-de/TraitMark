@@ -80,6 +80,10 @@ def result_settings(options: dict) -> dict:
     """
 
     settings = {key: value for key, value in options.items() if key not in EXECUTION_OPTIONS}
+    # --resplit-long-sentences is recorded as part of the segmentation language, as the commands pass it on.
+    if 'resplit_long_sentences' in settings and 'language' in settings:
+        from .rewrites import segmentation_language
+        settings['language'] = segmentation_language(settings['language'], settings.pop('resplit_long_sentences'))
 
     transform = settings.pop('embedding_transform', None)
     if transform is not None:
