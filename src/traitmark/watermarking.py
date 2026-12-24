@@ -370,11 +370,14 @@ def embed_text(
         return statistics
 
     if observations:
+        from .rewrites import prune_boundary_failures
+        pruned = prune_boundary_failures(text, spans, embedded, paraphrases, language)
         rendered, selection = select_rewrites(
             text, spans, embedded, paraphrases, scoring=scoring, seeding=seeding, seed=seed, pairing=pairing,
             one_sided=one_sided, dimensions=dimensions, language=language, beams=beams, lsh_bits=lsh_bits,
             lsh_margin=lsh_margin, fourier_bandwidth=fourier_bandwidth,
         )
+        selection.boundary_skipped += pruned
     else:
         rendered, selection = text, Selection('Contrast pair / contrastive', [], [], [], 0., 0.)
     write_output(output_file, rendered)

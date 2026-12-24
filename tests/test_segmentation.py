@@ -162,6 +162,33 @@ class BoundaryCulpritTests(unittest.TestCase):
                                            cache), {quoted})
         self.assertTrue(cache)
 
+    def test_candidates_that_move_boundaries_alone_are_pruned(self):
+        from traitmark.rewrites import prune_boundary_failures, sentence_spans
+        from traitmark.scoring import Sentence
+
+        text = 'He wrote it. She came. They left. We stayed. All was quiet. Then it ended.'
+        spans = sentence_spans(Segmenter('en'), text)
+        originals = [span.sent.strip() for span in spans]
+        # Two sentences in place of one moves boundaries; the other candidates are harmless.
+        paraphrases = [[sentence.replace('.', '!'), 'One. Two.'] for sentence in originals]
+        embedded = [Sentence((0.,), [(1.,), (2.,)], (0.,)) for _ in originals]
+        embedded[2] = None
+        removed = prune_boundary_failures(text, spans, embedded, paraphrases, 'en')
+        self.assertEqual(removed, len(originals) - 1)
+        for index, sentence in enumerate(embedded):
+            if sentence is None:
+                self.assertEqual(paraphrases[index], [originals[index].replace('.', '!'), 'One. Two.'])
+            else:
+                self.assertEqual(paraphrases[index], [originals[index].replace('.', '!')])
+                self.assertEqual(sentence.candidates, [(1.,)])
+
+        # A sentence without a usable candidate keeps its original.
+        paraphrases = [['One. Two.'] for _ in originals]
+        embedded = [Sentence((0.,), [(2.,)], (0.,)) for _ in originals]
+        prune_boundary_failures(text, spans, embedded, paraphrases, 'en')
+        self.assertEqual(paraphrases, [[original] for original in originals])
+        self.assertEqual([sentence.candidates for sentence in embedded], [[(0.,)]] * len(originals))
+
 
 class SentenceEdgeTests(unittest.TestCase):
     def test_dropped_edge_marks_are_restored(self):

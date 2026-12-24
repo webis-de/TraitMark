@@ -215,6 +215,119 @@ def reselect_boundary_rewrites(
     return indexes_to_reselect
 
 
+# Candidates are tested alone in a window of this many sentences on either side of theirs (see prune_boundary_failures).
+PREFILTER_CONTEXT = 3
+# With at least this many candidates to test, worker processes test them.
+PARALLEL_MIN_TESTS = 200
+_SEGMENTERS: dict[str, Segmenter] = {}
+_TEST_POOL = None
+
+
+def _cached_segmenter(language: str) -> Segmenter:
+    if language not in _SEGMENTERS:
+        _SEGMENTERS[language] = Segmenter(language)
+    return _SEGMENTERS[language]
+
+
+def _keeps_bounds(segmenter: Segmenter, text: str, base: list[tuple[int, int]], start: int, end: int,
+                  candidates: list[str]) -> list[bool]:
+    """Whether each candidate keeps the sentence boundaries ``base`` of ``text`` in place of its sentence at
+    ``start:end``."""
+
+    results = []
+    for candidate in candidates:
+        delta = len(candidate) - (end - start)
+        expected = [(start, start + len(candidate)) if bounds == (start, end) else
+                    (bounds[0] + delta * (bounds[0] >= end), bounds[1] + delta * (bounds[1] >= end))
+                    for bounds in base]
+        rendered = text[:start] + candidate + text[end:]
+        results.append([sentence_bounds(span) for span in sentence_spans(segmenter, rendered)] == expected)
+    return results
+
+
+def _test_in_window(task: tuple) -> list[bool | None]:
+    """Whether each candidate keeps the sentence boundaries in place of its sentence at ``start:end`` of the window,
+    tested in the whole text (with its bounds ``full_bounds`` and the sentence at ``full_start:full_end``) if the
+    window is not segmented around the sentence like the whole text. ``None`` if that, too, must be left to the
+    caller, as rewrites of hard-wrapped text are wrapped (see :func:`render_rewrites`)."""
+
+    language, window, start, end, candidates, text, full_bounds, full_start, full_end = task
+    segmenter = _cached_segmenter(language)
+    base = [sentence_bounds(span) for span in sentence_spans(segmenter, window)]
+    if (start, end) in base:
+        return _keeps_bounds(segmenter, window, base, start, end, candidates)
+    if wrap_width(text) is not None:
+        return [None] * len(candidates)
+    return _keeps_bounds(segmenter, text, full_bounds, full_start, full_end, candidates)
+
+
+def _test_pool():
+    global _TEST_POOL
+    if _TEST_POOL is None:
+        import multiprocessing
+        import os
+        from concurrent.futures import ProcessPoolExecutor
+        # Spawned, as the caller runs threads (e.g. paraphrase prefetching) that forked workers would inherit.
+        _TEST_POOL = ProcessPoolExecutor(max_workers=os.cpu_count(), mp_context=multiprocessing.get_context('spawn'))
+    return _TEST_POOL
+
+
+def prune_boundary_failures(text: str, spans: list[TextSpan], embedded: list, paraphrases: list[list[str]],
+                            language: str, context: int = PREFILTER_CONTEXT) -> int:
+    """Remove the candidates that change sentence boundaries on their own and return how many were removed.
+
+    Selection would otherwise choose them, segment the whole text again to find that, and repeat, which takes most
+    of the time for long texts. Each candidate is tested in a window of ``context`` sentences on either side, or in
+    the whole text if the window is segmented differently around it, in worker processes for many candidates.
+    Boundaries that only change further away or with several candidates are still found by selection. A sentence
+    without candidates keeps its original.
+    """
+
+    segmenter = Segmenter(language)
+    originals = [span.sent.strip() for span in spans]
+    full_bounds = [sentence_bounds(span) for span in spans]
+    tasks = []
+    for index, sentence in enumerate(embedded):
+        if sentence is None:
+            continue
+        candidates = [candidate for candidate in dict.fromkeys(paraphrases[index]) if candidate != originals[index]]
+        if not candidates:
+            continue
+        window_start = spans[max(0, index - context)].start
+        window_end = spans[min(len(spans) - 1, index + context)].end
+        start, end = sentence_bounds(spans[index])
+        tasks.append((index, candidates, (language, text[window_start:window_end], start - window_start,
+                                          end - window_start, candidates, text, full_bounds, start, end)))
+    if sum(len(candidates) for _, candidates, _ in tasks) >= PARALLEL_MIN_TESTS:
+        # One by one, as tasks that fall back to the whole text take far longer than the others.
+        results = list(_test_pool().map(_test_in_window, [task for _, _, task in tasks]))
+    else:
+        results = [_test_in_window(task) for _, _, task in tasks]
+
+    removed = 0
+    for (index, candidates, _), passed in zip(tasks, results, strict=True):
+        failing = set()
+        for candidate, ok in zip(candidates, passed, strict=True):
+            if ok is None:
+                rewrites = list(originals)
+                rewrites[index] = candidate
+                _, expected, actual = _render_and_resegment(segmenter, text, spans, rewrites)
+                ok = expected == actual
+            if not ok:
+                failing.add(candidate)
+        if not failing:
+            continue
+        keep = [position for position, candidate in enumerate(paraphrases[index]) if candidate not in failing]
+        removed += len(paraphrases[index]) - len(keep)
+        if keep:
+            paraphrases[index] = [paraphrases[index][position] for position in keep]
+            embedded[index].candidates = [embedded[index].candidates[position] for position in keep]
+        else:
+            paraphrases[index] = [originals[index]]
+            embedded[index].candidates = [embedded[index].original]
+    return removed
+
+
 def boundary_culprits(segmenter: Segmenter, text: str, spans: list[TextSpan], rewrites: list[str],
                        originals: list[str], changed: list[int], expected: list[tuple[int, int]],
                        actual: list[tuple[int, int]], cache: dict) -> set[int]:
