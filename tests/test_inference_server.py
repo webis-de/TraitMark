@@ -3,13 +3,15 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from click.testing import CliRunner
 
 from traitmark.cli import main
-from traitmark.inference_server import ProxyHandler, served_model_args
+from traitmark import inference_server
+from traitmark.inference_server import ProxyHandler, served_model_args, start_backend, startup_failure
 
 
 class InferenceServerTests(unittest.TestCase):
@@ -57,7 +59,7 @@ class InferenceServerTests(unittest.TestCase):
         process.poll.return_value = None
         with patch('traitmark.inference_server.ProxyServer'), \
              patch('traitmark.inference_server.subprocess.Popen', side_effect=[process, FileNotFoundError]), \
-             patch('traitmark.inference_server.wait_for_servers'):
+             patch('traitmark.inference_server.wait_for_backend'):
             result = CliRunner().invoke(main, ['serve', '--paraphrase-model', 'generate', '--embedding-model', 'embed'])
         self.assertNotEqual(result.exit_code, 0)
         self.assertIn('vLLM executable not found', result.output)
@@ -103,7 +105,7 @@ class InferenceServerTests(unittest.TestCase):
             with self.subTest(option=option), \
                  patch('traitmark.inference_server.ProxyServer') as proxy, \
                  patch('traitmark.inference_server.subprocess.Popen', return_value=process) as popen, \
-                 patch('traitmark.inference_server.wait_for_servers'):
+                 patch('traitmark.inference_server.wait_for_backend'):
                 result = CliRunner().invoke(main, ['serve', option, 'model'])
                 self.assertIn(f'{name} server exited unexpectedly', result.output)
                 self.assertEqual(popen.call_count, 1)
@@ -121,6 +123,55 @@ class InferenceServerTests(unittest.TestCase):
             self.assertEqual(served_model_args(model, ('--served-model-name', 'custom')), [])
             self.assertEqual(served_model_args(model, ('--served-model-name=custom',)), [])
         self.assertEqual(served_model_args('Qwen/Qwen3-8B', ()), [])
+
+    def test_startup_failure_markers(self):
+        self.assertEqual(startup_failure('torch.OutOfMemoryError: CUDA out of memory.'), 0)
+        self.assertEqual(startup_failure('ValueError: ... lower max_num_seqs to at most 96 ...'), 96)
+        self.assertIsNone(startup_failure('INFO: Application startup complete.'))
+
+    def backend(self, output: bytes, ready: bool):
+        process = Mock(stdout=io.BytesIO(output), pid=None)
+        process.poll.return_value = None if ready else 1
+        process.returncode = None if ready else 1
+        return process
+
+    def test_out_of_memory_halves_max_num_seqs(self):
+        """A backend that runs out of memory while starting is restarted with fewer sequences until it starts."""
+
+        processes = [self.backend(b'torch.OutOfMemoryError: CUDA out of memory\n', ready=False),
+                     self.backend(b'lower max_num_seqs to at most 100\n', ready=False),
+                     self.backend(b'Application startup complete\n', ready=True)]
+        commands = []
+
+        def wait(name, process, port, timeout, monitor):
+            monitor.thread.join()
+            if process.poll() is not None:
+                raise inference_server.click.ClickException('exited')
+
+        with patch('traitmark.inference_server.subprocess.Popen', side_effect=processes), \
+             patch('traitmark.inference_server.wait_for_backend', side_effect=wait), ExitStack() as stack:
+            process = start_backend('Paraphrase', lambda seqs: commands.append(seqs) or ['vllm'], {}, 8002, 5, 512,
+                                    stack)
+        self.assertIs(process, processes[2])
+        self.assertEqual(commands, [512, 256, 100])
+
+    def test_other_startup_failures_are_not_retried(self):
+        with patch('traitmark.inference_server.subprocess.Popen',
+                   return_value=self.backend(b'model not found\n', ready=False)) as popen, \
+             patch('traitmark.inference_server.wait_for_backend',
+                   side_effect=inference_server.click.ClickException('exited')), ExitStack() as stack, \
+             self.assertRaisesRegex(inference_server.click.ClickException, 'exited'):
+            start_backend('Paraphrase', lambda seqs: ['vllm'], {}, 8002, 5, 512, stack)
+        self.assertEqual(popen.call_count, 1)
+
+    def test_gives_up_below_one_sequence(self):
+        with patch('traitmark.inference_server.subprocess.Popen',
+                   side_effect=lambda *a, **k: self.backend(b'CUDA out of memory\n', ready=False)), \
+             patch('traitmark.inference_server.wait_for_backend',
+                   side_effect=lambda *a: (a[4].thread.join(), (_ for _ in ()).throw(
+                       inference_server.click.ClickException('exited')))), ExitStack() as stack, \
+             self.assertRaisesRegex(inference_server.click.ClickException, 'even with --max-num-seqs 1'):
+            start_backend('Paraphrase', lambda seqs: ['vllm'], {}, 8002, 5, 4, stack)
 
 
 if __name__ == '__main__':

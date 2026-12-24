@@ -1,3 +1,4 @@
+import io
 import subprocess
 import unittest
 from pathlib import Path
@@ -132,23 +133,23 @@ class InferenceServerLifecycleTests(unittest.TestCase):
         stubborn.terminate.assert_called_once()
         stubborn.kill.assert_called_once()
 
-    def test_wait_for_servers_reports_exits_and_timeouts(self):
+    def test_wait_for_backend_reports_exits_and_timeouts(self):
         """Startup fails clearly if a backend exits or never becomes healthy."""
 
         exited = Mock(poll=Mock(return_value=1), returncode=1)
         with self.assertRaisesRegex(click.ClickException, 'Embedding server exited with status 1'):
-            inference_server.wait_for_servers({'Embedding': (exited, 8001)}, 5)
+            inference_server.wait_for_backend('Embedding', exited, 8001, 5)
 
         running = Mock(poll=Mock(return_value=None))
         with patch.object(inference_server, 'urlopen', side_effect=OSError), \
                 patch.object(inference_server.time, 'monotonic', side_effect=[0., 10.]), \
                 self.assertRaisesRegex(click.ClickException, 'Timed out waiting for Paraphrase'):
-            inference_server.wait_for_servers({'Paraphrase': (running, 8002)}, 5)
+            inference_server.wait_for_backend('Paraphrase', running, 8002, 5)
 
     def test_serve_fails_when_a_backend_exits(self):
         """The proxy stops serving and reports which backend died."""
 
-        process = Mock()
+        process = Mock(stdout=io.BytesIO())
         process.poll.side_effect = [None, None, 1, 1, 1, 1]
         options = dict(embedding_model='e', paraphrase_model='p', host='127.0.0.1', port=8000, embedding_port=8001,
                        paraphrase_port=8002, embedding_gpu_memory_utilization=.4,
@@ -157,7 +158,7 @@ class InferenceServerLifecycleTests(unittest.TestCase):
                        embedding_device='cpu', paraphrase_device='2,3')
         with patch.object(inference_server, 'ProxyServer'), \
                 patch.object(inference_server.subprocess, 'Popen', return_value=process) as popen, \
-                patch.object(inference_server, 'wait_for_servers'), \
+                patch.object(inference_server, 'wait_for_backend'), \
                 self.assertRaisesRegex(click.ClickException, 'server exited unexpectedly'):
             inference_server.serve(**options)
         self.assertEqual(popen.call_args.args[0][-1], '--x')
@@ -167,7 +168,7 @@ class InferenceServerLifecycleTests(unittest.TestCase):
         embed_cmd, paraphrase_cmd = (call.args[0] for call in popen.call_args_list)
         self.assertEqual(embed_cmd[embed_cmd.index('--hf-overrides') + 1], '{"is_matryoshka":true}')
         self.assertNotIn('--max-num-seqs', embed_cmd)
-        self.assertEqual(paraphrase_cmd[paraphrase_cmd.index('--max-num-seqs') + 1], '32')
+        self.assertEqual(paraphrase_cmd[paraphrase_cmd.index('--max-num-seqs') + 1], '512')
         self.assertEqual(paraphrase_cmd[paraphrase_cmd.index('--max-model-len') + 1], '16384')
         for call in popen.call_args_list:
             command = call.args[0]

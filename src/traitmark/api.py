@@ -479,7 +479,7 @@ def detect(text: str, config: WatermarkConfig = WatermarkConfig(), *, api: ApiCo
 
 def embed_many(source: PathLike, output: PathLike, config: WatermarkConfig = WatermarkConfig(), *,
                api: ApiConfig = ApiConfig(), paraphrase_model: str = DEFAULT_MODEL, candidates: int = 10,
-               max_candidate_sets: int = 1, thinking_effort: str = 'low', beams: int = 16, n_jobs: int = 10,
+               max_candidate_sets: int = 1, thinking_effort: str = 'low', beams: int = 16, n_jobs: int | str = 'auto',
                batch: bool = False, report: bool = True, overwrite: bool = False,
                verbose: bool = False) -> dict[DocumentId, dict]:
     """Watermark a collection: a directory of ``.txt`` files or a JSONL file of ``{"id", "text"}`` records.
@@ -498,7 +498,8 @@ def embed_many(source: PathLike, output: PathLike, config: WatermarkConfig = Wat
     :param thinking_effort: Reasoning effort of the paraphrase model
         (``'none'``, ``'minimal'``, ``'low'``, ``'medium'``, ``'high'`` or ``'xhigh'``).
     :param beams: Beam width of the candidate search; 1 selects greedily.
-    :param n_jobs: Maximum simultaneous API requests.
+    :param n_jobs: Maximum simultaneous API requests. With ``'auto'``, paraphrase requests are tuned to the KV cache
+        of a vLLM endpoint (from its ``/metrics``); otherwise 10 are sent at a time.
     :param batch: Use the OpenAI Batch API, combining the requests of all documents. Requires a file output.
     :param report: Also write the blind-detection statistics as CSV next to ``output`` (needs the cache).
     :param overwrite: Replace existing outputs. Without it, existing outputs raise ``FileExistsError``,

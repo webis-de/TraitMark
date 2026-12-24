@@ -16,18 +16,26 @@
 
 vLLM serves one model per process, so ``serve`` starts one backend per model and runs a small HTTP proxy that
 routes embedding requests to the embedding backend and everything else to the paraphrasing backend.
+
+The paraphrasing backend may run many requests at once (``--paraphrase-max-num-seqs``), as many as its KV cache
+holds, for ``embed-many -j auto`` to fill. If vLLM runs out of memory while starting with that many, it is restarted
+with half as many, or as many as it reports it can run.
 """
 
 import http.client
 import json
 import os
+import re
 import signal
 import subprocess
+import sys
 import time
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import URLError
 from urllib.request import urlopen
+
+from threading import Thread
 
 import click
 
@@ -38,6 +46,13 @@ MODEL_LIST_TIMEOUT_SECONDS = 10
 HEALTH_CHECK_TIMEOUT_SECONDS = 2
 STOP_TIMEOUT_SECONDS = 10
 STREAM_CHUNK_BYTES = 65536
+# Output by which vLLM reports that it cannot start for lack of memory.
+OUT_OF_MEMORY = ('CUDA out of memory', 'OutOfMemoryError', 'No available memory for the cache blocks',
+                 'CUBLAS_STATUS_ALLOC_FAILED')
+# Hybrid models need a cache block per sequence, and vLLM says how many it has.
+SEQUENCE_LIMIT = re.compile(r'lower max_num_seqs to at most (\d+)')
+# Seconds that vLLM may take to exit once it reports running out of memory, e.g. after an error in a worker.
+OUT_OF_MEMORY_EXIT_SECONDS = 120
 # Hop-by-hop headers apply to a single connection and must not be forwarded.
 REQUEST_HEADERS_NOT_FORWARDED = {'host', 'connection', 'transfer-encoding'}
 RESPONSE_HEADERS_NOT_FORWARDED = {'connection', 'transfer-encoding', 'content-length'}
@@ -141,41 +156,60 @@ class ProxyServer(ThreadingHTTPServer):
 
 
 def stop_process(process):
-    """Stop a subprocess and wait for it to exit."""
+    """Stop a subprocess and what is left of its process group (e.g. vLLM's engine processes, which hold GPU
+    memory), and wait for it to exit."""
 
-    if process.poll() is not None:
-        return
-    process.terminate()
-    try:
-        process.wait(timeout=STOP_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=STOP_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+    if isinstance(process.pid, int):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
-def wait_for_servers(servers, timeout):
-    """Wait until the given inference backends are ready.
+def startup_failure(text: str) -> int | None:
+    """The --max-num-seqs vLLM can start with, if ``text`` reports that it cannot with the current one (else None).
 
-    ``servers`` maps backend names to ``(process, port)``. Fails if a backend exits or the timeout passes.
+    0 means fewer than now, but not how many.
     """
 
-    deadline = time.monotonic() + timeout
-    pending = dict(servers)
-    while pending:
-        for name, (process, port) in list(pending.items()):
-            if process.poll() is not None:
-                raise click.ClickException(f'{name} server exited with status {process.returncode}.')
-            try:
-                with urlopen(f'http://{BACKEND_HOST}:{port}/health', timeout=HEALTH_CHECK_TIMEOUT_SECONDS) as response:
-                    if response.status == 200:
-                        del pending[name]
-                        click.echo(f'{name} server ready.', err=True)
-            except (OSError, URLError):
-                pass  # Not accepting connections yet.
-        if pending and time.monotonic() >= deadline:
-            raise click.ClickException(f'Timed out waiting for {", ".join(pending)} server(s).')
-        if pending:
-            time.sleep(1)
+    match = SEQUENCE_LIMIT.search(text)
+    if match:
+        return int(match.group(1))
+    return 0 if any(marker in text for marker in OUT_OF_MEMORY) else None
+
+
+class OutputMonitor:
+    """Pass on a backend's output and watch it for a failed start for lack of memory (see :func:`startup_failure`).
+
+    Reads until the backend closes its output, so that it never blocks on a full pipe.
+    """
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.failure: int | None = None
+        self.failed_at: float | None = None
+        self.thread = Thread(target=self.read, daemon=True)
+        self.thread.start()
+
+    def read(self):
+        output = sys.stderr.buffer
+        tail = ''
+        for line in iter(self.stream.readline, b''):
+            output.write(line)
+            output.flush()
+            text = tail + line.decode('utf-8', errors='replace')
+            found = startup_failure(text)
+            if found is not None and (self.failure is None or found):
+                self.failure = found
+                self.failed_at = self.failed_at or time.monotonic()
+            tail = text[-4096:]
 
 
 def served_model_args(model: str, extra_args: tuple[str, ...]) -> list[str]:
@@ -191,12 +225,70 @@ def served_model_args(model: str, extra_args: tuple[str, ...]) -> list[str]:
     return ['--served-model-name', os.path.basename(os.path.normpath(model))]
 
 
+def wait_for_backend(name: str, process, port: int, timeout: int, monitor: OutputMonitor | None = None) -> None:
+    """Wait until a backend is ready. Fails if it exits, if the timeout passes, or if it keeps running for
+    :data:`OUT_OF_MEMORY_EXIT_SECONDS` after reporting that it ran out of memory."""
+
+    deadline = time.monotonic() + timeout
+    while True:
+        if process.poll() is not None:
+            raise click.ClickException(f'{name} server exited with status {process.returncode}.')
+        try:
+            with urlopen(f'http://{BACKEND_HOST}:{port}/health', timeout=HEALTH_CHECK_TIMEOUT_SECONDS) as response:
+                if response.status == 200:
+                    click.echo(f'{name} server ready.', err=True)
+                    return
+        except (OSError, URLError):
+            pass  # Not accepting connections yet.
+        now = time.monotonic()
+        failed_at = monitor.failed_at if monitor is not None else None
+        if failed_at is not None and now - failed_at > OUT_OF_MEMORY_EXIT_SECONDS:
+            raise click.ClickException(f'{name} server ran out of memory and did not exit.')
+        if now >= deadline:
+            raise click.ClickException(f'Timed out waiting for {name} server.')
+        time.sleep(1)
+
+
+def start_backend(name: str, build, env: dict, port: int, timeout: int, max_num_seqs: int | None, stack: ExitStack):
+    """Start a backend with the command ``build(max_num_seqs)`` and wait until it is ready.
+
+    With a ``max_num_seqs``, a backend that runs out of memory while starting is restarted with half as many
+    sequences, or as many as it reports it can run. Returns the process.
+    """
+
+    while True:
+        command = build(max_num_seqs)
+        process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+        stack.callback(stop_process, process)
+        monitor = OutputMonitor(process.stdout) if max_num_seqs is not None else None
+        try:
+            wait_for_backend(name, process, port, timeout, monitor)
+            return process
+        except click.ClickException:
+            stop_process(process)
+            if monitor is None:
+                raise
+            monitor.thread.join(timeout=STOP_TIMEOUT_SECONDS)
+            if monitor.failure is None:
+                raise
+            limit = monitor.failure
+            lower = limit if 0 < limit < max_num_seqs else max_num_seqs // 2
+            if lower < 1:
+                raise click.ClickException(f'The {name.lower()} server runs out of memory while starting even with '
+                                           '--max-num-seqs 1. Lower its maximum model length or raise its GPU memory '
+                                           'utilization, or use more GPUs.') from None
+            click.echo(f'The {name.lower()} server ran out of memory while starting with --max-num-seqs '
+                       f'{max_num_seqs}. Restarting it with {lower}.', err=True)
+            max_num_seqs = lower
+
+
 def serve(*, embedding_model: str | None, paraphrase_model: str | None, host: str, port: int, embedding_port: int,
           paraphrase_port: int, embedding_gpu_memory_utilization: float, paraphrase_gpu_memory_utilization: float,
           embedding_arg: tuple[str, ...], paraphrase_arg: tuple[str, ...], startup_timeout: int,
           vllm_arg: tuple[str, ...] = (), tensor_parallel_size: int = 1,
           embedding_device: str | None = None, paraphrase_device: str | None = None,
-          paraphrase_max_num_seqs: int = 32, paraphrase_max_model_len: int = 16384) -> None:
+          paraphrase_max_num_seqs: int = 512, paraphrase_max_model_len: int = 16384) -> None:
     """Start one vLLM server per model and expose both through a single proxy endpoint.
 
     Runs until interrupted or until a backend exits, and stops both backends on exit.
@@ -229,20 +321,24 @@ def serve(*, embedding_model: str | None, paraphrase_model: str | None, host: st
                 env = os.environ.copy()
                 if device is not None:
                     env['CUDA_VISIBLE_DEVICES'] = '' if device.lower() == 'cpu' else device
-                cmd = ['vllm', 'serve', model, '--host', BACKEND_HOST, '--port', str(backend_port),
-                       '--gpu-memory-utilization', str(memory), '--tensor-parallel-size', str(tensor_parallel_size),
-                       *(['--device', 'cpu'] if device and device.lower() == 'cpu' else []),
-                       *(['--hf-overrides', '{"is_matryoshka":true}'] if name == 'Embedding' else []),
-                       *served_model_args(model, (*vllm_arg, *extra)),
-                       *(['--max-num-seqs', str(paraphrase_max_num_seqs), '--max-model-len',
-                          str(paraphrase_max_model_len)] if name == 'Paraphrase' else []), *vllm_arg, *extra]
+
+                def build(max_num_seqs, name=name, model=model, backend_port=backend_port, memory=memory,
+                          extra=extra, device=device):
+                    return ['vllm', 'serve', model, '--host', BACKEND_HOST, '--port', str(backend_port),
+                            '--gpu-memory-utilization', str(memory),
+                            '--tensor-parallel-size', str(tensor_parallel_size),
+                            *(['--device', 'cpu'] if device and device.lower() == 'cpu' else []),
+                            *(['--hf-overrides', '{"is_matryoshka":true}'] if name == 'Embedding' else []),
+                            *served_model_args(model, (*vllm_arg, *extra)),
+                            *(['--max-num-seqs', str(max_num_seqs), '--max-model-len',
+                               str(paraphrase_max_model_len)] if name == 'Paraphrase' else []), *vllm_arg, *extra]
+
                 click.echo(f'Starting {name.lower()} model {model}.', err=True)
-                process = subprocess.Popen(cmd, env=env)
-                stack.callback(stop_process, process)
-                servers[name] = (process, backend_port)
                 # Start backends one at a time, so that each sizes its GPU memory share after the previous one
                 # has claimed its own.
-                wait_for_servers({name: (process, backend_port)}, startup_timeout)
+                process = start_backend(name, build, env, backend_port, startup_timeout,
+                                        paraphrase_max_num_seqs if name == 'Paraphrase' else None, stack)
+                servers[name] = (process, backend_port)
             click.echo(f'OpenAI-compatible endpoint: http://{host}:{port}/v1', err=True)
             click.echo('Use immediate requests with the watermark CLI.', err=True)
             # Handle requests with a short timeout, so that a backend that exits is noticed promptly.

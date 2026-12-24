@@ -36,12 +36,14 @@ import click
 from openai import OpenAI, OpenAIError
 
 from .alignment import detect_aligned
+from .concurrency import job_count
 from .detection import PreparedDetection, detection_statistics, fourier_sign_flip_hits, random_key_p_value, \
     render_detection
 from .embedding_transform import EmbeddingTransform
 from .paraphrasing import generate_paraphrases
 from .provider import api_client, describe_api_error, embed_vectors, read_api_key
-from .rewrites import align_candidates, choose_rewrites, choose_seeded_rewrites, read_sentences, replenish_candidates
+from .rewrites import align_candidates, choose_rewrites, choose_seeded_rewrites, read_sentences, replenish_candidates, \
+    segment_text
 from .scoring import Selection, Sentence, Vector, grouped_scores, random_key_vector, score_vectors, \
     semfield_key_vector, semfield_scores
 from .seeding import FourierSeeding, SemanticLSH, seeding_metadata
@@ -77,6 +79,25 @@ def has_unpaired_sentence(sentence_count: int, scoring: str, seeding: str, pairi
 
     return (scoring == 'contrastive' and seeding == 'positional' and pairing != 'overlapping'
             and sentence_count % 2 == 1)
+
+
+def scored_sentences(spans, scoring: str, seeding: str, pairing: str | None) -> tuple[bool, list[str]]:
+    """Whether a text's last sentence stays unscored, and the sentences that are scored (and paraphrased)."""
+
+    unpaired = has_unpaired_sentence(len(spans), scoring, seeding, pairing)
+    return unpaired, [span.sent.strip() for span in (spans[:-1] if unpaired else spans)]
+
+
+def paraphrased_sentences(text: str, *, scoring: str, seeding: str, pairing: str | None, language: str,
+                          **_) -> list[str]:
+    """The sentences :func:`embed_text` requests paraphrases for, or none if it requests none."""
+
+    _, sentences = scored_sentences(segment_text(text.removeprefix('\ufeff'), language), scoring, seeding, pairing)
+    if not observation_count(len(sentences), scoring, seeding, pairing):
+        return []
+    if scoring == 'semstamp' and len(sentences) < 2:
+        return []
+    return sentences
 
 
 def uses_adjacent_pairs(scoring: str, seeding: str, pairing: str | None) -> bool:
@@ -295,7 +316,7 @@ def embed_text(
         max_candidate_sets: int,
         thinking_effort: str,
         beams: int,
-        n_jobs: int,
+        n_jobs: int | str,
         batch: bool,
         prepared: tuple[list[Sentence | None], list[list[str]]] | None = None,
         show_progress: bool = True,
@@ -310,10 +331,10 @@ def embed_text(
     candidates, which collection runs summarize instead.
     """
 
+    # Only collection runs tune their paraphrase concurrency (see collection.paraphrase_prefetcher).
+    n_jobs = job_count(n_jobs)
     text, spans = read_sentences(input_file, language)
-    unpaired = has_unpaired_sentence(len(spans), scoring, seeding, pairing)
-    scored_spans = spans[:-1] if unpaired else spans
-    sentences = [span.sent.strip() for span in scored_spans]
+    unpaired, sentences = scored_sentences(spans, scoring, seeding, pairing)
     observations = observation_count(len(sentences), scoring, seeding, pairing)
 
     partitions = None

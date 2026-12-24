@@ -26,6 +26,7 @@ from pathlib import Path
 
 import click
 
+from .concurrency import AUTO, DEFAULT_CONCURRENCY, JobsType
 from .defaults import DEFAULT_ALIGNMENT_DRIFT, DEFAULT_ALIGNMENT_EDITS, DEFAULT_EMBEDDING_MODEL, DEFAULT_MODEL
 
 CONTEXT_SETTINGS = {'help_option_names': ['-h', '--help']}
@@ -189,8 +190,10 @@ embed_options = apply_options(
                  default='low', show_default=True, help='Paraphrasing reasoning effort.'),
     click.option('-b', '--beams', type=click.IntRange(min=1), default=16, show_default=True,
                  help='Candidate sequences retained during contrastive or semantic-seeded embedding.'),
-    click.option('-j', '--n-jobs', type=click.IntRange(min=1), default=10, show_default=True,
-                 help='Maximum simultaneous immediate paraphrasing or embedding requests.'),
+    click.option('-j', '--n-jobs', type=JobsType(), default=AUTO, show_default=True,
+                 help='Maximum simultaneous immediate paraphrasing or embedding requests. With auto, embed-many '
+                      f'tunes its paraphrase requests to the KV cache of a vLLM endpoint and otherwise uses '
+                      f'{DEFAULT_CONCURRENCY}.'),
 )
 
 detect_options = apply_options(
@@ -563,8 +566,9 @@ for _name in ATTACKS:
 @click.option('--paraphrase-arg', multiple=True, help='Additional vLLM argument for the paraphrase server. Repeatable.')
 @click.option('--paraphrase-max-model-len', type=click.IntRange(min=1), default=16384, show_default=True,
               help='Maximum prompt plus output length for the paraphrase server.')
-@click.option('--paraphrase-max-num-seqs', type=click.IntRange(min=1), default=32, show_default=True,
-              help='Maximum concurrent sequences for the paraphrase server.')
+@click.option('--paraphrase-max-num-seqs', type=click.IntRange(min=1), default=512, show_default=True,
+              help='Maximum concurrent sequences for the paraphrase server. Halved while it runs out of memory while '
+                   'starting.')
 @click.option('-a', '--vllm-arg', multiple=True,
               help='Additional argument for both vLLM servers. Repeat for each token.')
 @click.option('-p', '--tensor-parallel-size', type=click.IntRange(min=1), default=1, show_default=True,

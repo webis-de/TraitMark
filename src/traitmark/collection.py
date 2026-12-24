@@ -32,7 +32,7 @@ import os
 import sqlite3
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, nullcontext, redirect_stdout
+from contextlib import ExitStack, closing, nullcontext, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -275,12 +275,14 @@ def threaded_detection(remaining, options, pool, workers):
         executor.shutdown(wait=False, cancel_futures=True)
 
 
-def scored_documents(operation, remaining, input_file, rewritten, options, prepared, pool, workers, chunk_size):
+def scored_documents(operation, remaining, input_file, rewritten, options, prepared, pool, workers, chunk_size,
+                     prefetcher=None):
     """Prepare documents and yield ``(key, text, report, statistics)`` in input order.
 
     Documents are prepared sequentially in this process. If detection defers its
     scoring, the scoring jobs are sent to ``pool`` in chunks of ``chunk_size`` and
-    collected in order, with at most ``2 * workers`` chunks in flight.
+    collected in order, with at most ``2 * workers`` chunks in flight. A
+    :class:`~.paraphrasing.ParaphrasePrefetcher` is told which document comes next.
     """
 
     if operation == 'detect' and not options.get('batch', False) and workers > 1:
@@ -311,6 +313,8 @@ def scored_documents(operation, remaining, input_file, rewritten, options, prepa
             yield key, text, report, statistics
 
     for _, (key, text) in remaining:
+        if prefetcher is not None:
+            prefetcher.begin(key)
         try:
             result = process_document(operation, key, text, input_file, rewritten, options, prepared.get(key))
         except KeyboardInterrupt:
@@ -353,10 +357,51 @@ def warm_fourier_kernels(options: dict) -> None:
         warm_fourier()
 
 
+def paraphrase_prefetcher(stack: ExitStack, pending, options: dict, n_jobs):
+    """Prefetch the paraphrases of the pending documents for immediate embedding, with ``n_jobs`` (a number or
+    ``auto``) requests in flight."""
+
+    from itertools import chain
+
+    from openai import OpenAI, OpenAIError
+
+    from .concurrency import concurrency_for
+    from .paraphrasing import ParaphrasePrefetcher, prefetching
+
+    # Documents are segmented lazily, but only up to the first that needs paraphrases before connecting.
+    segmented = ((key, watermarking.paraphrased_sentences(text, **options)) for key, text in pending)
+    skipped = []
+    try:
+        for document in segmented:
+            skipped.append(document)
+            if document[1]:
+                break
+        else:
+            return None
+    except click.ClickException:
+        return None  # Processing the document reports the error.
+    try:
+        client = stack.enter_context(watermarking.api_client(watermarking.read_api_key(options['api_key_file']),
+                                                             options['endpoint']))
+    except OpenAIError:
+        return None  # E.g. no API key: processing the first document reports the error.
+    if not isinstance(client, OpenAI):
+        return None
+    prefetcher = ParaphrasePrefetcher(client, chain(skipped, segmented), model=options['paraphrase_model'],
+                                      count=options['candidates'], thinking_effort=options['thinking_effort'],
+                                      concurrency=concurrency_for(n_jobs, options['endpoint']))
+    return stack.enter_context(prefetching(prefetcher))
+
+
 def process_pending(db, operation, documents, done, output, directory, options):
     """Process the documents not yet in the checkpoint and commit their results."""
 
     batch_mode = options.get('batch', False)
+    n_jobs = options.get('n_jobs', 1)
+    if operation == 'embed':
+        from .concurrency import job_count
+        # Only paraphrase prefetching tunes its concurrency; other requests use a fixed number.
+        options = {**options, 'n_jobs': job_count(n_jobs)}
     # A resume rebuilds the CSV from the checkpoint, so detection results can
     # share a transaction without leaving an inconsistent export after a crash.
     commit_every = 10 if operation == 'detect' else 1
@@ -372,7 +417,10 @@ def process_pending(db, operation, documents, done, output, directory, options):
             warm_fourier_kernels(options)
         pool_context = scoring_workers(document_workers, len(pending), alignment=options.get('align', False))
 
-    with pool_context as pool, TemporaryDirectory(prefix='watermark-batch-') as temporary:
+    with pool_context as pool, TemporaryDirectory(prefix='watermark-batch-') as temporary, ExitStack() as stack:
+        prefetcher = None
+        if operation == 'embed' and not batch_mode and pending:
+            prefetcher = paraphrase_prefetcher(stack, pending, options, n_jobs)
         prepared = {}
         if batch_mode and pending:
             from .batch_tracking import has_batches, tracking_path
@@ -393,7 +441,7 @@ def process_pending(db, operation, documents, done, output, directory, options):
                      if json.dumps(document[0]) not in done)
         results = scored_documents(operation, remaining, Path(temporary) / 'input.txt',
                                    Path(temporary) / 'rewritten.txt', options, prepared, pool,
-                                   document_workers, chunk_size)
+                                   document_workers, chunk_size, prefetcher)
         if pending:
             results = tqdm(results, total=len(documents), initial=len(documents) - len(pending),
                            desc='Scoring' if batch_mode else 'Processing', unit='document', position=0)

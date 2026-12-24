@@ -168,9 +168,11 @@ uv run --extra inference traitmark serve \
 ```
 
 Specify either model option or both. The endpoint is then available at `http://127.0.0.1:8000/v1`. The embedding and
-paraphrase servers default to 10% and 80% of GPU memory, respectively. See `serve --help` to change this. On Apple
-Silicon, install [vLLM Metal](https://github.com/vllm-project/vllm-metal#installation) so that `vllm` is on your `PATH`,
-then run `uv run traitmark serve` without the extra.
+paraphrase servers default to 10% and 80% of GPU memory, respectively. See `serve --help` to change this. The
+paraphrase server runs up to 512 requests at once (`--paraphrase-max-num-seqs`). If vLLM runs out of memory while
+starting with that many, it is restarted with half as many. On Apple Silicon, install
+[vLLM Metal](https://github.com/vllm-project/vllm-metal#installation) so that `vllm` is on your `PATH`, then run
+`uv run traitmark serve` without the extra.
 
 The embedding server enables vLLM's dimension parameter so shorter embeddings can be requested. For models without
 Matryoshka training, this truncates the native vector, which can reduce embedding quality. Requested dimensions cannot

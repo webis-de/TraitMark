@@ -21,10 +21,13 @@ only candidate, so that a single refusal never aborts a whole collection.
 """
 
 import json
-from collections.abc import Callable
-from concurrent.futures import CancelledError
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import CancelledError, Future
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from queue import Empty, Queue
-from threading import Event, Lock, Thread
+from threading import Condition, Event, Lock, Thread
 
 import click
 from openai import APIStatusError, OpenAI, OpenAIError
@@ -37,6 +40,13 @@ from .provider import describe_api_error
 MAX_PARAPHRASE_ATTEMPTS = MAX_CONTENT_ATTEMPTS
 # How long idle workers wait for a job before checking whether they should stop.
 WORKER_POLL_SECONDS = .05
+# How often waiting threads check for interruptions and for changes of the concurrency limit.
+PREFETCH_POLL_SECONDS = .5
+# Paraphrases of upcoming documents are requested up to this many times the concurrency limit ahead, but at least
+# PREFETCH_MIN_LOOKAHEAD sentences, so that a slow request of the current document does not idle the server, even
+# with long documents. Prefetched paraphrases take little memory but are lost if the run is interrupted.
+PREFETCH_LOOKAHEAD = 4
+PREFETCH_MIN_LOOKAHEAD = 2048
 
 
 def paraphrase_body(sentence: str, model: str, count: int, *, thinking_effort: str = 'low') -> dict:
@@ -182,6 +192,247 @@ def map_in_daemon_threads[T, R](
     return results
 
 
+class ParaphraseRequester:
+    """Request the paraphrases of single sentences with retries, counting retries and fallbacks.
+
+    ``stopped`` abandons the requests early: they raise :class:`CancelledError`.
+    """
+
+    def __init__(self, client: OpenAI, count: int, stopped: Event | None = None):
+        self.client, self.count = client, count
+        self.stopped = stopped or Event()
+        self.lock = Lock()
+        self.counts = {'retries': 0, 'fallbacks': 0}
+
+    def report_counts(self):
+        """Report aggregate paraphrasing retries and fallbacks."""
+
+        if self.counts['retries'] or self.counts['fallbacks']:
+            click.echo(f'Paraphrasing retries = {self.counts["retries"]}, '
+                       f'original sentences retained after failed attempts = {self.counts["fallbacks"]}', err=True)
+
+    def request(self, index: int, body: dict, failure: Exception | None = None) -> list[str]:
+        """Generate candidates for one sentence with retries.
+
+        ``failure`` is the error of a failed batch request, which then counts as the first attempt. Rejected and
+        transiently failed requests are repeated as they are; after an invalid response, the model is reminded
+        of the expected output format.
+        """
+
+        first_attempt = 2 if failure is not None else 1
+        for attempt in range(first_attempt, MAX_PARAPHRASE_ATTEMPTS + 1):
+            if self.stopped.is_set():
+                raise CancelledError()
+            request_body = body
+
+            if failure is not None:
+                with self.lock:
+                    self.counts['retries'] += 1
+                if not isinstance(failure, (ContentRejected, RetryableBatchError)):
+                    request_body = corrected_body(body, self.count)
+
+            try:
+                response = self.client.responses.create(**request_body)
+            except APIStatusError as exc:
+                if not is_content_rejection(exc):
+                    raise ValueError(f'Paraphrasing sentence {index}: {describe_api_error(exc)}') from exc
+                failure = ContentRejected()
+            except (OpenAIError, KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f'Paraphrasing sentence {index}: {exc}') from exc
+            else:
+                if self.stopped.is_set():
+                    raise CancelledError()
+                try:
+                    return parse_paraphrases(response.model_dump(), self.count)
+                except (KeyError, TypeError, ValueError) as exc:
+                    failure = exc
+
+        with self.lock:
+            self.counts['fallbacks'] += 1
+        return [body['input']]
+
+
+@dataclass(eq=False)
+class PrefetchedDocument:
+    """The paraphrase requests of one upcoming document."""
+
+    key: object
+    sentences: list[str]
+    futures: list[Future] = field(default_factory=list)
+    submitted: int = 0
+    claimed: bool = False
+    dropped: bool = False
+
+
+class ParaphrasePrefetcher:
+    """Paraphrase the sentences of upcoming documents while earlier ones are still processed.
+
+    A collection is watermarked one document at a time, which alone would never send more requests than a document
+    has sentences, and would wait for each document's slowest sentence. This requests the sentences of the next
+    documents in order from daemon threads, keeping as many in flight as ``concurrency.limit`` allows and at most
+    ``lookahead`` (by default :data:`PREFETCH_LOOKAHEAD` times as many, but at least :data:`PREFETCH_MIN_LOOKAHEAD`)
+    requested for documents not yet processed.
+
+    ``documents`` yields ``(key, sentences)`` in processing order, computed lazily. Before processing a document,
+    call :meth:`begin` with its key; :func:`generate_paraphrases` then takes its paraphrases from here (see
+    :meth:`claim`) if it asks for exactly that document's sentences with this model, count and thinking effort.
+    """
+
+    def __init__(self, client: OpenAI, documents: Iterable[tuple[object, list[str]]], *, model: str, count: int,
+                 thinking_effort: str, concurrency, min_lookahead: int = PREFETCH_MIN_LOOKAHEAD):
+        self.model, self.count, self.thinking_effort = model, count, thinking_effort
+        self.min_lookahead = min_lookahead
+        self.concurrency = concurrency
+        self.stopped = Event()
+        self.requester = ParaphraseRequester(client, count, self.stopped)
+        self.documents: Iterator[tuple[object, list[str]]] = iter(documents)
+        self.queued: deque[PrefetchedDocument] = deque()
+        self.condition = Condition()
+        self.in_flight = 0
+        # Requests submitted for documents that are not processed yet.
+        self.outstanding = 0
+        self.exhausted = False
+        self.current = None
+        self.feeder = Thread(target=self.feed, daemon=True, name='paraphrase-prefetch')
+
+    def __enter__(self):
+        self.concurrency.start(lambda: self.in_flight)
+        self.feeder.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stopped.set()
+        self.concurrency.stop()
+        with self.condition:
+            self.condition.notify_all()
+        self.requester.report_counts()
+
+    def can_submit(self) -> bool:
+        return (self.in_flight < self.concurrency.limit
+                and self.outstanding < max(self.min_lookahead, PREFETCH_LOOKAHEAD * self.concurrency.limit))
+
+    def feed(self):
+        """Submit the requests of all documents in order, as the limits allow."""
+
+        try:
+            for key, sentences in self.documents:
+                document = PrefetchedDocument(key, sentences, [Future() for _ in sentences])
+                with self.condition:
+                    if self.stopped.is_set():
+                        return
+                    self.queued.append(document)
+                    self.condition.notify_all()
+                for index, (sentence, future) in enumerate(zip(sentences, document.futures), start=1):
+                    with self.condition:
+                        while not (self.stopped.is_set() or document.dropped or self.can_submit()):
+                            self.condition.wait(PREFETCH_POLL_SECONDS)
+                        if self.stopped.is_set():
+                            return
+                        if document.dropped:
+                            break
+                        self.in_flight += 1
+                        document.submitted += 1
+                        if not document.claimed:
+                            self.outstanding += 1
+                    Thread(target=self.run, args=(index, sentence, future), daemon=True).start()
+        except Exception as exc:
+            # A document that cannot be segmented here fails when it is processed; stop prefetching.
+            click.echo(f'Paraphrase prefetching stopped: {exc}', err=True)
+        finally:
+            with self.condition:
+                self.exhausted = True
+                self.condition.notify_all()
+
+    def run(self, index: int, sentence: str, future: Future):
+        """Request one sentence's paraphrases into ``future``."""
+
+        try:
+            body = paraphrase_body(sentence, self.model, self.count, thinking_effort=self.thinking_effort)
+            result = self.requester.request(index, body)
+        except BaseException as exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(result)
+        finally:
+            with self.condition:
+                self.in_flight -= 1
+                self.condition.notify_all()
+
+    def begin(self, key) -> None:
+        """Mark ``key`` as the document processed next, dropping the prefetches of documents before it."""
+
+        with self.condition:
+            self.current = key
+            self.drop_before_current()
+            self.condition.notify_all()
+
+    def drop_before_current(self) -> None:
+        """Drop the prefetches of documents queued before the current one. Must hold the condition."""
+
+        if any(document.key == self.current for document in self.queued):
+            while self.queued[0].key != self.current:
+                self.release(self.queued.popleft(), dropped=True)
+
+    def claim(self, sentences: list[str], model: str, count: int, thinking_effort: str) -> list[Future] | None:
+        """The paraphrase futures of the current document, if it has exactly these ``sentences`` and settings and
+        they were not claimed before (e.g. by the first of several candidate sets), else ``None``."""
+
+        if (model, count, thinking_effort) != (self.model, self.count, self.thinking_effort) or self.current is None:
+            return None
+        with self.condition:
+            while True:
+                self.drop_before_current()
+                if self.queued and self.queued[0].key == self.current:
+                    document = self.queued[0]
+                    if document.claimed or document.sentences != sentences:
+                        return None
+                    self.queued.popleft()
+                    self.release(document, dropped=False)
+                    return document.futures
+                if self.exhausted or self.stopped.is_set():
+                    return None
+                # The feeder has not segmented the current document yet.
+                self.condition.wait(PREFETCH_POLL_SECONDS)
+
+    def release(self, document: PrefetchedDocument, *, dropped: bool) -> None:
+        """Stop counting a document's requests as prefetched. Must hold the condition."""
+
+        document.claimed, document.dropped = True, dropped
+        self.outstanding -= document.submitted
+        self.condition.notify_all()
+
+
+ACTIVE_PREFETCHER: ParaphrasePrefetcher | None = None
+
+
+@contextmanager
+def prefetching(prefetcher: ParaphrasePrefetcher):
+    """Let :func:`generate_paraphrases` take paraphrases from ``prefetcher`` while the block runs."""
+
+    global ACTIVE_PREFETCHER
+    with prefetcher:
+        ACTIVE_PREFETCHER = prefetcher
+        try:
+            yield prefetcher
+        finally:
+            ACTIVE_PREFETCHER = None
+
+
+def wait_for_results(futures: list[Future], progress_bar: tqdm) -> list[list[str]]:
+    """Collect prefetched paraphrases in order, staying responsive to interruptions."""
+
+    results = []
+    for future in futures:
+        while True:
+            try:
+                results.append(future.result(timeout=PREFETCH_POLL_SECONDS))
+                break
+            except TimeoutError:
+                continue
+        progress_bar.update()
+    return results
+
+
 def generate_paraphrases(
         client: OpenAI, sentences: list[str], model: str, count: int, *, batch: bool = False,
         n_jobs: int = 4,
@@ -196,67 +447,27 @@ def generate_paraphrases(
 
     if n_jobs < 1:
         raise ValueError('Number of jobs must be at least 1.')
+    if not batch and ACTIVE_PREFETCHER is not None:
+        futures = ACTIVE_PREFETCHER.claim(sentences, model, count, thinking_effort)
+        if futures is not None:
+            with tqdm(total=len(sentences), desc='Paraphrasing', unit='sentence', disable=not progress,
+                      position=1 if many_mode else None, leave=False) as progress_bar:
+                return wait_for_results(futures, progress_bar)
+
     stopped = Event()
-    lock = Lock()
-    counts = {'retries': 0, 'fallbacks': 0}
-
-    def report_counts():
-        """Report aggregate paraphrasing retries and fallbacks."""
-
-        if counts['retries'] or counts['fallbacks']:
-            click.echo(f'Paraphrasing retries = {counts["retries"]}, '
-                       f'original sentences retained after failed attempts = {counts["fallbacks"]}', err=True)
-
-    def generate(index: int, body: dict, failure: Exception | None = None) -> list[str]:
-        """Generate candidates for one sentence with retries.
-
-        ``failure`` is the error of a failed batch request, which then counts as the first attempt. Rejected and
-        transiently failed requests are repeated as they are; after an invalid response, the model is reminded
-        of the expected output format.
-        """
-
-        first_attempt = 2 if failure is not None else 1
-        for attempt in range(first_attempt, MAX_PARAPHRASE_ATTEMPTS + 1):
-            if stopped.is_set():
-                raise CancelledError()
-            request_body = body
-
-            if failure is not None:
-                with lock:
-                    counts['retries'] += 1
-                if not isinstance(failure, (ContentRejected, RetryableBatchError)):
-                    request_body = corrected_body(body, count)
-
-            try:
-                response = client.responses.create(**request_body)
-            except APIStatusError as exc:
-                if not is_content_rejection(exc):
-                    raise ValueError(f'Paraphrasing sentence {index}: {describe_api_error(exc)}') from exc
-                failure = ContentRejected()
-            except (OpenAIError, KeyError, TypeError, ValueError) as exc:
-                raise ValueError(f'Paraphrasing sentence {index}: {exc}') from exc
-            else:
-                if stopped.is_set():
-                    raise CancelledError()
-                try:
-                    return parse_paraphrases(response.model_dump(), count)
-                except (KeyError, TypeError, ValueError) as exc:
-                    failure = exc
-
-        with lock:
-            counts['fallbacks'] += 1
-        return [body['input']]
+    requester = ParaphraseRequester(client, count, stopped)
 
     if not batch:
         def paraphrase(index: int, sentence: str) -> list[str]:
             """Paraphrase one sentence by its zero-based index."""
 
-            return generate(index + 1, paraphrase_body(sentence, model, count, thinking_effort=thinking_effort))
+            return requester.request(index + 1,
+                                     paraphrase_body(sentence, model, count, thinking_effort=thinking_effort))
 
         with tqdm(total=len(sentences), desc='Paraphrasing', unit='sentence', disable=not progress,
                   position=1 if many_mode else None, leave=False) as progress_bar:
             paraphrases = map_in_daemon_threads(paraphrase, sentences, n_jobs, stopped, progress_bar)
-        report_counts()
+        requester.report_counts()
         return paraphrases
 
     requests = (
@@ -266,9 +477,9 @@ def generate_paraphrases(
     paraphrases = run_batches(
         client, '/v1/responses', 'Paraphrasing', requests,
         lambda body, _: parse_paraphrases(body, count),
-        recover=lambda request, failure: generate(
+        recover=lambda request, failure: requester.request(
             int(request.custom_id.removeprefix('sentence-')), request.body, failure,
         ),
     )
-    report_counts()
+    requester.report_counts()
     return paraphrases

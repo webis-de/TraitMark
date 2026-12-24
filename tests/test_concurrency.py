@@ -1,0 +1,240 @@
+import json
+import threading
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import click
+
+from traitmark import paraphrasing
+from traitmark.concurrency import (AUTO, DEFAULT_CONCURRENCY, FixedConcurrency, JobsType, ServerLoad,
+                                   VLLMConcurrency, concurrency_for, job_count, metrics_url, parse_metrics)
+from traitmark.paraphrasing import ParaphrasePrefetcher, generate_paraphrases, prefetching
+
+METRICS = '''\
+# HELP vllm:num_requests_running Number of requests in model execution batches.
+# TYPE vllm:num_requests_running gauge
+vllm:num_requests_running{engine="0",model_name="qwen"} 12.0
+vllm:num_requests_running{engine="1",model_name="qwen"} 3.0
+vllm:num_requests_waiting{engine="0",model_name="qwen"} 2.0
+vllm:kv_cache_usage_perc{engine="0",model_name="qwen"} 0.5
+vllm:kv_cache_usage_perc{engine="1",model_name="qwen"} 0.75
+vllm:num_preemptions_total{engine="0",model_name="qwen"} 4.0
+vllm:num_preemptions_created{engine="0",model_name="qwen"} 1.7e9
+process_open_fds 31.0
+'''
+
+
+class MetricsTests(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(parse_metrics(METRICS), ServerLoad(running=15, waiting=2, kv_cache_usage=.75, preemptions=4))
+        self.assertIsNone(parse_metrics('process_open_fds 31.0\n'))
+        self.assertEqual(metrics_url('http://gpu1:8000/v1'), 'http://gpu1:8000/metrics')
+        self.assertEqual(metrics_url('https://host/v1/'), 'https://host/metrics')
+
+    def test_choice_of_concurrency(self):
+        with patch.dict('os.environ', {}, clear=True):
+            controller = concurrency_for(AUTO, 'http://127.0.0.1:8000/v1')
+            self.assertIsInstance(controller, VLLMConcurrency)
+            self.assertEqual(controller.url, 'http://127.0.0.1:8000/metrics')
+            # OpenAI itself keeps the fixed default, a given number is kept.
+            for endpoint in (None, 'https://api.openai.com/v1', 'https://API.OpenAI.com/v1/'):
+                controller = concurrency_for(AUTO, endpoint)
+                self.assertIsInstance(controller, FixedConcurrency)
+                self.assertEqual(controller.limit, DEFAULT_CONCURRENCY)
+            self.assertEqual(concurrency_for(5, 'http://127.0.0.1:8000/v1').limit, 5)
+        with patch.dict('os.environ', {'OPENAI_BASE_URL': 'http://gpu:8000/v1'}):
+            self.assertEqual(concurrency_for(AUTO, None).url, 'http://gpu:8000/metrics')
+        with patch.dict('os.environ', {'OPENAI_BASE_URL': 'https://api.openai.com/v1'}):
+            self.assertIsInstance(concurrency_for(AUTO, None), FixedConcurrency)
+
+    def test_openai_is_never_probed(self):
+        """The OpenAI API gets no metrics request and a fixed number of paraphrase requests."""
+
+        with patch('traitmark.concurrency.urlopen') as request, patch.dict('os.environ', {}, clear=True):
+            for endpoint in (None, 'https://api.openai.com/v1'):
+                controller = concurrency_for(AUTO, endpoint)
+                controller.start(lambda: 0)
+                controller.stop()
+                self.assertEqual(controller.limit, DEFAULT_CONCURRENCY)
+        request.assert_not_called()
+
+    def test_metrics_requests_carry_no_credentials(self):
+        with patch('traitmark.concurrency.urlopen', side_effect=OSError) as request:
+            self.assertIsNone(VLLMConcurrency('http://x/metrics').read())
+        sent = request.call_args.args[0]
+        self.assertEqual(sent.full_url, 'http://x/metrics')
+        self.assertFalse(sent.has_header('Authorization'))
+
+    def test_jobs_option(self):
+        jobs = JobsType()
+        self.assertEqual(jobs.convert('auto', None, None), AUTO)
+        self.assertEqual(jobs.convert('4', None, None), 4)
+        for value in ('0', 'many'):
+            with self.subTest(value=value), self.assertRaises(click.BadParameter):
+                jobs.convert(value, None, None)
+        self.assertEqual(job_count(AUTO), DEFAULT_CONCURRENCY)
+        self.assertEqual(job_count(3), 3)
+
+
+def load(running=0, waiting=0, usage=0., preemptions=0):
+    return ServerLoad(running, waiting, usage, preemptions)
+
+
+class ControllerTests(unittest.TestCase):
+    def controller(self, **kwargs):
+        controller = VLLMConcurrency('http://x/metrics', initial=8, **kwargs)
+        controller.preemptions = 0
+        return controller
+
+    def test_grows_while_the_server_has_room(self):
+        controller = self.controller()
+        limits = []
+        for _ in range(4):
+            controller.update(load(running=controller.limit, usage=.3), in_flight=controller.limit)
+            limits.append(controller.limit)
+        self.assertEqual(limits, [10, 13, 17, 22])
+        # Not while the requests in flight do not reach the limit, nor with a full cache.
+        controller.update(load(running=5, usage=.3), in_flight=5)
+        controller.update(load(running=22, usage=.9), in_flight=22)
+        self.assertEqual(controller.limit, 22)
+
+    def test_preemptions_cut_and_pause_growth(self):
+        controller = self.controller()
+        controller.limit = 40
+        controller.update(load(running=30, usage=1., preemptions=3), in_flight=40)
+        self.assertEqual(controller.limit, 24)
+        for _ in range(4):
+            controller.update(load(running=24, usage=.5, preemptions=3), in_flight=24)
+            self.assertEqual(controller.limit, 24)
+        controller.update(load(running=24, usage=.5, preemptions=3), in_flight=24)
+        self.assertEqual(controller.limit, 30)
+
+    def test_requests_that_keep_waiting_set_a_ceiling(self):
+        controller = self.controller(ceiling_checks=3)
+        controller.limit = 80
+        controller.update(load(running=64, waiting=16), in_flight=80)
+        self.assertEqual(controller.limit, 80)  # Waiting once may be a request that just arrived.
+        controller.update(load(running=64, waiting=16), in_flight=80)
+        self.assertEqual(controller.limit, 68)
+
+    def test_without_metrics_falls_back(self):
+        controller = VLLMConcurrency('http://x/metrics')
+        with patch.object(controller, 'read', return_value=None):
+            controller.start(lambda: 0)
+        self.assertFalse(controller.adaptive)
+        self.assertEqual(controller.limit, DEFAULT_CONCURRENCY)
+
+    def test_start_tunes_from_metrics(self):
+        controller = VLLMConcurrency('http://x/metrics', initial=4, interval=.01)
+        with patch.object(controller, 'read', return_value=load(running=4, usage=.1)):
+            controller.start(lambda: controller.limit)
+            time.sleep(.1)
+            controller.stop()
+        self.assertTrue(controller.adaptive)
+        self.assertGreater(controller.limit, 4)
+
+
+def response(sentence, count):
+    text = json.dumps({'paraphrases': [f'{sentence} #{index}' for index in range(count)]})
+    body = {'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': text}]}]}
+    return SimpleNamespace(model_dump=lambda: body)
+
+
+class FakeClient:
+    """Answers paraphrase requests after a delay, recording how many run at once."""
+
+    def __init__(self, delay=.05):
+        self.delay, self.lock = delay, threading.Lock()
+        self.active = self.peak = 0
+        self.sentences = []
+        self.responses = SimpleNamespace(create=self.create)
+
+    def create(self, **body):
+        with self.lock:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            self.sentences.append(body['input'])
+        time.sleep(self.delay)
+        with self.lock:
+            self.active -= 1
+        return response(body['input'], 2)
+
+
+class PrefetcherTests(unittest.TestCase):
+    def prefetcher(self, client, documents, limit):
+        return ParaphrasePrefetcher(client, documents, model='m', count=2, thinking_effort='none',
+                                    concurrency=FixedConcurrency(limit))
+
+    def test_requests_upcoming_documents_ahead(self):
+        client = FakeClient()
+        documents = [(f'doc-{index}', [f'D{index} S{sentence}.' for sentence in range(3)]) for index in range(5)]
+        with prefetching(self.prefetcher(client, documents, limit=9)) as prefetcher:
+            for key, sentences in documents:
+                prefetcher.begin(key)
+                result = generate_paraphrases(None, sentences, 'm', 2, thinking_effort='none', progress=False)
+                self.assertEqual(result, [[f'{sentence} #0', f'{sentence} #1'] for sentence in sentences])
+        # Three documents of three sentences ran at once, and every sentence was requested once.
+        self.assertEqual(client.peak, 9)
+        self.assertEqual(sorted(client.sentences), sorted(s for _, group in documents for s in group))
+        self.assertIsNone(paraphrasing.ACTIVE_PREFETCHER)
+
+    def test_other_requests_bypass_the_prefetches(self):
+        client, direct = FakeClient(), FakeClient(delay=0)
+        documents = [('a', ['A1.', 'A2.']), ('b', ['B1.', 'B2.'])]
+        with prefetching(self.prefetcher(client, documents, limit=2)) as prefetcher:
+            prefetcher.begin('a')
+            generate_paraphrases(direct, ['A1.', 'A2.'], 'm', 2, thinking_effort='none', progress=False)
+            # A further candidate set of the same document, other settings or other sentences are requested anew.
+            generate_paraphrases(direct, ['A1.', 'A2.'], 'm', 2, thinking_effort='none', progress=False)
+            generate_paraphrases(direct, ['A1.', 'A2.'], 'm', 2, thinking_effort='low', progress=False)
+            prefetcher.begin('b')
+            generate_paraphrases(direct, ['B1.'], 'm', 2, thinking_effort='none', progress=False)
+        self.assertEqual(direct.sentences, ['A1.', 'A2.', 'A1.', 'A2.', 'B1.'])
+
+    def test_a_slow_request_does_not_stall_prefetching(self):
+        """Later documents keep the server busy while one request of the current document is slow."""
+
+        release = threading.Event()
+        client = FakeClient(delay=0)
+        create = client.create
+
+        def slow_first(**body):
+            if body['input'] == 'A1.':
+                release.wait(5)
+            return create(**body)
+
+        client.responses.create = slow_first
+        documents = [('a', ['A1.', 'A2.'])] + [(f'd{index}', [f'D{index}.']) for index in range(40)]
+        prefetcher = self.prefetcher(client, documents, limit=2)
+        prefetcher.min_lookahead = 30
+        with prefetching(prefetcher):
+            prefetcher.begin('a')
+            deadline = time.monotonic() + 5
+            while prefetcher.outstanding < 30 and time.monotonic() < deadline:
+                time.sleep(.01)
+            # The lookahead, not the 4 x 2 requests of the limit, bounds the prefetched requests.
+            self.assertEqual(prefetcher.outstanding, 30)
+            release.set()
+
+    def test_skipped_documents_are_dropped(self):
+        client = FakeClient(delay=0)
+        documents = [('a', ['A1.']), ('b', ['B1.']), ('c', ['C1.'])]
+        with prefetching(self.prefetcher(client, documents, limit=1)) as prefetcher:
+            prefetcher.begin('c')
+            self.assertEqual(generate_paraphrases(None, ['C1.'], 'm', 2, thinking_effort='none', progress=False),
+                             [['C1. #0', 'C1. #1']])
+            self.assertEqual(prefetcher.outstanding, 0)
+
+    def test_request_errors_reach_the_document(self):
+        client = FakeClient(delay=0)
+        client.responses.create = lambda **body: (_ for _ in ()).throw(ValueError('broken'))
+        with prefetching(self.prefetcher(client, [('a', ['A1.'])], limit=1)) as prefetcher:
+            prefetcher.begin('a')
+            with self.assertRaisesRegex(ValueError, 'broken'):
+                generate_paraphrases(None, ['A1.'], 'm', 2, thinking_effort='none', progress=False)
+
+
+if __name__ == '__main__':
+    unittest.main()
