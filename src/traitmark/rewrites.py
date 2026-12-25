@@ -308,6 +308,13 @@ def _test_in_window(task: tuple) -> list[bool]:
     return results
 
 
+def _ignore_interrupts() -> None:
+    """Leave Ctrl+C, which reaches the whole process group, to the parent, which stops the workers."""
+
+    import signal
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
 def _test_pool():
     global _TEST_POOL
     if _TEST_POOL is None:
@@ -315,7 +322,8 @@ def _test_pool():
         import os
         from concurrent.futures import ProcessPoolExecutor
         # Spawned, as the caller runs threads (e.g. paraphrase prefetching) that forked workers would inherit.
-        _TEST_POOL = ProcessPoolExecutor(max_workers=os.cpu_count(), mp_context=multiprocessing.get_context('spawn'))
+        _TEST_POOL = ProcessPoolExecutor(max_workers=os.cpu_count(), mp_context=multiprocessing.get_context('spawn'),
+                                         initializer=_ignore_interrupts)
     return _TEST_POOL
 
 
@@ -345,7 +353,18 @@ def prune_boundary_failures(text: str, spans: list[TextSpan], embedded: list, pa
                                           end - window_start, candidates, text, spans, index)))
     if sum(len(candidates) for _, candidates, _ in tasks) >= PARALLEL_MIN_TESTS:
         # One by one, as tasks that fall back to the whole text take far longer than the others.
-        results = list(_test_pool().map(_test_in_window, [task for _, _, task in tasks]))
+        pool = _test_pool()
+        try:
+            results = list(pool.map(_test_in_window, [task for _, _, task in tasks]))
+        except KeyboardInterrupt:
+            # Stop the workers at once instead of waiting for their tests on exit.
+            global _TEST_POOL
+            _TEST_POOL = None
+            processes = list((pool._processes or {}).values())
+            pool.shutdown(wait=False, cancel_futures=True)
+            for process in processes:
+                process.terminate()
+            raise
     else:
         results = [_test_in_window(task) for _, _, task in tasks]
 
