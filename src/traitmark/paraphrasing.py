@@ -60,6 +60,12 @@ PARAPHRASE_TOKENS_PER_CANDIDATE = 32
 PARAPHRASE_TOKENS_OVERHEAD = 64
 # Reasoning tokens count as output; without a limit for an effort, requests have no output limit.
 REASONING_TOKEN_ALLOWANCE = {'none': 0, 'minimal': 1024, 'low': 4096}
+# The output limit leaves room for the prompt within the server's context length: at most this many tokens per
+# character of the instructions and input (generous, as English text averages about a quarter), plus the chat template.
+PROMPT_TOKENS_PER_CHARACTER = .5
+PROMPT_TOKENS_OVERHEAD = 256
+# After the server rejects a request as longer than its context, its output limit is lowered by this factor.
+CONTEXT_OVERFLOW_SHRINK = .75
 
 
 def paraphrase_token_limit(sentence: str, count: int, thinking_effort: str) -> int | None:
@@ -73,6 +79,43 @@ def paraphrase_token_limit(sentence: str, count: int, thinking_effort: str) -> i
         return None
     per_candidate = math.ceil(len(sentence) * PARAPHRASE_TOKENS_PER_CHARACTER) + PARAPHRASE_TOKENS_PER_CANDIDATE
     return count * per_candidate + PARAPHRASE_TOKENS_OVERHEAD + REASONING_TOKEN_ALLOWANCE[thinking_effort]
+
+
+def model_context_length(client, model: str) -> int | None:
+    """The context length (``max_model_len``) that a vLLM server reports for ``model``, or ``None``."""
+
+    try:
+        for entry in client.models.list():
+            if entry.id == model:
+                length = entry.model_dump().get('max_model_len')
+                return length if isinstance(length, int) and length > 0 else None
+    except Exception:  # Other providers need not list models or report their context.
+        return None
+    return None
+
+
+def fit_output_limit(body: dict, context_length: int | None, scale: float = 1.) -> dict:
+    """``body`` with its output limit scaled by ``scale`` and lowered to fit the prompt into ``context_length``."""
+
+    if 'max_output_tokens' not in body:
+        return body
+    limit = math.floor(body['max_output_tokens'] * scale)
+    if context_length is not None:
+        prompt = math.ceil((len(body.get('instructions', '')) + len(str(body.get('input', ''))))
+                           * PROMPT_TOKENS_PER_CHARACTER) + PROMPT_TOKENS_OVERHEAD
+        limit = min(limit, context_length - prompt)
+    return {**body, 'max_output_tokens': max(1, limit)}
+
+
+def is_context_overflow(exc: APIStatusError) -> bool:
+    """Whether the server rejected a request as longer than its context."""
+
+    message = str(getattr(exc, 'message', '') or exc).lower()
+    return exc.status_code == 400 and ('max_model_len' in message or 'context length' in message)
+
+
+class ContextOverflow(ValueError):
+    """The server rejected a request as longer than its context."""
 
 
 def paraphrase_body(sentence: str, model: str, count: int, *, thinking_effort: str = 'low') -> dict:
@@ -315,6 +358,15 @@ class ParaphraseRequester:
         self.stopped = stopped or Event()
         self.lock = Lock()
         self.counts = {'retries': 0, 'fallbacks': 0}
+        self.context_lengths: dict[str, int | None] = {}
+
+    def context_length(self, model: str) -> int | None:
+        """The server's context length for ``model``, looked up once."""
+
+        with self.lock:
+            if model not in self.context_lengths:
+                self.context_lengths[model] = model_context_length(self.client, model)
+            return self.context_lengths[model]
 
     def report_counts(self):
         """Report aggregate paraphrasing retries and fallbacks."""
@@ -332,6 +384,7 @@ class ParaphraseRequester:
         """
 
         first_attempt = 2 if failure is not None else 1
+        scale = 1.
         for attempt in range(first_attempt, MAX_PARAPHRASE_ATTEMPTS + 1):
             if self.stopped.is_set():
                 raise CancelledError()
@@ -340,12 +393,17 @@ class ParaphraseRequester:
             if failure is not None:
                 with self.lock:
                     self.counts['retries'] += 1
-                if not isinstance(failure, (ContentRejected, RetryableBatchError)):
+                if not isinstance(failure, (ContentRejected, RetryableBatchError, ContextOverflow)):
                     request_body = corrected_body(body, self.count)
+            request_body = fit_output_limit(request_body, self.context_length(body['model']), scale)
 
             try:
                 response = self.client.responses.create(**request_body)
             except APIStatusError as exc:
+                if is_context_overflow(exc) and 'max_output_tokens' in request_body:
+                    scale *= CONTEXT_OVERFLOW_SHRINK
+                    failure = ContextOverflow()
+                    continue
                 if not is_content_rejection(exc):
                     raise ValueError(f'Paraphrasing sentence {index}: {describe_api_error(exc)}') from exc
                 failure = ContentRejected()

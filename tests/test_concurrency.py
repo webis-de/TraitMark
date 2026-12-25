@@ -525,3 +525,67 @@ class ReadyOrderTests(unittest.TestCase):
         self.assertEqual(processed, ['c', 'b', 'a'])
         self.assertEqual([call.args[0] for call in echo.call_args_list], ['\nreport a', '\nreport b', '\nreport c'])
         self.assertEqual(lines, [{'id': key, 'text': f'{text} rewritten'} for key, text in documents])
+
+
+class ContextLengthTests(unittest.TestCase):
+    def client(self, context_length, reject_above=None):
+        import httpx2 as httpx
+        from openai import BadRequestError
+
+        client = FakeClient(delay=0)
+        client.limits = []
+        create = client.create
+
+        def limited(**body):
+            client.limits.append(body.get('max_output_tokens'))
+            if reject_above is not None and body['max_output_tokens'] > reject_above:
+                request = httpx.Request('POST', 'http://x/v1/responses')
+                raise BadRequestError(
+                    f'max_output_tokens={body["max_output_tokens"]} cannot be greater than max_model_len=16384.',
+                    response=httpx.Response(400, request=request), body=None)
+            return create(**body)
+
+        client.responses.create = limited
+        models = [SimpleNamespace(id='m', model_dump=lambda: {'id': 'm', 'max_model_len': context_length})]
+        client.models = SimpleNamespace(list=lambda: models)
+        return client
+
+    def test_output_limit_leaves_room_for_the_prompt(self):
+        from traitmark.paraphrasing import ParaphraseRequester, paraphrase_body
+
+        # A sentence of about 2,340 characters asked for 17,170 output tokens with thinking low.
+        sentence = 'word ' * 500
+        body = paraphrase_body(sentence, 'm', 10, thinking_effort='low')
+        self.assertGreater(body['max_output_tokens'], 16384)
+        client = self.client(16384)
+        ParaphraseRequester(client, 2).request(1, body)
+        prompt = (len(body['instructions']) + len(sentence)) * paraphrasing.PROMPT_TOKENS_PER_CHARACTER
+        self.assertLessEqual(client.limits[0] + prompt, 16384)
+        # Short sentences keep their limit.
+        short = paraphrase_body('Short.', 'm', 10, thinking_effort='low')
+        ParaphraseRequester(client, 2).request(1, short)
+        self.assertEqual(client.limits[1], short['max_output_tokens'])
+
+    def test_requests_rejected_as_too_long_are_repeated_with_a_lower_limit(self):
+        from traitmark.paraphrasing import ParaphraseRequester, paraphrase_body
+
+        body = paraphrase_body('word ' * 500, 'm', 10, thinking_effort='low')
+        # The server does not report its context length, and rejects the first two limits.
+        client = self.client(None, reject_above=body['max_output_tokens'] * .7)
+        requester = ParaphraseRequester(client, 2)
+        self.assertEqual(len(requester.request(1, body)), 2)
+        self.assertEqual(client.limits[0], body['max_output_tokens'])
+        self.assertEqual(len(client.limits), 3)
+        self.assertLess(client.limits[2], client.limits[1])
+        self.assertEqual(requester.counts, {'retries': 2, 'fallbacks': 0})
+
+    def test_providers_without_model_lists_keep_the_limit(self):
+        from traitmark.paraphrasing import ParaphraseRequester, paraphrase_body
+
+        client = FakeClient(delay=0)
+        seen = []
+        create = client.create
+        client.responses.create = lambda **body: seen.append(body.get('max_output_tokens')) or create(**body)
+        body = paraphrase_body('word ' * 500, 'm', 10, thinking_effort='low')
+        ParaphraseRequester(client, 2).request(1, body)
+        self.assertEqual(seen, [body['max_output_tokens']])
