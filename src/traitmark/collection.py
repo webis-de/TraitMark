@@ -30,6 +30,7 @@ import io
 import json
 import os
 import sqlite3
+import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, nullcontext, redirect_stdout
@@ -281,8 +282,10 @@ def scored_documents(operation, remaining, input_file, rewritten, options, prepa
 
     Documents are prepared sequentially in this process. If detection defers its
     scoring, the scoring jobs are sent to ``pool`` in chunks of ``chunk_size`` and
-    collected in order, with at most ``2 * workers`` chunks in flight. A
-    :class:`~.paraphrasing.ParaphrasePrefetcher` is told which document comes next.
+    collected in order, with at most ``2 * workers`` chunks in flight.
+
+    With a :class:`~.paraphrasing.ParaphrasePrefetcher`, documents are processed as their paraphrases become
+    ready instead (see :func:`ready_order`), so that a slow request does not hold up the documents after it.
     """
 
     if operation == 'detect' and not options.get('batch', False) and workers > 1:
@@ -312,11 +315,13 @@ def scored_documents(operation, remaining, input_file, rewritten, options, prepa
                 statistics = complete_detection_statistics(statistics, options)
             yield key, text, report, statistics
 
-    for _, (key, text) in remaining:
+    for _, (key, text) in (remaining if prefetcher is None else ready_order(remaining, prefetcher)):
         if prefetcher is not None:
-            prefetcher.begin(key)
+            prefetcher.begin(key, drop_earlier=False)
         try:
             result = process_document(operation, key, text, input_file, rewritten, options, prepared.get(key))
+            if prefetcher is not None:
+                prefetcher.discard(key)
         except KeyboardInterrupt:
             # Keep the next result if it is already finished, without waiting for the workers.
             if queued and (queued[0][1] is None or queued[0][1].ready()):
@@ -355,6 +360,23 @@ def warm_fourier_kernels(options: dict) -> None:
         warm_fourier_sign()
     else:
         warm_fourier()
+
+
+def ready_order(remaining, prefetcher):
+    """Yield the ``(index, (key, text))`` of ``remaining`` in the order their prefetched paraphrases become ready:
+    the first ready one, or the first in input order if it is not prefetched (yet), whose processing then waits."""
+
+    from .paraphrasing import PREFETCH_POLL_SECONDS
+
+    pending = list(remaining)
+    while pending:
+        keys = [key for _, (key, _) in pending]
+        ready = prefetcher.ready_key(keys)
+        if ready is None and prefetcher.is_queued(keys[0]):
+            time.sleep(PREFETCH_POLL_SECONDS)
+            continue
+        position = 0 if ready is None else keys.index(ready)
+        yield pending.pop(position)
 
 
 def paraphrase_prefetcher(stack: ExitStack, pending, options: dict, n_jobs):
@@ -470,7 +492,7 @@ def process_pending(db, operation, documents, done, output, directory, options):
     commit_every = 10 if operation == 'detect' else 1
     pending = [(key, text) for key, text in documents if json.dumps(key) not in done]
     writer = ResultWriter(db, documents, output, directory, operation)
-    display_reports = []
+    display_reports = {}
 
     # Detection scores whole documents in worker processes, which never spawn nested pools.
     document_workers = min(options.get('n_jobs', 1), len(pending)) if operation == 'detect' else 0
@@ -530,11 +552,17 @@ def process_pending(db, operation, documents, done, output, directory, options):
             if directory:
                 writer.write(key, text, report, statistics)
             if not batch_mode:
-                display_reports.append(f'\n{report}')
+                display_reports[json.dumps(key)] = f'\n{report}'
+
+        if prefetcher is not None and output is not None and not directory:
+            # Documents finished in the order their paraphrases became ready: restore the input order.
+            db.commit()
+            restore_exports(db, documents, output, directory, operation)
 
         # Print reports only after the progress bar is done, so they do not interleave with it.
-        for report in display_reports:
-            click.echo(report)
+        for key, _ in documents:  # Input order, not completion order.
+            if json.dumps(key) in display_reports:
+                click.echo(display_reports[json.dumps(key)])
 
 
 def saved_statistics(db) -> list[dict]:

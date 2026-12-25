@@ -413,6 +413,8 @@ class ParaphrasePrefetcher:
         self.outstanding = 0
         self.exhausted = False
         self.current = None
+        # Whether documents queued before the current one are dropped (see begin).
+        self.drop_earlier = True
         # The key of the last claimed document, which later claims of it must not wait for.
         self.claimed_key = None
         self.feeder = Thread(target=self.feed, daemon=True, name='paraphrase-prefetch')
@@ -502,20 +504,48 @@ class ParaphrasePrefetcher:
         with self.condition:
             self.tracked = [document for document in self.tracked if document.key != key]
 
-    def begin(self, key) -> None:
-        """Mark ``key`` as the document processed next, dropping the prefetches of documents before it."""
+    def begin(self, key, *, drop_earlier: bool = True) -> None:
+        """Mark ``key`` as the document processed next, dropping the prefetches of documents before it unless
+        documents are processed out of order (see :meth:`ready_key`), which then must :meth:`discard` each."""
 
         with self.condition:
             self.current = key
+            self.drop_earlier = drop_earlier
             self.drop_before_current()
             self.condition.notify_all()
 
     def drop_before_current(self) -> None:
-        """Drop the prefetches of documents queued before the current one. Must hold the condition."""
+        """Drop the prefetches of documents queued before the current one, if :meth:`begin` asked for that. Must
+        hold the condition."""
 
-        if any(document.key == self.current for document in self.queued):
+        if self.drop_earlier and any(document.key == self.current for document in self.queued):
             while self.queued[0].key != self.current:
                 self.release(self.queued.popleft(), dropped=True)
+
+    def ready_key(self, keys):
+        """The first queued document among ``keys`` whose paraphrases are all ready, or ``None``."""
+
+        with self.condition:
+            for document in self.queued:
+                if document.key in keys and all(future.done() for future in document.futures):
+                    return document.key
+        return None
+
+    def is_queued(self, key) -> bool:
+        """Whether document ``key`` is prefetched and not yet claimed."""
+
+        with self.condition:
+            return any(document.key == key for document in self.queued)
+
+    def discard(self, key) -> None:
+        """Drop the prefetches of document ``key`` if it was processed without claiming them."""
+
+        with self.condition:
+            for document in self.queued:
+                if document.key == key:
+                    self.queued.remove(document)
+                    self.release(document, dropped=True)
+                    break
 
     def claim(self, sentences: list[str], model: str, count: int, thinking_effort: str) -> list[Future] | None:
         """The paraphrase futures of the current document, if it has exactly these ``sentences`` and settings and
@@ -529,11 +559,11 @@ class ParaphrasePrefetcher:
                     # Claimed by an earlier request for the document, e.g. of its first candidate set.
                     return None
                 self.drop_before_current()
-                if self.queued and self.queued[0].key == self.current:
-                    document = self.queued[0]
+                document = next((document for document in self.queued if document.key == self.current), None)
+                if document is not None:
                     if document.claimed or document.sentences != sentences:
                         return None
-                    self.queued.popleft()
+                    self.queued.remove(document)
                     self.release(document, dropped=False)
                     self.claimed_key = self.current
                     return document.futures

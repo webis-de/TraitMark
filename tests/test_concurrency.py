@@ -416,3 +416,94 @@ class WaitForResultsTests(unittest.TestCase):
             thread.join(5)
         self.assertEqual(sum(updates), 5)
         self.assertEqual(result['value'], [['p0'], ['p0'], ['p1'], ['p2'], ['p3']])
+
+
+class ReadyOrderTests(unittest.TestCase):
+    def test_documents_after_a_slow_request_are_processed_first(self):
+        from traitmark.collection import ready_order
+
+        release = threading.Event()
+        client = FakeClient(delay=0)
+        create = client.create
+
+        def slow_first(**body):
+            if body['input'] == 'A1.':
+                release.wait(5)
+            return create(**body)
+
+        client.responses.create = slow_first
+        documents = [('a', ['A1.', 'A2.']), ('b', ['B1.']), ('c', ['C1.', 'C2.'])]
+        remaining = list(enumerate((key, ' '.join(sentences)) for key, sentences in documents))
+        prefetcher = ParaphrasePrefetcher(client, documents, model='m', count=2, thinking_effort='none',
+                                          concurrency=FixedConcurrency(4))
+        order = []
+        with prefetching(prefetcher), patch.object(paraphrasing, 'PREFETCH_POLL_SECONDS', .01):
+            for index, (key, _) in ready_order(remaining, prefetcher):
+                order.append(key)
+                prefetcher.begin(key, drop_earlier=False)
+                sentences = dict(documents)[key]
+                result = generate_paraphrases(None, sentences, 'm', 2, thinking_effort='none', progress=False)
+                self.assertEqual(result, [[f'{sentence} #0.', f'{sentence} #1.'] for sentence in sentences])
+                prefetcher.discard(key)
+                if len(order) == 2:
+                    release.set()
+            self.assertEqual(prefetcher.outstanding, 0)
+        # The documents behind the slow request did not wait for it, and every sentence was requested once.
+        self.assertEqual(order, ['b', 'c', 'a'])
+        self.assertEqual(sorted(client.sentences), ['A1.', 'A2.', 'B1.', 'C1.', 'C2.'])
+
+    def test_documents_not_prefetched_are_processed_in_order(self):
+        from traitmark.collection import ready_order
+
+        prefetcher = SimpleNamespace(ready_key=lambda keys: None, is_queued=lambda key: False)
+        remaining = list(enumerate([('a', 'A.'), ('b', 'B.')]))
+        self.assertEqual([key for _, (key, _) in ready_order(remaining, prefetcher)], ['a', 'b'])
+
+    def test_collection_output_keeps_the_input_order(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+
+        from traitmark import collection
+
+        documents = [('a', 'A.'), ('b', 'B.'), ('c', 'C.')]
+
+        class Prefetcher:
+            # Readies the documents in reverse order.
+            def ready_key(self, keys):
+                return keys[-1]
+
+            def is_queued(self, key):
+                return True
+
+            def begin(self, key, drop_earlier=True):
+                pass
+
+            def discard(self, key):
+                pass
+
+            def progress(self):
+                return 0.
+
+            def finished(self, key):
+                pass
+
+        processed = []
+
+        def process(operation, key, text, *args):
+            processed.append(key)
+            return f'{text} rewritten', f'report {key}', {'z': 1.}
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'out.jsonl'
+            db = sqlite3.connect(':memory:')
+            db.execute('CREATE TABLE results (id TEXT, text TEXT, report TEXT, statistics TEXT)')
+            with patch.object(collection, 'paraphrase_prefetcher', return_value=Prefetcher()), \
+                    patch.object(collection, 'process_document', side_effect=process), \
+                    patch.object(collection, 'tqdm'), patch.object(collection.click, 'echo') as echo:
+                collection.process_pending(db, 'embed', documents, set(), output, False,
+                                           {'n_jobs': 1, 'batch': False})
+            lines = [json.loads(line) for line in output.read_text().splitlines()]
+        self.assertEqual(processed, ['c', 'b', 'a'])
+        self.assertEqual([call.args[0] for call in echo.call_args_list], ['\nreport a', '\nreport b', '\nreport c'])
+        self.assertEqual(lines, [{'id': key, 'text': f'{text} rewritten'} for key, text in documents])
