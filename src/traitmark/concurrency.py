@@ -26,7 +26,9 @@ import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from threading import Event, Thread
+from concurrent.futures import Future
+from queue import Empty, SimpleQueue
+from threading import Event, Lock, Thread
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -225,3 +227,67 @@ def concurrency_for(n_jobs: int | str, endpoint: str | None, model: str | None =
     if not endpoint or (urlsplit(endpoint).hostname or '').lower() in HOSTED_API_HOSTS:
         return FixedConcurrency(DEFAULT_CONCURRENCY)
     return VLLMConcurrency(metrics_url(endpoint), model=model, label=label, **tuning)
+
+
+class DaemonExecutor:
+    """A minimal thread pool executor whose workers are daemon threads.
+
+    :class:`~concurrent.futures.ThreadPoolExecutor` joins its workers when the interpreter exits, even after
+    ``shutdown(wait=False)``, so a failed run would only exit once every request in flight had finished (or timed
+    out after all retries). Daemon workers are abandoned at exit instead. Workers start as needed, up to
+    ``max_workers``; :meth:`shutdown` cancels the queued work and lets the workers end after their current call.
+    """
+
+    def __init__(self, max_workers: int):
+        self.max_workers = max_workers
+        self.jobs = SimpleQueue()
+        self.stopped = Event()
+        self.lock = Lock()
+        self.workers = 0
+        self.idle = 0
+
+    def submit(self, function, /, *args, **kwargs) -> Future:
+        """Schedule ``function(*args, **kwargs)`` and return its future."""
+
+        if self.stopped.is_set():
+            raise RuntimeError('Cannot schedule new work after shutdown.')
+        future = Future()
+        self.jobs.put((future, function, args, kwargs))
+        with self.lock:
+            if self.idle:
+                self.idle -= 1
+            elif self.workers < self.max_workers:
+                self.workers += 1
+                Thread(target=self.work, daemon=True, name='daemon-executor').start()
+        return future
+
+    def work(self):
+        """Run queued jobs until shut down."""
+
+        while not self.stopped.is_set():
+            try:
+                future, function, args, kwargs = self.jobs.get(timeout=.1)
+            except Empty:
+                continue
+            if self.stopped.is_set() or not future.set_running_or_notify_cancel():
+                future.cancel()
+                continue
+            try:
+                result = function(*args, **kwargs)
+            except BaseException as exc:
+                future.set_exception(exc)
+            else:
+                future.set_result(result)
+            with self.lock:
+                self.idle += 1
+
+    def shutdown(self, wait: bool = False, *, cancel_futures: bool = True):
+        """Stop the workers after their current call and cancel queued work; never waits."""
+
+        self.stopped.set()
+        if cancel_futures:
+            while True:
+                try:
+                    self.jobs.get_nowait()[0].cancel()
+                except Empty:
+                    break

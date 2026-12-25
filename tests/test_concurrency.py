@@ -589,3 +589,73 @@ class ContextLengthTests(unittest.TestCase):
         body = paraphrase_body('word ' * 500, 'm', 10, thinking_effort='low')
         ParaphraseRequester(client, 2).request(1, body)
         self.assertEqual(seen, [body['max_output_tokens']])
+
+
+class DaemonExecutorTests(unittest.TestCase):
+    """A failed run must exit at once, without waiting for the requests still in flight."""
+
+    def test_results_errors_and_cancellation(self):
+        """Check that the executor delivers results and errors, and cancels queued work on shutdown."""
+
+        from concurrent.futures import as_completed
+        from traitmark.concurrency import DaemonExecutor
+
+        executor = DaemonExecutor(2)
+        futures = [executor.submit(lambda value: value * 2, value) for value in range(10)]
+        self.assertEqual(sorted(future.result(timeout=5) for future in as_completed(futures, timeout=5)),
+                         list(range(0, 20, 2)))
+        with self.assertRaisesRegex(ValueError, 'failed'):
+            executor.submit(lambda: (_ for _ in ()).throw(ValueError('failed'))).result(timeout=5)
+        release = threading.Event()
+        running = [executor.submit(release.wait) for _ in range(2)]
+        queued = executor.submit(lambda: None)
+        time.sleep(.2)
+        executor.shutdown(wait=False, cancel_futures=True)
+        self.assertTrue(queued.cancelled())
+        release.set()
+        self.assertEqual([future.result(timeout=5) for future in running], [True, True])
+        with self.assertRaises(RuntimeError):
+            executor.submit(lambda: None)
+
+    def test_failed_run_exits_while_requests_are_in_flight(self):
+        """Check that a process exits after an error although other documents and requests are still running."""
+
+        import subprocess
+        import sys
+        import textwrap
+        script = textwrap.dedent('''
+            import sys, threading, time, click
+            from types import SimpleNamespace
+            from unittest.mock import patch
+            from traitmark import collection, provider
+            in_flight = threading.Event()
+
+            def detect(key, text, options, pool):
+                if key == 'bad':
+                    in_flight.wait(5)
+                    raise click.ClickException('failed')
+                in_flight.set()
+                threading.Event().wait()  # never returns, like a hanging request
+
+            def request(item):
+                if item.input_count == 2:
+                    in_flight.wait(5)
+                    raise ValueError('failed')
+                in_flight.set()
+                threading.Event().wait()
+
+            try:
+                if sys.argv[1] == 'documents':
+                    with patch.object(collection, 'detect_document_thread', detect):
+                        list(collection.threaded_detection(enumerate([('bad', ''), ('slow', '')]), {}, None, 2))
+                else:
+                    provider.map_in_threads(request, [SimpleNamespace(input_count=1), SimpleNamespace(input_count=2)],
+                                            2, None)
+            except (click.ClickException, ValueError):
+                print('failed', flush=True)
+        ''')
+        for pool in ('documents', 'embeddings'):
+            with self.subTest(pool=pool):
+                result = subprocess.run([sys.executable, '-c', script, pool], capture_output=True, text=True,
+                                        timeout=30)
+                self.assertEqual(result.stdout.strip(), 'failed', result.stderr)

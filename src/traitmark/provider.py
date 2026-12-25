@@ -25,7 +25,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from contextlib import closing
 from itertools import batched, chain
 from pathlib import Path
@@ -38,6 +38,7 @@ from tqdm import tqdm
 
 from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, RetryableBatchError, is_content_rejection, \
     run_batches
+from .concurrency import DaemonExecutor
 from .scoring import Vector, unit
 
 EMBEDDING_BATCH_SIZE = 32
@@ -293,7 +294,7 @@ def map_in_threads[T](
 
     pending = {}
     ordered = {}
-    executor = ThreadPoolExecutor(max_workers=n_jobs)
+    executor = DaemonExecutor(n_jobs)
     try:
         for index, request in enumerate(requests):
             pending[executor.submit(function, request)] = (index, request.input_count)

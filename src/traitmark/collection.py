@@ -32,7 +32,6 @@ import os
 import sqlite3
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, nullcontext, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -43,6 +42,7 @@ from tqdm import tqdm
 from . import watermarking
 from .alignment import scoring_workers
 from .checkpoints import checkpoint_signature, lock_checkpoint, prepare_checkpoint, remove_checkpoint
+from .concurrency import DaemonExecutor
 from .detection import PreparedDetection, complete_detection_statistics
 from .documents import DocumentId, check_target, confirm_overwrite, export_document, read_documents
 from .summaries import render_document_detection, report_collection_summary
@@ -262,7 +262,7 @@ def threaded_detection(remaining, options, pool, workers):
     still runs in the worker ``pool``.
     """
 
-    executor = ThreadPoolExecutor(max_workers=workers)
+    executor = DaemonExecutor(workers)
     try:
         queued = [(key, text, executor.submit(detect_document_thread, key, text, options, pool))
                   for _, (key, text) in remaining]
