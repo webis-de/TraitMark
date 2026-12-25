@@ -362,21 +362,37 @@ def warm_fourier_kernels(options: dict) -> None:
         warm_fourier()
 
 
-def ready_order(remaining, prefetcher):
+def ready_order(remaining, prefetcher, progress: bool = True):
     """Yield the ``(index, (key, text))`` of ``remaining`` in the order their prefetched paraphrases become ready:
-    the first ready one, or the first in input order if it is not prefetched (yet), whose processing then waits."""
+    the first ready one, or the first in input order if it is not prefetched (yet), whose processing then waits.
+
+    While none is ready, a progress bar shows the paraphrases of the one closest to it."""
 
     from .paraphrasing import PREFETCH_POLL_SECONDS
 
     pending = list(remaining)
-    while pending:
-        keys = [key for _, (key, _) in pending]
-        ready = prefetcher.ready_key(keys)
-        if ready is None and prefetcher.is_queued(keys[0]):
-            time.sleep(PREFETCH_POLL_SECONDS)
-            continue
-        position = 0 if ready is None else keys.index(ready)
-        yield pending.pop(position)
+    bar = None
+    try:
+        while pending:
+            keys = [key for _, (key, _) in pending]
+            ready = prefetcher.ready_key(keys)
+            if ready is None and prefetcher.is_queued(keys[0]):
+                closest = prefetcher.closest(keys)
+                if progress and closest is not None:
+                    if bar is None:
+                        bar = tqdm(total=closest[1], desc='Paraphrasing', unit='sentence', position=1, leave=False)
+                    bar.total, bar.n = closest[1], closest[0]
+                    bar.refresh()
+                time.sleep(PREFETCH_POLL_SECONDS)
+                continue
+            if bar is not None:
+                bar.close()
+                bar = None
+            position = 0 if ready is None else keys.index(ready)
+            yield pending.pop(position)
+    finally:
+        if bar is not None:
+            bar.close()
 
 
 def paraphrase_prefetcher(stack: ExitStack, pending, options: dict, n_jobs):

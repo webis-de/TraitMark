@@ -446,6 +446,11 @@ class ReadyOrderTests(unittest.TestCase):
                 self.assertEqual(result, [[f'{sentence} #0.', f'{sentence} #1.'] for sentence in sentences])
                 prefetcher.discard(key)
                 if len(order) == 2:
+                    # Only the slow document is left, with one of its two sentences ready.
+                    deadline = time.monotonic() + 5
+                    while prefetcher.closest(['a']) != (1, 2) and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertEqual(prefetcher.closest(['a']), (1, 2))
                     release.set()
             self.assertEqual(prefetcher.outstanding, 0)
         # The documents behind the slow request did not wait for it, and every sentence was requested once.
@@ -458,6 +463,19 @@ class ReadyOrderTests(unittest.TestCase):
         prefetcher = SimpleNamespace(ready_key=lambda keys: None, is_queued=lambda key: False)
         remaining = list(enumerate([('a', 'A.'), ('b', 'B.')]))
         self.assertEqual([key for _, (key, _) in ready_order(remaining, prefetcher)], ['a', 'b'])
+
+    def test_waiting_shows_the_paraphrases_of_the_closest_document(self):
+        from traitmark import collection
+
+        calls = []
+        prefetcher = SimpleNamespace(ready_key=lambda keys: calls.append(1) or (keys[0] if len(calls) > 2 else None),
+                                     is_queued=lambda key: True, closest=lambda keys: (158, 159))
+        remaining = list(enumerate([('a', 'A.')]))
+        with patch.object(collection, 'tqdm') as bar_type, patch.object(paraphrasing, 'PREFETCH_POLL_SECONDS', .01):
+            self.assertEqual([key for _, (key, _) in collection.ready_order(remaining, prefetcher)], ['a'])
+        bar_type.assert_called_once_with(total=159, desc='Paraphrasing', unit='sentence', position=1, leave=False)
+        self.assertEqual(bar_type.return_value.n, 158)
+        bar_type.return_value.close.assert_called_once()
 
     def test_collection_output_keeps_the_input_order(self):
         import sqlite3

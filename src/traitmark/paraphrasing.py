@@ -531,6 +531,15 @@ class ParaphrasePrefetcher:
                     return document.key
         return None
 
+    def closest(self, keys) -> tuple[int, int] | None:
+        """The ready and total sentences of the queued document among ``keys`` that is closest to having all of its
+        paraphrases ready, or ``None``."""
+
+        with self.condition:
+            counts = [(sum(future.done() for future in document.futures), len(document.futures))
+                      for document in self.queued if document.key in keys and document.futures]
+        return max(counts, key=lambda count: count[0] / count[1], default=None)
+
     def is_queued(self, key) -> bool:
         """Whether document ``key`` is prefetched and not yet claimed."""
 
