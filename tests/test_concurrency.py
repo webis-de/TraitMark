@@ -389,3 +389,30 @@ class CacheWarmerTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class WaitForResultsTests(unittest.TestCase):
+    def test_progress_counts_results_as_they_finish_and_returns_them_in_order(self):
+        from concurrent.futures import Future
+
+        futures = [Future() for _ in range(4)]
+        # The second sentence repeats the first and shares its future.
+        ordered = [futures[0], futures[0], futures[1], futures[2], futures[3]]
+        updates = []
+        bar = SimpleNamespace(update=lambda n=1: updates.append(n))
+        result = {}
+        thread = threading.Thread(target=lambda: result.update(value=paraphrasing.wait_for_results(ordered, bar)))
+        with patch.object(paraphrasing, 'PREFETCH_POLL_SECONDS', .01):
+            thread.start()
+            for index in (3, 2, 1):
+                futures[index].set_result([f'p{index}'])
+            deadline = time.monotonic() + 5
+            while sum(updates) < 3 and time.monotonic() < deadline:
+                time.sleep(.01)
+            # Everything after the first sentence is counted while it is still missing.
+            self.assertEqual(sum(updates), 3)
+            self.assertTrue(thread.is_alive())
+            futures[0].set_result(['p0'])
+            thread.join(5)
+        self.assertEqual(sum(updates), 5)
+        self.assertEqual(result['value'], [['p0'], ['p0'], ['p1'], ['p2'], ['p3']])

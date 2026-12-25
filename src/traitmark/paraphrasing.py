@@ -23,7 +23,7 @@ only candidate, so that a single refusal never aborts a whole collection.
 import json
 import math
 import re
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import CancelledError, Future
 from contextlib import contextmanager
@@ -567,18 +567,19 @@ def prefetching(prefetcher: ParaphrasePrefetcher):
 
 
 def wait_for_results(futures: list[Future], progress_bar: tqdm) -> list[list[str]]:
-    """Collect prefetched paraphrases in order, staying responsive to interruptions."""
+    """Collect prefetched paraphrases in order, staying responsive to interruptions. The progress bar counts them as
+    they finish, which need not be in order."""
 
-    results = []
-    for future in futures:
-        while True:
-            try:
-                results.append(future.result(timeout=PREFETCH_POLL_SECONDS))
-                break
-            except TimeoutError:
-                continue
-        progress_bar.update()
-    return results
+    from concurrent.futures import FIRST_COMPLETED, wait
+
+    # The same future may stand for several equal sentences.
+    occurrences = Counter(futures)
+    pending = set(occurrences)
+    while pending:
+        done, pending = wait(pending, timeout=PREFETCH_POLL_SECONDS, return_when=FIRST_COMPLETED)
+        if done:
+            progress_bar.update(sum(occurrences[future] for future in done))
+    return [future.result() for future in futures]
 
 
 def generate_paraphrases(
