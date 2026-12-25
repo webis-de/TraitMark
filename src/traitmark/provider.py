@@ -47,6 +47,10 @@ EMBEDDING_CACHE_TIMEOUT = 60
 # Cache entries stored under this endpoint match any endpoint, e.g. for vectors from interchangeable local servers.
 ANY_ENDPOINT = '*'
 MAX_ERROR_DETAIL_CHARS = 1000
+# The SDK retries connection errors, timeouts, rate limits and server errors with exponential backoff (at most eight
+# seconds apart). Its default of two retries gives up within seconds, so a brief outage of a busy server would end a
+# long run. Ten retries wait out about a minute.
+API_MAX_RETRIES = 10
 
 
 def describe_api_error(exc: Exception) -> str:
@@ -120,10 +124,10 @@ def api_client(api_key: str | None, endpoint: str | None) -> OpenAI:
             request.headers.pop('Authorization', None)
 
         return OpenAI(
-            api_key='not-needed', base_url=endpoint,
+            api_key='not-needed', base_url=endpoint, max_retries=API_MAX_RETRIES,
             http_client=DefaultHttpxClient(event_hooks={'request': [remove_authorization]}),
         )
-    return OpenAI(api_key=key, base_url=endpoint)
+    return OpenAI(api_key=key, base_url=endpoint, max_retries=API_MAX_RETRIES)
 
 
 def open_embedding_cache(path: Path) -> sqlite3.Connection:

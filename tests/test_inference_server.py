@@ -66,6 +66,22 @@ class InferenceServerTests(unittest.TestCase):
                 time.sleep(.01)
         self.assertEqual(process.stdout.tell(), len(process.stdout.getvalue()))
 
+    def test_proxy_queues_bursts_of_connections(self):
+        """Check that a burst of new connections waits for the proxy instead of timing out."""
+
+        import socket
+        server = inference_server.ProxyServer(('127.0.0.1', 0), None, None)
+        clients = []
+        try:
+            # The server accepts nothing here, so connections beyond its queue would not be established.
+            for _ in range(64):
+                clients.append(socket.create_connection(server.server_address, timeout=1))
+        finally:
+            for client in clients:
+                client.close()
+            server.server_close()
+        self.assertEqual(len(clients), 64)
+
     def test_proxy_routes_embeddings_and_responses(self):
         """Check that proxy routes embeddings and responses."""
 

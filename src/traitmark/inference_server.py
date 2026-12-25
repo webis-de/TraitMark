@@ -48,6 +48,10 @@ METRICS_TIMEOUT_SECONDS = 2
 HEALTH_CHECK_TIMEOUT_SECONDS = 2
 STOP_TIMEOUT_SECONDS = 10
 STREAM_CHUNK_BYTES = 65536
+# Every response closes its connection, so each request opens a new one, and jobs with thousands of requests in
+# flight reconnect in bursts. Python's default queue of five pending connections then overflows, and clients time out
+# connecting. The kernel caps the queue at net.core.somaxconn.
+LISTEN_BACKLOG = 4096
 # Output by which vLLM reports that it cannot start for lack of memory.
 OUT_OF_MEMORY = ('CUDA out of memory', 'OutOfMemoryError', 'No available memory for the cache blocks',
                  'CUBLAS_STATUS_ALLOC_FAILED')
@@ -171,6 +175,7 @@ class ProxyServer(ThreadingHTTPServer):
     """Threaded proxy server that knows the ports of both backends."""
 
     daemon_threads = True
+    request_queue_size = LISTEN_BACKLOG
 
     def __init__(self, address, embedding_port, paraphrase_port):
         """Initialize the inference proxy handler."""

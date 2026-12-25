@@ -134,6 +134,10 @@ class CliTests(unittest.TestCase):
                     self.assertEqual(client.auth_headers['Authorization'], 'Bearer ' + expected)
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(OpenAIError):
             watermarking.api_client(None, None)
+        # Busy servers drop connections now and then, which must not end a long run after the SDK's default two retries.
+        for supplied in (None, 'file-key'):
+            with self.subTest(supplied=supplied), watermarking.api_client(supplied, 'http://example.test/v1') as client:
+                self.assertEqual(client.max_retries, provider.API_MAX_RETRIES)
 
     def test_embedding_requests_chunk_reorder_and_normalize(self):
         """Check that embedding requests chunk reorder and normalize."""
