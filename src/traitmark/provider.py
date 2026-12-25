@@ -51,6 +51,9 @@ MAX_ERROR_DETAIL_CHARS = 1000
 # seconds apart). Its default of two retries gives up within seconds, so a brief outage of a busy server would end a
 # long run. Ten retries wait out about a minute.
 API_MAX_RETRIES = 10
+# vLLM truncates inputs longer than the model's context when asked to (-1: to the context length). Segments that
+# long are rare, e.g. stray markup without any sentence ending, so their embedding stands for their beginning.
+TRUNCATE_TO_CONTEXT = {'truncate_prompt_tokens': -1}
 
 
 def describe_api_error(exc: Exception) -> str:
@@ -140,6 +143,13 @@ def open_embedding_cache(path: Path) -> sqlite3.Connection:
     db.execute('CREATE TABLE IF NOT EXISTS embeddings (endpoint TEXT, model TEXT, dimensions INTEGER, '
                'hash TEXT, vector TEXT NOT NULL, PRIMARY KEY (endpoint, model, dimensions, hash))')
     return db
+
+
+def is_context_overflow(exc: APIStatusError) -> bool:
+    """Whether the server rejected a request as longer than its context."""
+
+    message = str(getattr(exc, 'message', '') or exc).lower()
+    return exc.status_code == 400 and ('max_model_len' in message or 'context length' in message)
 
 
 def embed_cached(
@@ -371,6 +381,12 @@ def embed_vectors(
             except ContentRejected:
                 pass
             except APIStatusError as exc:
+                if is_context_overflow(exc) and 'extra_body' not in request.body:
+                    # Retry with truncation, which only OpenAI-compatible servers such as vLLM understand, so it is
+                    # sent only once a request has proven too long.
+                    request = BatchRequest(request.custom_id, {**request.body, 'extra_body': TRUNCATE_TO_CONTEXT},
+                                           input_count=request.input_count)
+                    return immediate(request, attempt - 1)
                 if not is_content_rejection(exc):
                     raise ValueError(f'Embedding request {request.custom_id}: {describe_api_error(exc)}') from exc
             except (OpenAIError, KeyError, TypeError, ValueError) as exc:

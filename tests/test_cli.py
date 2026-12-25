@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import click
 from click.testing import CliRunner
-from openai import BadRequestError, DefaultHttpxClient, OpenAIError
+from openai import BadRequestError, DefaultHttpxClient, OpenAI, OpenAIError
 
 try:
     import httpx2 as httpx
@@ -156,6 +156,30 @@ class CliTests(unittest.TestCase):
         self.assertEqual([len(call.kwargs['input']) for call in client.embeddings.create.call_args_list], [32, 1])
         self.assertEqual(client.embeddings.create.call_args.kwargs['encoding_format'], 'float')
         self.assertEqual(watermarking.embed_vectors(client, [], 'model', 2, batch=False), [])
+
+    def test_embedding_longer_than_context_is_truncated(self):
+        """Check that a segment longer than the embedding model's context is embedded truncated."""
+
+        bodies = []
+
+        def transport(request):
+            """Reject inputs over the context unless asked to truncate them, as vLLM does."""
+
+            body = json.loads(request.content)
+            bodies.append(body)
+            if any(len(text) > 100 for text in body['input']) and body.get('truncate_prompt_tokens') != -1:
+                return httpx.Response(400, json={'error': {
+                    'message': "This model's maximum context length is 2048 tokens. However, your prompt contains "
+                               'at least 2049 input tokens.', 'type': 'BadRequestError', 'code': 400}})
+            return httpx.Response(200, json={'object': 'list', 'model': 'model', 'data': [
+                {'object': 'embedding', 'index': index, 'embedding': [3, 4]} for index in range(len(body['input']))]})
+
+        client = OpenAI(api_key='key', base_url='http://example.test/v1', max_retries=0,
+                        http_client=DefaultHttpxClient(transport=httpx.MockTransport(transport)))
+        result = watermarking.embed_vectors(client, ['short', 'long ' * 100], 'model', 2, batch=False)
+        self.assertEqual(result, [(.6, .8)] * 2)
+        # Truncation is requested only after the server has refused the request as too long.
+        self.assertEqual([body.get('truncate_prompt_tokens') for body in bodies], [None, -1])
 
     def test_embedding_response_and_provider_errors(self):
         """Check that embedding response and provider errors."""

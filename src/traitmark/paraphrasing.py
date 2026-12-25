@@ -37,7 +37,7 @@ from tqdm import tqdm
 
 from .batches import BatchRequest, ContentRejected, MAX_CONTENT_ATTEMPTS, RetryableBatchError, is_content_rejection, \
     run_batches
-from .provider import describe_api_error
+from .provider import describe_api_error, is_context_overflow
 
 MAX_PARAPHRASE_ATTEMPTS = MAX_CONTENT_ATTEMPTS
 # How long idle workers wait for a job before checking whether they should stop.
@@ -105,13 +105,6 @@ def fit_output_limit(body: dict, context_length: int | None, scale: float = 1.) 
                            * PROMPT_TOKENS_PER_CHARACTER) + PROMPT_TOKENS_OVERHEAD
         limit = min(limit, context_length - prompt)
     return {**body, 'max_output_tokens': max(1, limit)}
-
-
-def is_context_overflow(exc: APIStatusError) -> bool:
-    """Whether the server rejected a request as longer than its context."""
-
-    message = str(getattr(exc, 'message', '') or exc).lower()
-    return exc.status_code == 400 and ('max_model_len' in message or 'context length' in message)
 
 
 class ContextOverflow(ValueError):
