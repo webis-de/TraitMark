@@ -22,6 +22,7 @@ used. Selections that break boundaries are retried after discarding the offendin
 import math
 import re
 from bisect import bisect_left
+from collections import Counter
 from itertools import islice
 from pathlib import Path
 from statistics import fmean
@@ -275,20 +276,36 @@ def _keeps_bounds(segmenter: Segmenter, text: str, base: list[tuple[int, int]], 
     return results
 
 
-def _test_in_window(task: tuple) -> list[bool | None]:
-    """Whether each candidate keeps the sentence boundaries in place of its sentence at ``start:end`` of the window,
-    tested in the whole text (with its bounds ``full_bounds`` and the sentence at ``full_start:full_end``) if the
-    window is not segmented around the sentence like the whole text. ``None`` if that, too, must be left to the
-    caller, as rewrites of hard-wrapped text are wrapped (see :func:`render_rewrites`)."""
+def _pairing_marks(segmenter: Segmenter, sentence: str) -> Counter:
+    """The characters of ``sentence`` that the segmenter pairs across sentences (quotation marks, brackets, dashes)."""
 
-    language, window, start, end, candidates, text, full_bounds, full_start, full_end = task
+    return Counter(match.group() for match in segmenter.mask.finditer(sentence))
+
+
+def _test_in_window(task: tuple) -> list[bool]:
+    """Whether each candidate keeps the sentence boundaries in place of sentence ``index``.
+
+    A candidate is tested in a window of the text (with the sentence at ``start:end``), unless it changes the
+    quotation marks, brackets or dashes of the sentence, which the segmenter may pair with ones far away, or the
+    window is not segmented around the sentence like the whole text. Then it is rendered into the whole text as
+    selection renders it (see :func:`render_rewrites`)."""
+
+    language, window, start, end, candidates, text, spans, index = task
     segmenter = _cached_segmenter(language)
+    original = spans[index].sent.strip()
+    marks = _pairing_marks(segmenter, original)
     base = [sentence_bounds(span) for span in sentence_spans(segmenter, window)]
-    if (start, end) in base:
-        return _keeps_bounds(segmenter, window, base, start, end, candidates)
-    if wrap_width(text) is not None:
-        return [None] * len(candidates)
-    return _keeps_bounds(segmenter, text, full_bounds, full_start, full_end, candidates)
+    window_usable = (start, end) in base
+    results = []
+    for candidate in candidates:
+        if window_usable and _pairing_marks(segmenter, candidate) == marks:
+            results.extend(_keeps_bounds(segmenter, window, base, start, end, [candidate]))
+            continue
+        rewrites = [span.sent.strip() for span in spans]
+        rewrites[index] = candidate
+        _, expected, actual = _render_and_resegment(segmenter, text, spans, rewrites)
+        results.append(expected == actual)
+    return results
 
 
 def _test_pool():
@@ -308,14 +325,12 @@ def prune_boundary_failures(text: str, spans: list[TextSpan], embedded: list, pa
 
     Selection would otherwise choose them, segment the whole text again to find that, and repeat, which takes most
     of the time for long texts. Each candidate is tested in a window of ``context`` sentences on either side, or in
-    the whole text if the window is segmented differently around it, in worker processes for many candidates.
-    Boundaries that only change further away or with several candidates are still found by selection. A sentence
-    without candidates keeps its original.
+    the whole text if it changes quotation marks, brackets or dashes or the window is segmented differently around
+    it (see :func:`_test_in_window`), in worker processes for many candidates. Boundaries that only change with
+    several candidates are still found by selection. A sentence without candidates keeps its original.
     """
 
-    segmenter = Segmenter(language)
     originals = [span.sent.strip() for span in spans]
-    full_bounds = [sentence_bounds(span) for span in spans]
     tasks = []
     for index, sentence in enumerate(embedded):
         if sentence is None:
@@ -327,7 +342,7 @@ def prune_boundary_failures(text: str, spans: list[TextSpan], embedded: list, pa
         window_end = spans[min(len(spans) - 1, index + context)].end
         start, end = sentence_bounds(spans[index])
         tasks.append((index, candidates, (language, text[window_start:window_end], start - window_start,
-                                          end - window_start, candidates, text, full_bounds, start, end)))
+                                          end - window_start, candidates, text, spans, index)))
     if sum(len(candidates) for _, candidates, _ in tasks) >= PARALLEL_MIN_TESTS:
         # One by one, as tasks that fall back to the whole text take far longer than the others.
         results = list(_test_pool().map(_test_in_window, [task for _, _, task in tasks]))
@@ -338,11 +353,6 @@ def prune_boundary_failures(text: str, spans: list[TextSpan], embedded: list, pa
     for (index, candidates, _), passed in zip(tasks, results, strict=True):
         failing = set()
         for candidate, ok in zip(candidates, passed, strict=True):
-            if ok is None:
-                rewrites = list(originals)
-                rewrites[index] = candidate
-                _, expected, actual = _render_and_resegment(segmenter, text, spans, rewrites)
-                ok = expected == actual
             if not ok:
                 failing.add(candidate)
         if not failing:

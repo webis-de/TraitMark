@@ -237,6 +237,24 @@ class BoundaryCulpritTests(unittest.TestCase):
         self.assertEqual(paraphrases, [[original] for original in originals])
         self.assertEqual([sentence.candidates for sentence in embedded], [[(0.,)]] * len(originals))
 
+    def test_candidates_changing_quotes_are_tested_in_the_whole_text(self):
+        from traitmark.rewrites import _test_in_window, render_rewrites, sentence_bounds, sentence_spans
+
+        filler = ' '.join(f'Sentence number {index} is here.' for index in range(10))
+        text = f'He said it was fine. {filler} "Then it rained. And it poured. She left.'
+        spans = sentence_spans(Segmenter('en'), text)
+        index = 0
+        start, end = sentence_bounds(spans[index])
+        window_end = spans[3].end
+        # An added quotation mark pairs with the one far beyond the window and merges the sentences between.
+        candidates = ['He said "it was fine.', 'He said it was good.']
+        passed = _test_in_window(('en', text[:window_end], start, end, candidates, text, spans, index))
+        self.assertEqual(passed, [False, True])
+        rewrites = [span.sent.strip() for span in spans]
+        rewrites[index] = candidates[0]
+        rendered, expected = render_rewrites(text, spans, rewrites)
+        self.assertNotEqual([sentence_bounds(span) for span in sentence_spans(Segmenter('en'), rendered)], expected)
+
 
 class SentenceEdgeTests(unittest.TestCase):
     def test_dropped_edge_marks_are_restored(self):
